@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cockpit</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="main.js" defer></script>
+</head>
+<body>
+    <main>
+        <header class="board-header">
+            <div>
+                <p class="eyebrow">Work in progress</p>
+                <h1>Task board</h1>
+                <p class="summary" id="summary" role="status">Connecting to Cockpit…</p>
+            </div>
+            <div class="actions">
+                <button class="primary" type="button" id="new-ticket" disabled>+ New ticket</button>
+                <button type="button" id="discard-draft" hidden>Discard draft</button>
+                <button type="button" id="refresh" disabled>Refresh</button>
+            </div>
+        </header>
+        <p class="error" id="board-error" role="alert" hidden></p>
+        <div id="board" class="board" aria-label="Task lanes"></div>
+    </main>
+
+    <dialog id="ticket-dialog" aria-labelledby="ticket-heading">
+        <form id="ticket-form">
+            <h2 id="ticket-heading">New ticket</h2>
+            <label>Title <input id="ticket-title" name="title" maxlength="200" required autofocus></label>
+            <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+            <label>Notes <textarea name="body_md" maxlength="8000" rows="4"></textarea></label>
+            <p class="error" id="ticket-error" role="alert" hidden></p>
+            <footer class="actions">
+                <button type="button" id="cancel-ticket">Cancel</button>
+                <button type="button" id="check-board" hidden>Check board</button>
+                <button type="button" class="primary" id="save-ticket">Create ticket</button>
+            </footer>
+        </form>
+    </dialog>
+</body>
+</html>

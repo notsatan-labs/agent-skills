@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import test from 'node:test';
+import { createCockpitServer } from '../service/main.ts';
+import { openTaskBoard } from '../service/task-board.ts';
+
+test('the loopback service authenticates and commits only valid tickets', async (t) => {
+    const board = openTaskBoard(':memory:');
+    const server = createCockpitServer(board, 'test-token');
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(async () => {
+        await new Promise<void>((resolve, reject) => {
+            server.close((error) => (error ? reject(error) : resolve()));
+        });
+        board.close();
+    });
+
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const headers = { authorization: 'Bearer test-token', 'content-type': 'application/json' };
+    assert.equal((await fetch(`${origin}/health`)).status, 401);
+    assert.equal(
+        (await fetch(`${origin}/health`, { headers: { authorization: 'Bearer wrong' } })).status,
+        401,
+    );
+    assert.equal((await fetch(`${origin}/health`, { headers })).status, 200);
+
+    const empty = await (await fetch(`${origin}/task-board`, { headers })).json();
+    const create = (ticket: { title: string; lane_id: string }) =>
+        fetch(`${origin}/tickets`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(ticket),
+        });
+    assert.equal((await create({ title: 'Bad lane', lane_id: 'unknown' })).status, 400);
+    assert.deepEqual(await (await fetch(`${origin}/task-board`, { headers })).json(), empty);
+
+    const created = await create({ title: 'Connect the panel', lane_id: 'backlog' });
+    assert.equal(created.status, 201);
+    assert.deepEqual(await created.json(), { key: 'CPK:1', row_version: 1 });
+    const snapshot = await (await fetch(`${origin}/task-board`, { headers })).json();
+    assert.equal(snapshot.revision, empty.revision + 1);
+    assert.deepEqual(snapshot.tickets, [
+        {
+            key: 'CPK:1',
+            title: 'Connect the panel',
+            lane_id: 'backlog',
+        },
+    ]);
+});

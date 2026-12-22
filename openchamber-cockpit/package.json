@@ -10,6 +10,27 @@
     "node": ">=24.14.0"
   },
   "name": "openchamber-cockpit",
+  "openchamber": {
+    "apiVersion": 1,
+    "contributes": {
+      "attach": false,
+      "page": true,
+      "panel": {
+        "entry": "panel/index.html",
+        "icon": "layout-column-line",
+        "id": "cockpit",
+        "name": "Cockpit"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "keepRunning": true,
+        "runtime": "host"
+      }
+    },
+    "engines": {
+      "openchamber": ">=2.11.2"
+    }
+  },
   "private": true,
   "scripts": {
     "build": "esbuild panel/main.ts --bundle --format=iife --platform=browser --minify --outfile=panel/main.js && esbuild service/main.ts --bundle --format=esm --platform=node --target=node24 --outfile=service/main.js",
