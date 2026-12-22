@@ -16,6 +16,10 @@
                 <p class="summary" id="summary" role="status">Connecting to Cockpit…</p>
             </div>
             <div class="actions">
+                <div class="find-ticket">
+                    <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
+                    <button type="button" id="find-ticket" disabled>Find</button>
+                </div>
                 <button class="primary" type="button" id="new-ticket" disabled>+ New ticket</button>
                 <button type="button" id="discard-draft" hidden>Discard draft</button>
                 <button type="button" id="refresh" disabled>Refresh</button>
@@ -23,18 +27,40 @@
         </header>
         <p class="error" id="board-error" role="alert" hidden></p>
         <div id="board" class="board" aria-label="Task lanes"></div>
+        <details id="cockpit-archive" class="archive" hidden>
+            <summary id="archive-summary">Cockpit archive</summary>
+            <div id="archive-tickets" class="archive-tickets"></div>
+        </details>
     </main>
 
     <dialog id="ticket-dialog" aria-labelledby="ticket-heading">
         <form id="ticket-form">
             <h2 id="ticket-heading">New ticket</h2>
             <label>Title <input id="ticket-title" name="title" maxlength="200" required autofocus></label>
-            <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
-            <label>Notes <textarea name="body_md" maxlength="8000" rows="4"></textarea></label>
+            <div class="ticket-fields">
+                <label>Notes <textarea id="ticket-notes" name="body_md" maxlength="8000" rows="4"></textarea></label>
+                <div class="ticket-details">
+                    <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+                    <div class="ticket-status" id="ticket-status" hidden>
+                        <label>Status
+                            <select id="ticket-resolved">
+                                <option value="open">Open</option>
+                                <option value="resolved">Resolved</option>
+                            </select>
+                        </label>
+                        <label class="archive-toggle"><input id="ticket-archived" type="checkbox"> Archived</label>
+                    </div>
+                </div>
+            </div>
+            <details id="ticket-activity" class="activity" hidden>
+                <summary>Recent activity</summary>
+                <ol id="ticket-events"></ol>
+            </details>
             <p class="error" id="ticket-error" role="alert" hidden></p>
             <footer class="actions">
                 <button type="button" id="cancel-ticket">Cancel</button>
                 <button type="button" id="check-board" hidden>Check board</button>
+                <button type="button" id="reload-ticket" hidden>Load latest</button>
                 <button type="button" class="primary" id="save-ticket">Create ticket</button>
             </footer>
         </form>
