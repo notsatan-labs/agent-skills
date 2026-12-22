@@ -3,11 +3,17 @@ export interface TaskLane {
     name: string;
 }
 
+export interface Tag {
+    id: number;
+    name: string;
+}
+
 export interface TaskCard {
     key: string;
     title: string;
     lane_id: string;
     resolved: boolean;
+    tags: Tag[];
 }
 
 export interface Sprint {
@@ -27,15 +33,17 @@ export interface ActiveSprint {
     length: number;
 }
 
-export interface SprintCard extends TaskCard {
+export interface BoardCard extends TaskCard {
     sprint_ids: number[];
 }
 
 export interface TaskBoardSnapshot {
     revision: number;
     lanes: TaskLane[];
-    tickets: SprintCard[];
-    archived: SprintCard[];
+    tickets: BoardCard[];
+    archived: BoardCard[];
+    tags: Tag[];
+    selected_tag_id: number | null;
     sprints: Sprint[];
     active_sprint_id: number | null;
     active_sprints: ActiveSprint[];

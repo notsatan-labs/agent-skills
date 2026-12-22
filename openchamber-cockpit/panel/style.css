@@ -60,7 +60,7 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     padding: 0;
     color: var(--oc-muted, #adab9d);
 }
-#sprint-filter { width: auto; max-width: 13rem; }
+#sprint-filter, #tag-filter { width: auto; max-width: 13rem; }
 
 button {
     color: inherit;
@@ -192,6 +192,7 @@ form { display: grid; gap: 13px; }
 form label { display: grid; gap: 4px; }
 form p { margin: 0; }
 form footer { justify-content: flex-end; }
+.editor-fields { display: grid; gap: 13px; border: 0; margin: 0; padding: 0; min-width: 0; }
 .ticket-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(120px, 1fr); gap: 13px; }
 .ticket-details, .ticket-status:not([hidden]) { display: grid; align-content: start; gap: 10px; }
 .archive-toggle { display: flex; align-items: center; gap: 6px; }
@@ -202,6 +203,10 @@ form footer { justify-content: flex-end; }
 .activity li { margin: 4px 0; }
 .ticket-sprint:not([hidden]) { display: flex; gap: 4px; align-items: end; }
 .ticket-sprint label { flex: 1; min-width: 0; }
+.tag-entry { display: flex; align-items: end; gap: 4px; }
+.tag-entry label { flex: 1; min-width: 0; }
+.tag-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tag-chip { padding: 1px 5px; font-size: .82rem; overflow-wrap: anywhere; max-width: 100%; }
 .sprint-dialog { max-width: min(350px, calc(100% - 24px)); margin: 100px auto auto 26px; }
 .sprint-dialog::backdrop { background: rgb(0 0 0 / 18%); }
 .sprint-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

@@ -23,6 +23,9 @@
                 <select id="sprint-filter" aria-label="Filter by sprint" disabled>
                     <option value="">All work</option>
                 </select>
+                <select id="tag-filter" aria-label="Filter by tag" hidden>
+                    <option value="">All tags</option>
+                </select>
                 <div class="find-ticket">
                     <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
                     <button type="button" id="find-ticket" aria-label="Find ticket" title="Find ticket" disabled>
@@ -48,28 +51,37 @@
     <dialog id="ticket-dialog" aria-labelledby="ticket-heading">
         <form id="ticket-form">
             <h2 id="ticket-heading">New ticket</h2>
-            <label>Title <input id="ticket-title" name="title" maxlength="200" required autofocus></label>
-            <div class="ticket-fields">
-                <label>Notes <textarea id="ticket-notes" name="body_md" maxlength="8000" rows="4"></textarea></label>
-                <div class="ticket-details">
-                    <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
-                    <div class="ticket-sprint" id="ticket-sprint-field" hidden>
-                        <label>Sprint <select id="ticket-sprint"></select></label>
-                        <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>
-                    </div>
-                    <p class="past-sprints" id="sprint-assignment-help" hidden>Adding a sprint keeps prior memberships.</p>
-                    <div class="ticket-status" id="ticket-status" hidden>
-                        <label>Status
-                            <select id="ticket-resolved">
-                                <option value="open">Open</option>
-                                <option value="resolved">Resolved</option>
-                            </select>
-                        </label>
-                        <label class="archive-toggle"><input id="ticket-archived" type="checkbox"> Archived</label>
+            <fieldset id="ticket-inputs" class="editor-fields">
+                <label>Title <input id="ticket-title" name="title" maxlength="200" required autofocus></label>
+                <div class="ticket-fields">
+                    <label>Notes <textarea id="ticket-notes" name="body_md" maxlength="8000" rows="4"></textarea></label>
+                    <div class="ticket-details">
+                        <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+                        <div class="ticket-sprint" id="ticket-sprint-field" hidden>
+                            <label>Sprint <select id="ticket-sprint"></select></label>
+                            <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>
+                        </div>
+                        <p class="past-sprints" id="sprint-assignment-help" hidden>Adding a sprint keeps prior memberships.</p>
+                        <div class="ticket-status" id="ticket-status" hidden>
+                            <label>Status
+                                <select id="ticket-resolved">
+                                    <option value="open">Open</option>
+                                    <option value="resolved">Resolved</option>
+                                </select>
+                            </label>
+                            <label class="archive-toggle"><input id="ticket-archived" type="checkbox"> Archived</label>
+                        </div>
+                        <div class="tag-editor">
+                            <div class="tag-entry">
+                                <label>Tags <input id="tag-input" maxlength="40" placeholder="Add a tag" autocomplete="off"></label>
+                                <button type="button" id="add-tag" aria-label="Add tag">Add</button>
+                            </div>
+                            <div id="tag-chips" class="tag-chips"></div>
+                        </div>
                     </div>
                 </div>
-            </div>
-            <p class="past-sprints" id="past-sprints" hidden></p>
+                <p class="past-sprints" id="past-sprints" hidden></p>
+            </fieldset>
             <details id="ticket-activity" class="activity" hidden>
                 <summary>Recent activity</summary>
                 <ol id="ticket-events"></ol>

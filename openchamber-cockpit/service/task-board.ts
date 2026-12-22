@@ -2,15 +2,17 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import type {
     CreatedTicket,
+    Tag,
     TaskBoardSnapshot,
     TaskCard,
     TaskTicket,
     TicketActivity,
 } from '../contracts.ts';
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
+import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
-const MIGRATIONS = ['schema.sql', 'ticket-details.sql', 'sprints.sql'];
+const MIGRATIONS = ['schema.sql', 'ticket-details.sql', 'sprints.sql', 'tags.sql'];
 
 function transact<T>(
     database: DatabaseSync,
@@ -56,12 +58,16 @@ function ticketNotes(value: unknown): string {
     return value;
 }
 
-function taskCard({ key, title, lane_id, resolved }: Record<string, SQLOutputValue>): TaskCard {
+function taskCard(
+    { key, title, lane_id, resolved }: Record<string, SQLOutputValue>,
+    tags: Tag[],
+): TaskCard {
     return {
         key: key as string,
         title: title as string,
         lane_id: lane_id as string,
         resolved: resolved === 1,
+        tags,
     };
 }
 
@@ -90,6 +96,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     }
 
     const sprints = prepareSprintStore(database);
+    const tags = prepareTagStore(database);
     const readRevision = database.prepare(
         'SELECT task_board_revision AS revision FROM app_state WHERE id = 1',
     );
@@ -165,7 +172,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
 
     function detail(id: number, ticket: Record<string, SQLOutputValue>): TaskTicket {
         return {
-            ...taskCard(ticket),
+            ...taskCard(ticket, tags.forTicket(id)),
             body_md: ticket.body_md as string,
             row_version: ticket.row_version as number,
             archived: ticket.archived === 1,
@@ -187,19 +194,32 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     }
 
     return {
-        snapshot({ sprint_id }: { sprint_id?: number } = {}): TaskBoardSnapshot {
+        snapshot({
+            sprint_id,
+            tag_id,
+        }: {
+            sprint_id?: number;
+            tag_id?: number;
+        } = {}): TaskBoardSnapshot {
             return transact(database, 'BEGIN', () => {
                 const allSprints = sprints.all();
                 const active = activeSprints(allSprints, now());
                 // Keep the earlier sprint as the default during overlapping timezone windows.
                 const defaultSprint = active.at(-1)?.id ?? null;
                 const selected = sprint_id === undefined ? null : sprints.require(sprint_id).id;
+                if (tag_id !== undefined && (!Number.isSafeInteger(tag_id) || tag_id < 1)) {
+                    throw new TaskBoardError('Choose a tag from the board.');
+                }
+                const boardTags = tags.forTaskBoard();
+                const selectedTag = boardTags.labels.find(({ id }) => id === tag_id)?.id ?? null;
                 const memberships = sprints.membershipIds();
-                const cardWithSprints = (row: Record<string, SQLOutputValue>) => ({
-                    ...taskCard(row),
+                const boardCard = (row: Record<string, SQLOutputValue>) => ({
+                    ...taskCard(row, boardTags.byTicket.get(row.id as number) ?? []),
                     sprint_ids: memberships.get(row.id as number) ?? [],
                 });
-                const cards = readTickets.all().map(cardWithSprints);
+                const matchesTag = (card: TaskCard) =>
+                    selectedTag === null || card.tags.some(({ id }) => id === selectedTag);
+                const cards = readTickets.all().map(boardCard).filter(matchesTag);
                 const visible = (card: { sprint_ids: number[] }) =>
                     selected === null || card.sprint_ids.includes(selected);
                 const summarySprint = selected ?? defaultSprint;
@@ -215,7 +235,9 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                         name: name as string,
                     })),
                     tickets: cards.filter(visible),
-                    archived: readArchived.all().map(cardWithSprints).filter(visible),
+                    archived: readArchived.all().map(boardCard).filter(matchesTag).filter(visible),
+                    tags: boardTags.labels,
+                    selected_tag_id: selectedTag,
                     sprints: allSprints,
                     active_sprint_id: defaultSprint,
                     active_sprints: active,
@@ -230,6 +252,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             body_md = '',
             lane_id,
             sprint_id,
+            tags: requestedTags,
         }: Record<string, unknown>): CreatedTicket {
             const name = ticketTitle(title);
             const notes = ticketNotes(body_md);
@@ -240,6 +263,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 const id = row.id as number;
                 insertPlacement.run(id, laneId, rank);
                 if (sprint_id !== undefined && sprint_id !== null) sprints.assign(id, sprint_id);
+                if (requestedTags !== undefined) tags.replace(id, requestedTags);
                 insertEvent.run(id, 'created', '[]');
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
@@ -308,6 +332,8 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                     changes.sprint_id !== null &&
                     sprints.assign(id, changes.sprint_id);
                 if (removed || assigned) fields.push('sprint_id');
+                if (changes.tags !== undefined && tags.replace(id, changes.tags))
+                    fields.push('tags');
                 if (fields.length === 0) return detail(id, previous);
                 const rank =
                     laneId === previous.lane_id

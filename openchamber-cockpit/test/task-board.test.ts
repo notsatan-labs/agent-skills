@@ -36,6 +36,7 @@ test('a Task ticket and its creation event survive reopening the database', () =
                     lane_id: 'waiting',
                     resolved: false,
                     sprint_ids: [],
+                    tags: [],
                 },
             ]);
         } finally {

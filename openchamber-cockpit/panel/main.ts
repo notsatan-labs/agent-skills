@@ -1,15 +1,16 @@
 import { connectHost, HostRequestError } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import type {
+    BoardCard,
     CreatedTicket,
     Sprint,
-    SprintCard,
     TaskBoardSnapshot,
     TaskLane,
     TaskTicket,
 } from '../contracts.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectSprintForm } from './sprint-form.ts';
+import { connectTagEditor } from './tag-editor.ts';
 
 const host = connectHost();
 const board = getElement('board', HTMLElement);
@@ -17,6 +18,7 @@ const summary = getElement('summary', HTMLElement);
 const sprintButton = getElement('configure-sprint', HTMLButtonElement);
 const newSprintButton = getElement('new-sprint', HTMLButtonElement);
 const sprintFilter = getElement('sprint-filter', HTMLSelectElement);
+const tagFilter = getElement('tag-filter', HTMLSelectElement);
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
@@ -28,6 +30,7 @@ const archiveSummary = getElement('archive-summary', HTMLElement);
 const archiveTickets = getElement('archive-tickets', HTMLElement);
 const dialog = getElement('ticket-dialog', HTMLDialogElement);
 const form = getElement('ticket-form', HTMLFormElement);
+const inputs = getElement('ticket-inputs', HTMLFieldSetElement);
 const ticketHeading = getElement('ticket-heading', HTMLElement);
 const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
@@ -47,6 +50,7 @@ const saveButton = getElement('save-ticket', HTMLButtonElement);
 const cancelButton = getElement('cancel-ticket', HTMLButtonElement);
 const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
+const tagEditor = connectTagEditor();
 
 interface TicketDraft {
     title: string;
@@ -54,6 +58,7 @@ interface TicketDraft {
     lane_id: string;
     sprint_id?: number | null;
     remove_sprint_id?: number;
+    tags: string[];
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -117,7 +122,7 @@ async function request<T>(
     return body as T;
 }
 
-function renderCard(ticket: SprintCard, sprint: Sprint | undefined): HTMLElement {
+function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement {
     const card = document.createElement('article');
     card.className = 'ticket';
     const button = document.createElement('button');
@@ -131,16 +136,15 @@ function renderCard(ticket: SprintCard, sprint: Sprint | undefined): HTMLElement
     label.className = 'ticket-title';
     label.textContent = ticket.title;
     button.append(key, label);
-    if (ticket.resolved) {
-        const chip = document.createElement('span');
-        chip.className = 'ticket-chip';
-        chip.textContent = 'Resolved';
-        button.append(chip);
-    }
+    const chips = ticket.tags.map(({ name }) => ({ name, isSprint: false }));
     if (sprint && ticket.sprint_ids.includes(sprint.id)) {
+        chips.unshift({ name: sprint.name, isSprint: true });
+    }
+    if (ticket.resolved) chips.unshift({ name: 'Resolved', isSprint: false });
+    for (const { name, isSprint } of chips) {
         const chip = document.createElement('span');
-        chip.className = 'ticket-chip sprint';
-        chip.textContent = sprint.name;
+        chip.className = isSprint ? 'ticket-chip sprint' : 'ticket-chip';
+        chip.textContent = name;
         button.append(chip);
     }
     button.addEventListener('click', () => void openTicket(ticket.key));
@@ -163,7 +167,7 @@ function focusBoardControl(target: BoardFocus) {
 
 function snapshotKey(value: TaskBoardSnapshot) {
     const activity = value.active_sprints.map(({ id, day }) => `${id}/${day}`).join(',');
-    return `${value.revision}:${value.selected_sprint_id}:${activity}`;
+    return `${value.revision}:${value.selected_sprint_id}:${value.selected_tag_id}:${activity}`;
 }
 
 function displayedSprint(value: TaskBoardSnapshot) {
@@ -201,7 +205,13 @@ function renderBoard(next: TaskBoardSnapshot) {
     shownSnapshot = snapshotKey(next);
     const sprint = displayedSprint(next);
     renderSprintSummary(next, sprint);
-    const ticketsByLane = new Map<string, SprintCard[]>(next.lanes.map((lane) => [lane.id, []]));
+    tagFilter.replaceChildren(
+        new Option('All tags', ''),
+        ...next.tags.map(({ name, id }) => new Option(name, String(id))),
+    );
+    tagFilter.value = String(next.selected_tag_id ?? '');
+    tagFilter.hidden = next.tags.length === 0;
+    const ticketsByLane = new Map<string, BoardCard[]>(next.lanes.map((lane) => [lane.id, []]));
     for (const ticket of next.tickets) {
         ticketsByLane.get(ticket.lane_id)?.push(ticket);
     }
@@ -303,15 +313,24 @@ function beginLaneRename(lane: TaskLane, button: HTMLButtonElement) {
 async function refreshBoard(focus?: BoardFocus) {
     const refresh = ++refreshNumber;
     const activeBefore = document.activeElement;
+    const checkingDraft = recoveredDraft !== undefined && newButton.disabled;
     refreshButton.disabled = true;
     showError(boardError);
     try {
-        const query = sprintFilter.value ? { sprint_id: sprintFilter.value } : undefined;
+        const query: Record<string, string> = {};
+        if (!checkingDraft) {
+            if (sprintFilter.value) query.sprint_id = sprintFilter.value;
+            if (tagFilter.value) query.tag_id = tagFilter.value;
+        }
         const result = await request<TaskBoardSnapshot>('GET', '/task-board', undefined, query);
         if (refresh === refreshNumber) {
             if (!snapshot || snapshotKey(result) !== snapshotKey(snapshot)) {
                 snapshot = result;
                 renderBoard(result);
+            }
+            if (checkingDraft) {
+                sprintFilter.value = '';
+                tagFilter.value = '';
             }
             newButton.disabled = false;
             findButton.disabled = false;
@@ -329,6 +348,7 @@ async function refreshBoard(focus?: BoardFocus) {
         if (refresh === refreshNumber) {
             if (!snapshot) summary.textContent = 'Task board unavailable';
             sprintFilter.value = String(snapshot?.selected_sprint_id ?? '');
+            tagFilter.value = String(snapshot?.selected_tag_id ?? '');
             showError(boardError, errorMessage(error, 'Could not read the board.'));
         }
         return false;
@@ -348,6 +368,7 @@ function readDraft(): TicketDraft {
         title: title.value,
         body_md: notes.value,
         lane_id: laneSelect.value,
+        tags: tagEditor.values(),
         sprint_id:
             editedTicket && sprintSelect.value === originalSprintValue
                 ? undefined
@@ -371,6 +392,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     form.reset();
     title.value = fields?.title ?? '';
     notes.value = fields?.body_md ?? '';
+    tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
     laneSelect.replaceChildren(
         ...(snapshot?.lanes ?? []).map(({ name, id }) => new Option(name, id)),
     );
@@ -415,6 +437,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
                 resolved: 'status',
                 archived: 'archive',
                 sprint_id: 'sprint',
+                tags: 'tags',
             };
             const fields = event.changed_fields.map((field) => labels[field] ?? field).join(', ');
             entry.textContent = `${event.kind === 'created' ? 'Created' : `Updated ${fields}`} · ${when}`;
@@ -468,6 +491,7 @@ const showSprintForm = connectSprintForm(async (sprint, draft) => {
     void refreshBoard();
 });
 sprintFilter.addEventListener('change', () => void refreshBoard());
+tagFilter.addEventListener('change', () => void refreshBoard());
 sprintButton.addEventListener('click', () => {
     if (snapshot) showSprintForm(displayedSprint(snapshot), snapshot.sprints.length + 1);
 });
@@ -532,6 +556,7 @@ reloadButton.addEventListener('click', async () => {
     if (!editedTicket || cancelButton.disabled) return;
     cancelButton.disabled = true;
     reloadButton.disabled = true;
+    inputs.disabled = true;
     try {
         populateEditor(await request<TaskTicket>('GET', ticketPath(editedTicket.key)));
         title.focus();
@@ -540,6 +565,7 @@ reloadButton.addEventListener('click', async () => {
     } finally {
         cancelButton.disabled = false;
         reloadButton.disabled = false;
+        inputs.disabled = false;
     }
 });
 dialog.addEventListener('cancel', (event) => {
@@ -547,11 +573,12 @@ dialog.addEventListener('cancel', (event) => {
 });
 
 async function saveTicket() {
-    if (saveButton.disabled || !form.reportValidity()) return;
+    if (saveButton.disabled || !form.reportValidity() || !tagEditor.addPending()) return;
     const draft = readDraft();
     showError(ticketError);
     saveButton.disabled = true;
     cancelButton.disabled = true;
+    inputs.disabled = true;
     try {
         if (editedTicket) {
             await request<TaskTicket>('PATCH', ticketPath(editedTicket.key), {
@@ -564,6 +591,13 @@ async function saveTicket() {
             await request<CreatedTicket>('POST', '/tickets', draft);
             if (sprintFilter.value && sprintFilter.value !== String(draft.sprint_id ?? '')) {
                 sprintFilter.value = '';
+            }
+            const selectedTag = snapshot?.tags.find(({ id }) => String(id) === tagFilter.value);
+            if (
+                selectedTag &&
+                !draft.tags.some((name) => name.toLowerCase() === selectedTag.name.toLowerCase())
+            ) {
+                tagFilter.value = '';
             }
         }
         const focus = editedTicket ? { ticketKey: editedTicket.key } : undefined;
@@ -581,6 +615,7 @@ async function saveTicket() {
     } finally {
         saveButton.disabled = !checkButton.hidden || !reloadButton.hidden;
         cancelButton.disabled = false;
+        inputs.disabled = false;
     }
 }
 

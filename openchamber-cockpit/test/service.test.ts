@@ -49,6 +49,7 @@ test('the loopback service authenticates and commits only valid tickets', async 
             lane_id: 'backlog',
             resolved: false,
             sprint_ids: [],
+            tags: [],
         },
     ]);
 

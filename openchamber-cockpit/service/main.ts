@@ -61,10 +61,14 @@ export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token
                 respond(response, 200, { ok: true });
             } else if (request.method === 'GET' && path === '/task-board') {
                 const selected = url.searchParams.get('sprint_id');
+                const tag = url.searchParams.get('tag_id');
                 respond(
                     response,
                     200,
-                    board.snapshot({ sprint_id: selected === null ? undefined : Number(selected) }),
+                    board.snapshot({
+                        sprint_id: selected === null ? undefined : Number(selected),
+                        tag_id: tag === null ? undefined : Number(tag),
+                    }),
                 );
             } else if (request.method === 'POST' && path === '/tickets') {
                 respond(response, 201, board.createTicket(await readTicket(request)));

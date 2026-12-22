@@ -181,8 +181,83 @@ function prepareSprintStore(database) {
   };
 }
 
+// service/tag-store.ts
+function tagInputs(input) {
+  if (!Array.isArray(input) || input.length > 12) {
+    throw new TaskBoardError("Use at most 12 tags per ticket.");
+  }
+  const names = /* @__PURE__ */ new Map();
+  for (const value of input) {
+    const label = typeof value === "string" ? value.trim().normalize("NFC") : "";
+    if (!label || label.length > 40 || label.includes("\0")) {
+      throw new TaskBoardError("Use a tag name between 1 and 40 characters.");
+    }
+    const normalized = label.toLowerCase();
+    if (!names.has(normalized)) names.set(normalized, label);
+  }
+  return names;
+}
+function tagRow(row) {
+  return { id: row.id, name: row.name };
+}
+function prepareTagStore(database) {
+  const readTicketTags = database.prepare(`
+        SELECT tags.id, tags.name, tags.normalized_name
+        FROM ticket_tags AS link JOIN tags ON tags.id = link.tag_id
+        WHERE link.ticket_id = ? ORDER BY tags.normalized_name
+    `);
+  const readBoardTags = database.prepare(`
+        SELECT tags.id, tags.name, link.ticket_id
+        FROM ticket_tags AS link
+        JOIN tags ON tags.id = link.tag_id
+        JOIN ticket_placements AS placement ON placement.ticket_id = link.ticket_id
+        WHERE placement.board = 'task'
+        ORDER BY tags.normalized_name, tags.id
+    `);
+  const readLabel = database.prepare("SELECT id FROM tags WHERE normalized_name = ?");
+  const insertLabel = database.prepare(
+    "INSERT INTO tags(name, normalized_name) VALUES (?, ?) RETURNING id"
+  );
+  const attach = database.prepare("INSERT INTO ticket_tags(ticket_id, tag_id) VALUES (?, ?)");
+  const detach = database.prepare("DELETE FROM ticket_tags WHERE ticket_id = ? AND tag_id = ?");
+  return {
+    forTicket: (id) => readTicketTags.all(id).map(tagRow),
+    forTaskBoard() {
+      const labels = /* @__PURE__ */ new Map();
+      const byTicket = /* @__PURE__ */ new Map();
+      for (const row of readBoardTags.all()) {
+        const tag = tagRow(row);
+        const id = row.ticket_id;
+        labels.set(tag.id, tag);
+        const attached = byTicket.get(id);
+        if (attached) attached.push(tag);
+        else byTicket.set(id, [tag]);
+      }
+      return { labels: [...labels.values()], byTicket };
+    },
+    replace(id, input) {
+      const next = tagInputs(input);
+      const prior = readTicketTags.all(id);
+      let changed = false;
+      for (const row of prior) {
+        if (!next.delete(row.normalized_name)) {
+          detach.run(id, row.id);
+          changed = true;
+        }
+      }
+      for (const [normalized, label] of next) {
+        const row = readLabel.get(normalized) ?? insertLabel.get(label, normalized);
+        if (!row) throw new Error("The database did not return the tag.");
+        attach.run(id, row.id);
+        changed = true;
+      }
+      return changed;
+    }
+  };
+}
+
 // service/task-board.ts
-var MIGRATIONS = ["schema.sql", "ticket-details.sql", "sprints.sql"];
+var MIGRATIONS = ["schema.sql", "ticket-details.sql", "sprints.sql", "tags.sql"];
 function transact(database, begin, operation) {
   database.exec(begin);
   try {
@@ -214,12 +289,13 @@ function ticketNotes(value) {
   }
   return value;
 }
-function taskCard({ key, title, lane_id, resolved }) {
+function taskCard({ key, title, lane_id, resolved }, tags) {
   return {
     key,
     title,
     lane_id,
-    resolved: resolved === 1
+    resolved: resolved === 1,
+    tags
   };
 }
 function requiredRow(row) {
@@ -245,6 +321,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     throw error;
   }
   const sprints = prepareSprintStore(database);
+  const tags = prepareTagStore(database);
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
@@ -318,7 +395,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   }
   function detail(id, ticket) {
     return {
-      ...taskCard(ticket),
+      ...taskCard(ticket, tags.forTicket(id)),
       body_md: ticket.body_md,
       row_version: ticket.row_version,
       archived: ticket.archived === 1,
@@ -338,18 +415,27 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     return value;
   }
   return {
-    snapshot({ sprint_id } = {}) {
+    snapshot({
+      sprint_id,
+      tag_id
+    } = {}) {
       return transact(database, "BEGIN", () => {
         const allSprints = sprints.all();
         const active = activeSprints(allSprints, now());
         const defaultSprint = active.at(-1)?.id ?? null;
         const selected = sprint_id === void 0 ? null : sprints.require(sprint_id).id;
+        if (tag_id !== void 0 && (!Number.isSafeInteger(tag_id) || tag_id < 1)) {
+          throw new TaskBoardError("Choose a tag from the board.");
+        }
+        const boardTags = tags.forTaskBoard();
+        const selectedTag = boardTags.labels.find(({ id }) => id === tag_id)?.id ?? null;
         const memberships = sprints.membershipIds();
-        const cardWithSprints = (row) => ({
-          ...taskCard(row),
+        const boardCard = (row) => ({
+          ...taskCard(row, boardTags.byTicket.get(row.id) ?? []),
           sprint_ids: memberships.get(row.id) ?? []
         });
-        const cards = readTickets.all().map(cardWithSprints);
+        const matchesTag = (card) => selectedTag === null || card.tags.some(({ id }) => id === selectedTag);
+        const cards = readTickets.all().map(boardCard).filter(matchesTag);
         const visible = (card) => selected === null || card.sprint_ids.includes(selected);
         const summarySprint = selected ?? defaultSprint;
         const open = cards.filter((card) => !card.resolved);
@@ -361,7 +447,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
             name
           })),
           tickets: cards.filter(visible),
-          archived: readArchived.all().map(cardWithSprints).filter(visible),
+          archived: readArchived.all().map(boardCard).filter(matchesTag).filter(visible),
+          tags: boardTags.labels,
+          selected_tag_id: selectedTag,
           sprints: allSprints,
           active_sprint_id: defaultSprint,
           active_sprints: active,
@@ -375,7 +463,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       title,
       body_md = "",
       lane_id,
-      sprint_id
+      sprint_id,
+      tags: requestedTags
     }) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
@@ -386,6 +475,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const id = row.id;
         insertPlacement.run(id, laneId, rank);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
+        if (requestedTags !== void 0) tags.replace(id, requestedTags);
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -432,6 +522,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const removed = changes.remove_sprint_id !== void 0 && sprints.clear(id, sprints.require(changes.remove_sprint_id).id);
         const assigned = changes.sprint_id !== void 0 && changes.sprint_id !== null && sprints.assign(id, changes.sprint_id);
         if (removed || assigned) fields.push("sprint_id");
+        if (changes.tags !== void 0 && tags.replace(id, changes.tags))
+          fields.push("tags");
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);
@@ -527,10 +619,14 @@ function createBoardServer(board, token) {
         respond(response, 200, { ok: true });
       } else if (request.method === "GET" && path === "/task-board") {
         const selected = url.searchParams.get("sprint_id");
+        const tag = url.searchParams.get("tag_id");
         respond(
           response,
           200,
-          board.snapshot({ sprint_id: selected === null ? void 0 : Number(selected) })
+          board.snapshot({
+            sprint_id: selected === null ? void 0 : Number(selected),
+            tag_id: tag === null ? void 0 : Number(tag)
+          })
         );
       } else if (request.method === "POST" && path === "/tickets") {
         respond(response, 201, board.createTicket(await readTicket(request)));
