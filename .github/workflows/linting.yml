@@ -13,12 +13,17 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       matrix:
+        node-version: [ "24" ]
         python-version: [ "3.14" ]
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     - name: Setup Python ${{ matrix.python-version }}
       uses: actions/setup-python@v5
@@ -32,11 +37,22 @@ jobs:
         enable-cache: true
         cache-dependency-glob: uv.lock
 
+    - name: Setup Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v6
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: npm
+        cache-dependency-path: openchamber-cockpit/package-lock.json
+
     - name: Install Dependencies
-      run: make install
+      run: make install cockpit-install
 
     - name: Log Versions
-      run: make versions
+      run: make versions cockpit-versions
 
     - name: Run Linter(s)
       run: make checkstyle
+
+    - name: Test Cockpit and Verify Shipped Bundles
+      if: ${{ hashFiles('openchamber-cockpit/panel/main.ts') != '' }}
+      run: make cockpit-test cockpit-verify-bundles

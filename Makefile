@@ -10,6 +10,7 @@ PYTHON_EXEC ?= $(shell cat .python-version)
 VENV ?= $(HOME)/.virtualenvs/agent-skills
 UV := PATH="$(VENV)/bin:$$HOME/.local/bin:$$PATH" UV_PROJECT_ENVIRONMENT="$(VENV)" UV_PYTHON="$(PYTHON_EXEC)" uv
 UV_RUN := $(UV) run --locked
+COCKPIT_NPM := npm --prefix openchamber-cockpit
 
 # Tracked Python files used by the formatters
 PYTHON_FILES := $(shell git ls-files -- '*.py')
@@ -32,7 +33,7 @@ help: Makefile
 
 .PHONY: local-setup
 ## `local-setup`: Install dependencies and Git hooks
-local-setup: install
+local-setup: install cockpit-install
 	$(UV_RUN) pre-commit install --hook-type pre-commit --hook-type pre-push
 
 
@@ -65,7 +66,7 @@ checkstyle:
 
 .PHONY: stylize
 ## `stylize`: Format tracked Python files and run pre-commit checks
-stylize:
+stylize: cockpit-stylize
 	$(UV_RUN) isort --profile black $(PYTHON_FILES)
 	$(UV_RUN) black $(PYTHON_FILES)
 	$(UV_RUN) pre-commit run --all-files
@@ -89,6 +90,55 @@ versions:
 	$(UV) --version
 	$(UV_RUN) python --version
 	$(UV) pip list --python "$(VENV)/bin/python"
+
+
+## :
+
+
+.PHONY: cockpit-install
+## `cockpit-install`: Install locked Cockpit development dependencies
+cockpit-install:
+	$(COCKPIT_NPM) ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+
+
+.PHONY: cockpit-versions
+## `cockpit-versions`: Show Node.js, npm, and Cockpit dependency versions
+cockpit-versions:
+	node --version
+	npm --version
+	$(COCKPIT_NPM) ls --depth=0
+
+
+.PHONY: cockpit-check
+## `cockpit-check`: Check Cockpit formatting, imports, lint, types, and tests
+cockpit-check: cockpit-checkstyle cockpit-test
+
+
+.PHONY: cockpit-checkstyle
+## `cockpit-checkstyle`: Check Cockpit TypeScript formatting, imports, and lint
+cockpit-checkstyle:
+	@test -x openchamber-cockpit/node_modules/.bin/biome || { echo 'Run make cockpit-install first.'; exit 1; }
+	$(COCKPIT_NPM) run lint
+
+
+.PHONY: cockpit-test
+## `cockpit-test`: Type-check Cockpit and run its tests
+cockpit-test:
+	$(COCKPIT_NPM) run typecheck
+	$(COCKPIT_NPM) test
+
+
+.PHONY: cockpit-verify-bundles
+## `cockpit-verify-bundles`: Rebuild and check the shipped Cockpit bundles
+cockpit-verify-bundles:
+	$(COCKPIT_NPM) run build
+	git diff --exit-code -- openchamber-cockpit/panel/main.js openchamber-cockpit/service/main.js
+
+
+.PHONY: cockpit-stylize
+## `cockpit-stylize`: Format Cockpit TypeScript and organize its imports
+cockpit-stylize:
+	$(COCKPIT_NPM) run fix
 
 
 ## :

@@ -69,3 +69,10 @@ repos:
         language: system
         pass_filenames: false
         files: ^(pyproject\.toml|uv\.lock|requirements\.txt|Makefile)$
+
+      - id: cockpit-checkstyle
+        name: Cockpit TypeScript formatting, imports, and lint
+        entry: make cockpit-checkstyle
+        language: system
+        pass_filenames: false
+        files: ^openchamber-cockpit/(.*\.ts|(biome|package(-lock)?|tsconfig)\.json)$

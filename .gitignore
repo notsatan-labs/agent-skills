@@ -31,3 +31,5 @@ password.**
 
 # Auto-generated host connection files (contain SSH keys and passwords)
 host_vars/
+
+/openchamber-cockpit/node_modules/
