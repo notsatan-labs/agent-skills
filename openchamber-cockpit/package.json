@@ -33,7 +33,7 @@
   },
   "private": true,
   "scripts": {
-    "build": "esbuild panel/main.ts --bundle --format=iife --platform=browser --minify --outfile=panel/main.js && esbuild service/main.ts --bundle --format=esm --platform=node --target=node24 --outfile=service/main.js",
+    "build": "node scripts/build.ts",
     "fix": "biome check --write --json-formatter-enabled=false --no-errors-on-unmatched .",
     "lint": "biome check --json-formatter-enabled=false --error-on-warnings --no-errors-on-unmatched .",
     "test": "node --test",

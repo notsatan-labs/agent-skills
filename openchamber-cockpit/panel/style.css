@@ -39,8 +39,27 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     color: var(--oc-primary-text, #f0bc9c);
 }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.find-ticket { display: inline-flex; gap: 4px; }
-.find-ticket input { width: 14ch; }
+.board-header .actions { align-items: center; }
+.board-header .actions > button, .board-header .actions > select, .find-ticket input {
+    height: 32px;
+    padding-block: 0;
+}
+.find-ticket { position: relative; }
+.find-ticket input { width: 17ch; padding-inline-end: 30px; }
+.find-ticket input::-webkit-search-cancel-button { display: none; }
+.find-ticket button {
+    position: absolute;
+    inset-inline-end: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    padding: 0;
+    color: var(--oc-muted, #adab9d);
+}
 #sprint-filter { width: auto; max-width: 13rem; }
 
 button {
@@ -59,7 +78,6 @@ button:disabled { opacity: .55; cursor: default; }
     background: color-mix(in srgb, var(--oc-primary, #d38e65) 14%, transparent);
     border-color: color-mix(in srgb, var(--oc-primary, #d38e65) 34%, transparent);
     color: var(--oc-primary-text, #f0bc9c);
-    font-weight: 650;
 }
 
 :focus-visible { outline: 2px solid var(--oc-focus, #d38e65); outline-offset: 2px; }

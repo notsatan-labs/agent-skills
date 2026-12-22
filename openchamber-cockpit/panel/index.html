@@ -25,7 +25,12 @@
                 </select>
                 <div class="find-ticket">
                     <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
-                    <button type="button" id="find-ticket" disabled>Find</button>
+                    <button type="button" id="find-ticket" aria-label="Find ticket" title="Find ticket" disabled>
+                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+                            <circle cx="10.5" cy="10.5" r="5.5"></circle>
+                            <path d="m15 15 4.5 4.5"></path>
+                        </svg>
+                    </button>
                 </div>
                 <button class="primary" type="button" id="new-ticket" disabled>+ New ticket</button>
                 <button type="button" id="discard-draft" hidden>Discard draft</button>

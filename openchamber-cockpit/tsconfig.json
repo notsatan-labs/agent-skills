@@ -19,6 +19,7 @@
   "include": [
     "contracts.ts",
     "panel/**/*.ts",
+    "scripts/**/*.ts",
     "service/**/*.ts",
     "test/**/*.ts"
   ]
