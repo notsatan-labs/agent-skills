@@ -35,11 +35,13 @@ test('ticket tags share normalized labels and filter the Task board', (t) => {
             .sort(),
         [tagged.key, untagged.key],
     );
+    const beforeNoOp = board.snapshot();
     const unchanged = board.updateTicket(untagged.key, {
         expected_row_version: result.row_version,
         tags: ['release', 'RELEASE'],
     });
-    assert.equal(unchanged.row_version, result.row_version);
+    assert.deepEqual(unchanged, result);
+    assert.deepEqual(board.snapshot(), beforeNoOp);
 });
 
 test('a rejected tag update does not change the ticket or its board revision', (t) => {

@@ -184,8 +184,8 @@ export function prepareSprintStore(database: DatabaseSync) {
             const sprint = requireSprint(sprintId);
             return assign.run(ticketId, sprint.id).changes === 1;
         },
-        clear(ticketId: number, sprintId: number): boolean {
-            return remove.run(ticketId, sprintId).changes === 1;
+        clear(ticketId: number, sprintId: unknown): boolean {
+            return remove.run(ticketId, requireSprint(sprintId).id).changes === 1;
         },
     };
 }

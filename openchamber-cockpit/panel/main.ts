@@ -323,27 +323,25 @@ async function refreshBoard(focus?: BoardFocus) {
             if (tagFilter.value) query.tag_id = tagFilter.value;
         }
         const result = await request<TaskBoardSnapshot>('GET', '/task-board', undefined, query);
-        if (refresh === refreshNumber) {
-            if (!snapshot || snapshotKey(result) !== snapshotKey(snapshot)) {
-                snapshot = result;
-                renderBoard(result);
-            }
-            if (checkingDraft) {
-                sprintFilter.value = '';
-                tagFilter.value = '';
-            }
-            newButton.disabled = false;
-            findButton.disabled = false;
-            if (
-                focus &&
-                !dialog.open &&
-                (document.activeElement === document.body ||
-                    document.activeElement === activeBefore)
-            ) {
-                focusBoardControl(focus);
-            }
+        if (refresh !== refreshNumber) return false;
+        if (!snapshot || snapshotKey(result) !== snapshotKey(snapshot)) {
+            snapshot = result;
+            renderBoard(result);
         }
-        return refresh === refreshNumber;
+        if (checkingDraft) {
+            sprintFilter.value = '';
+            tagFilter.value = '';
+        }
+        newButton.disabled = false;
+        findButton.disabled = false;
+        if (
+            focus &&
+            !dialog.open &&
+            (document.activeElement === document.body || document.activeElement === activeBefore)
+        ) {
+            focusBoardControl(focus);
+        }
+        return true;
     } catch (error) {
         if (refresh === refreshNumber) {
             if (!snapshot) summary.textContent = 'Task board unavailable';
@@ -357,29 +355,26 @@ async function refreshBoard(focus?: BoardFocus) {
     }
 }
 
-function clearDraftRecovery() {
-    recoveredDraft = undefined;
-    newButton.textContent = '+ New ticket';
-    discardButton.hidden = true;
+function setRecoveredDraft(draft?: TicketDraft) {
+    recoveredDraft = draft;
+    newButton.textContent = draft ? 'Resume draft' : '+ New ticket';
+    discardButton.hidden = !draft;
 }
 
 function readDraft(): TicketDraft {
-    return {
+    const draft: TicketDraft = {
         title: title.value,
         body_md: notes.value,
         lane_id: laneSelect.value,
         tags: tagEditor.values(),
-        sprint_id:
-            editedTicket && sprintSelect.value === originalSprintValue
-                ? undefined
-                : sprintSelect.value
-                  ? Number(sprintSelect.value)
-                  : null,
-        remove_sprint_id:
-            editedTicket && originalSprintValue && !sprintSelect.value
-                ? Number(originalSprintValue)
-                : undefined,
     };
+    const selection = sprintSelect.value;
+    if (editedTicket && selection === originalSprintValue) return draft;
+    draft.sprint_id = selection ? Number(selection) : null;
+    if (editedTicket && originalSprintValue && !selection) {
+        draft.remove_sprint_id = Number(originalSprintValue);
+    }
+    return draft;
 }
 
 function ticketPath(key: string) {
@@ -528,7 +523,7 @@ newButton.addEventListener('click', async () => {
         if (!(await refreshBoard()) || opening !== detailRequest || dialog.open) return;
     }
     populateEditor(undefined, recoveredDraft);
-    clearDraftRecovery();
+    setRecoveredDraft();
     dialog.showModal();
     title.focus();
 });
@@ -540,15 +535,13 @@ findKey.addEventListener('keydown', (event) => {
 });
 cancelButton.addEventListener('click', () => dialog.close());
 checkButton.addEventListener('click', () => {
-    recoveredDraft = readDraft();
-    newButton.textContent = 'Resume draft';
+    setRecoveredDraft(readDraft());
     newButton.disabled = true;
-    discardButton.hidden = false;
     dialog.close();
     void refreshBoard();
 });
 discardButton.addEventListener('click', () => {
-    clearDraftRecovery();
+    setRecoveredDraft();
     newButton.disabled = !snapshot;
     newButton.focus();
 });

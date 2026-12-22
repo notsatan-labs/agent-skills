@@ -170,7 +170,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return ticket;
     }
 
-    function detail(id: number, ticket: Record<string, SQLOutputValue>): TaskTicket {
+    function detail(id: number, ticket = requireTask(id)): TaskTicket {
         return {
             ...taskCard(ticket, tags.forTicket(id)),
             body_md: ticket.body_md as string,
@@ -271,7 +271,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         },
         getTicket(key: string): TaskTicket {
             const id = ticketId(key);
-            return transact(database, 'BEGIN', () => detail(id, requireTask(id)));
+            return transact(database, 'BEGIN', () => detail(id));
         },
         updateTicket(key: string, changes: Record<string, unknown>): TaskTicket {
             const id = ticketId(key);
@@ -326,7 +326,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 }
                 const removed =
                     changes.remove_sprint_id !== undefined &&
-                    sprints.clear(id, sprints.require(changes.remove_sprint_id).id);
+                    sprints.clear(id, changes.remove_sprint_id);
                 const assigned =
                     changes.sprint_id !== undefined &&
                     changes.sprint_id !== null &&
@@ -345,7 +345,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 }
                 insertEvent.run(id, 'edited', JSON.stringify(fields));
                 bumpRevision.run();
-                return detail(id, requireTask(id));
+                return detail(id);
             });
         },
         renameLane(id: string, value: unknown) {

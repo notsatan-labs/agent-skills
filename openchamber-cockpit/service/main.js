@@ -176,7 +176,7 @@ function prepareSprintStore(database) {
       return assign.run(ticketId2, sprint.id).changes === 1;
     },
     clear(ticketId2, sprintId) {
-      return remove.run(ticketId2, sprintId).changes === 1;
+      return remove.run(ticketId2, requireSprint(sprintId).id).changes === 1;
     }
   };
 }
@@ -393,7 +393,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     if (!ticket) throw new TaskBoardError("Task ticket not found.", 404);
     return ticket;
   }
-  function detail(id, ticket) {
+  function detail(id, ticket = requireTask(id)) {
     return {
       ...taskCard(ticket, tags.forTicket(id)),
       body_md: ticket.body_md,
@@ -483,7 +483,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     },
     getTicket(key) {
       const id = ticketId(key);
-      return transact(database, "BEGIN", () => detail(id, requireTask(id)));
+      return transact(database, "BEGIN", () => detail(id));
     },
     updateTicket(key, changes) {
       const id = ticketId(key);
@@ -519,7 +519,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
             "A sprint cannot be added and removed in the same edit."
           );
         }
-        const removed = changes.remove_sprint_id !== void 0 && sprints.clear(id, sprints.require(changes.remove_sprint_id).id);
+        const removed = changes.remove_sprint_id !== void 0 && sprints.clear(id, changes.remove_sprint_id);
         const assigned = changes.sprint_id !== void 0 && changes.sprint_id !== null && sprints.assign(id, changes.sprint_id);
         if (removed || assigned) fields.push("sprint_id");
         if (changes.tags !== void 0 && tags.replace(id, changes.tags))
@@ -532,7 +532,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         }
         insertEvent.run(id, "edited", JSON.stringify(fields));
         bumpRevision.run();
-        return detail(id, requireTask(id));
+        return detail(id);
       });
     },
     renameLane(id, value) {

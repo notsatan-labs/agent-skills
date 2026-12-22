@@ -131,6 +131,23 @@ test('sprints keep distinct memberships and show the live state of past tickets'
         [second.id],
     );
     assert.deepEqual(board.snapshot({ sprint_id: first.id }).tickets, []);
+    const beforeNoOp = board.snapshot();
+    assert.deepEqual(
+        board.updateTicket(ticket.key, {
+            expected_row_version: cleared.row_version,
+            remove_sprint_id: first.id,
+        }),
+        cleared,
+    );
+    assert.throws(
+        () =>
+            board.updateTicket(ticket.key, {
+                expected_row_version: cleared.row_version,
+                remove_sprint_id: 999,
+            }),
+        /Sprint not found/,
+    );
+    assert.deepEqual(board.snapshot(), beforeNoOp);
 });
 
 test('upgrading a populated version-two board preserves status and rejects On-Call membership', () => {
