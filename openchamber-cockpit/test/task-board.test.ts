@@ -34,6 +34,8 @@ test('a Task ticket and its creation event survive reopening the database', () =
                     key: 'CPK:1',
                     title: 'Check handoff',
                     lane_id: 'waiting',
+                    resolved: false,
+                    sprint_ids: [],
                 },
             ]);
         } finally {

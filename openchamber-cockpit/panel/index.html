@@ -13,9 +13,16 @@
             <div>
                 <p class="eyebrow">Work in progress</p>
                 <h1>Task board</h1>
-                <p class="summary" id="summary" role="status">Connecting to Cockpit…</p>
+                <div class="board-summary">
+                    <p class="summary" id="summary" role="status">Connecting to Cockpit…</p>
+                    <button class="text-control" type="button" id="configure-sprint" disabled>Set sprint</button>
+                    <button class="text-control" type="button" id="new-sprint" hidden>New sprint</button>
+                </div>
             </div>
             <div class="actions">
+                <select id="sprint-filter" aria-label="Filter by sprint" disabled>
+                    <option value="">All work</option>
+                </select>
                 <div class="find-ticket">
                     <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
                     <button type="button" id="find-ticket" disabled>Find</button>
@@ -27,8 +34,8 @@
         </header>
         <p class="error" id="board-error" role="alert" hidden></p>
         <div id="board" class="board" aria-label="Task lanes"></div>
-        <details id="cockpit-archive" class="archive" hidden>
-            <summary id="archive-summary">Cockpit archive</summary>
+        <details id="ticket-archive" class="archive" hidden>
+            <summary id="archive-summary">Archive</summary>
             <div id="archive-tickets" class="archive-tickets"></div>
         </details>
     </main>
@@ -41,6 +48,11 @@
                 <label>Notes <textarea id="ticket-notes" name="body_md" maxlength="8000" rows="4"></textarea></label>
                 <div class="ticket-details">
                     <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+                    <div class="ticket-sprint" id="ticket-sprint-field" hidden>
+                        <label>Sprint <select id="ticket-sprint"></select></label>
+                        <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>
+                    </div>
+                    <p class="past-sprints" id="sprint-assignment-help" hidden>Adding a sprint keeps prior memberships.</p>
                     <div class="ticket-status" id="ticket-status" hidden>
                         <label>Status
                             <select id="ticket-resolved">
@@ -52,6 +64,7 @@
                     </div>
                 </div>
             </div>
+            <p class="past-sprints" id="past-sprints" hidden></p>
             <details id="ticket-activity" class="activity" hidden>
                 <summary>Recent activity</summary>
                 <ol id="ticket-events"></ol>
@@ -62,6 +75,24 @@
                 <button type="button" id="check-board" hidden>Check board</button>
                 <button type="button" id="reload-ticket" hidden>Load latest</button>
                 <button type="button" class="primary" id="save-ticket">Create ticket</button>
+            </footer>
+        </form>
+    </dialog>
+
+    <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading">
+        <form id="sprint-form">
+            <h2 id="sprint-heading">Set sprint</h2>
+            <label>Name <input id="sprint-name" maxlength="60" required autofocus></label>
+            <div class="sprint-dates">
+                <label>Start date <input id="sprint-start" type="date" min="0001-01-01" max="9999-12-31" required></label>
+                <label>End date <input id="sprint-end" type="date" max="9999-12-31" required></label>
+            </div>
+            <label>Timezone <input id="sprint-timezone" list="sprint-timezones" maxlength="100" required></label>
+            <datalist id="sprint-timezones"></datalist>
+            <p class="error" id="sprint-error" role="alert" hidden></p>
+            <footer class="actions">
+                <button type="button" id="cancel-sprint">Cancel</button>
+                <button type="button" class="primary" id="save-sprint">Set sprint</button>
             </footer>
         </form>
     </dialog>

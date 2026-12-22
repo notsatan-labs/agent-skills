@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { createCockpitServer } from '../service/main.ts';
+import { createBoardServer } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
 
 test('the loopback service authenticates and commits only valid tickets', async (t) => {
     const board = openTaskBoard(':memory:');
-    const server = createCockpitServer(board, 'test-token');
+    const server = createBoardServer(board, 'test-token');
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(async () => {
@@ -47,6 +47,8 @@ test('the loopback service authenticates and commits only valid tickets', async 
             key: 'CPK:1',
             title: 'Connect the panel',
             lane_id: 'backlog',
+            resolved: false,
+            sprint_ids: [],
         },
     ]);
 
@@ -72,4 +74,38 @@ test('the loopback service authenticates and commits only valid tickets', async 
         body: JSON.stringify({ name: '\0Review' }),
     });
     assert.equal(invalidLaneName.status, 400);
+    const invalidSprint = await fetch(`${origin}/sprints`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+            name: 'Invalid sprint',
+            starts_on: '2027-02-29',
+            ends_on: '2027-03-09',
+            timezone: 'UTC',
+        }),
+    });
+    assert.equal(invalidSprint.status, 400);
+    const sprint = await fetch(`${origin}/sprints`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+            name: 'March sprint',
+            starts_on: '2027-03-01',
+            ends_on: '2027-03-14',
+            timezone: 'UTC',
+        }),
+    });
+    assert.equal(sprint.status, 201);
+    const { id } = await sprint.json();
+    const assigned = await fetch(`${origin}/tickets/CPK-1`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ expected_row_version: 2, sprint_id: id }),
+    });
+    assert.equal(assigned.status, 200);
+    const filtered = await fetch(`${origin}/task-board?sprint_id=${id}`, { headers });
+    assert.deepEqual(
+        (await filtered.json()).tickets.map(({ key }: { key: string }) => key),
+        ['CPK:1'],
+    );
 });

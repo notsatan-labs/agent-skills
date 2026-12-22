@@ -2,22 +2,28 @@ import { connectHost, HostRequestError } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import type {
     CreatedTicket,
+    Sprint,
+    SprintCard,
     TaskBoardSnapshot,
-    TaskCard,
     TaskLane,
     TaskTicket,
 } from '../contracts.ts';
+import { errorMessage, getElement, showError } from './dom.ts';
+import { connectSprintForm } from './sprint-form.ts';
 
 const host = connectHost();
 const board = getElement('board', HTMLElement);
 const summary = getElement('summary', HTMLElement);
+const sprintButton = getElement('configure-sprint', HTMLButtonElement);
+const newSprintButton = getElement('new-sprint', HTMLButtonElement);
+const sprintFilter = getElement('sprint-filter', HTMLSelectElement);
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
 const discardButton = getElement('discard-draft', HTMLButtonElement);
 const findKey = getElement('find-key', HTMLInputElement);
 const findButton = getElement('find-ticket', HTMLButtonElement);
-const archive = getElement('cockpit-archive', HTMLDetailsElement);
+const archive = getElement('ticket-archive', HTMLDetailsElement);
 const archiveSummary = getElement('archive-summary', HTMLElement);
 const archiveTickets = getElement('archive-tickets', HTMLElement);
 const dialog = getElement('ticket-dialog', HTMLDialogElement);
@@ -26,6 +32,11 @@ const ticketHeading = getElement('ticket-heading', HTMLElement);
 const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
 const laneSelect = getElement('ticket-lane', HTMLSelectElement);
+const sprintField = getElement('ticket-sprint-field', HTMLElement);
+const sprintSelect = getElement('ticket-sprint', HTMLSelectElement);
+const clearSprint = getElement('clear-ticket-sprint', HTMLButtonElement);
+const sprintHelp = getElement('sprint-assignment-help', HTMLElement);
+const pastSprints = getElement('past-sprints', HTMLElement);
 const ticketStatus = getElement('ticket-status', HTMLElement);
 const resolved = getElement('ticket-resolved', HTMLSelectElement);
 const archived = getElement('ticket-archived', HTMLInputElement);
@@ -41,6 +52,8 @@ interface TicketDraft {
     title: string;
     body_md: string;
     lane_id: string;
+    sprint_id?: number | null;
+    remove_sprint_id?: number;
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -48,18 +61,12 @@ type BoardFocus = { laneId: string } | { ticketKey: string };
 let connected = false;
 let snapshot: TaskBoardSnapshot | undefined;
 let refreshNumber = 0;
-let shownRevision: number | undefined;
+let shownSnapshot: string | undefined;
 let renamingLane = false;
 let detailRequest = 0;
 let editedTicket: TaskTicket | undefined;
 let recoveredDraft: TicketDraft | undefined;
-
-function getElement<T extends HTMLElement>(id: string, elementType: new () => T): T {
-    const element = document.getElementById(id);
-    if (!(element instanceof elementType))
-        throw new Error(`Missing or invalid Cockpit element: ${id}`);
-    return element;
-}
+let originalSprintValue = '';
 
 class UnconfirmedCreateError extends Error {
     constructor() {
@@ -69,54 +76,48 @@ class UnconfirmedCreateError extends Error {
 
 class TicketChangedError extends Error {}
 
-function showError(element: HTMLElement, message = '') {
-    element.textContent = message;
-    element.hidden = !message;
-}
-
-function errorMessage(error: unknown, fallback: string) {
-    return error instanceof Error ? error.message : fallback;
-}
-
 async function request<T>(
     method: 'GET' | 'POST' | 'PATCH',
     path: string,
     data?: object,
+    query?: Record<string, string>,
 ): Promise<T> {
+    const creatingTicket = method === 'POST' && path === '/tickets';
     let result: { status: number; body: string };
     try {
         result = await host.serviceRequest({
             method,
             path,
             ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+            ...(query === undefined ? {} : { query }),
         });
     } catch (error) {
         if (error instanceof HostRequestError && error.code === 'NO_SERVICE') {
-            throw new Error('Allow the Cockpit service in Settings → Extensions, then refresh.');
+            throw new Error('Allow the service in Settings → Extensions, then refresh.');
         }
-        if (method === 'POST') throw new UnconfirmedCreateError();
-        throw new Error('Could not reach Cockpit. Try Refresh.');
+        if (creatingTicket) throw new UnconfirmedCreateError();
+        throw new Error('The service did not respond. Try Refresh.');
     }
-    if (method === 'POST' && result.status >= 500) throw new UnconfirmedCreateError();
+    if (creatingTicket && result.status >= 500) throw new UnconfirmedCreateError();
     let body: unknown;
     try {
         body = JSON.parse(result.body);
     } catch {
-        if (method === 'POST' && result.status < 400) throw new UnconfirmedCreateError();
-        throw new Error('Cockpit returned an unreadable response.');
+        if (creatingTicket && result.status < 400) throw new UnconfirmedCreateError();
+        throw new Error('The service returned an unreadable response.');
     }
     if (result.status >= 400) {
         const message =
             body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
                 ? body.error
-                : 'Cockpit could not complete the request.';
+                : 'Could not complete the request.';
         if (result.status === 409) throw new TicketChangedError(message);
         throw new Error(message);
     }
     return body as T;
 }
 
-function renderCard(ticket: TaskCard): HTMLElement {
+function renderCard(ticket: SprintCard, sprint: Sprint | undefined): HTMLElement {
     const card = document.createElement('article');
     card.className = 'ticket';
     const button = document.createElement('button');
@@ -130,6 +131,18 @@ function renderCard(ticket: TaskCard): HTMLElement {
     label.className = 'ticket-title';
     label.textContent = ticket.title;
     button.append(key, label);
+    if (ticket.resolved) {
+        const chip = document.createElement('span');
+        chip.className = 'ticket-chip';
+        chip.textContent = 'Resolved';
+        button.append(chip);
+    }
+    if (sprint && ticket.sprint_ids.includes(sprint.id)) {
+        const chip = document.createElement('span');
+        chip.className = 'ticket-chip sprint';
+        chip.textContent = sprint.name;
+        button.append(chip);
+    }
     button.addEventListener('click', () => void openTicket(ticket.key));
     card.append(button);
     return card;
@@ -148,10 +161,47 @@ function focusBoardControl(target: BoardFocus) {
     }
 }
 
+function snapshotKey(value: TaskBoardSnapshot) {
+    const activity = value.active_sprints.map(({ id, day }) => `${id}/${day}`).join(',');
+    return `${value.revision}:${value.selected_sprint_id}:${activity}`;
+}
+
+function displayedSprint(value: TaskBoardSnapshot) {
+    return value.sprints.find(
+        ({ id }) => id === (value.selected_sprint_id ?? value.active_sprint_id),
+    );
+}
+
+function renderSprintSummary(next: TaskBoardSnapshot, sprint: Sprint | undefined) {
+    sprintButton.textContent = sprint ? 'Edit sprint' : 'Set sprint';
+    sprintButton.disabled = false;
+    newSprintButton.hidden = !sprint;
+    const activeIds = new Set(next.active_sprints.map(({ id }) => id));
+    sprintFilter.replaceChildren(
+        new Option('All work', ''),
+        ...next.sprints.map(
+            ({ name, id }) => new Option(activeIds.has(id) ? `${name} · Active` : name, String(id)),
+        ),
+    );
+    sprintFilter.value = String(next.selected_sprint_id ?? '');
+    sprintFilter.disabled = next.sprints.length === 0;
+    if (sprint) {
+        const activity = next.active_sprints.find(({ id }) => id === sprint.id);
+        const day = activity ? ` · day ${activity.day} of ${activity.length}` : '';
+        summary.textContent = `${sprint.name}${day} · ${next.open_in_sprint} open in sprint · ${next.open_outside_sprint} outside`;
+        summary.title = `${sprint.starts_on} – ${sprint.ends_on} · ${sprint.timezone}`;
+    } else {
+        summary.textContent = `No active sprint · ${next.open_outside_sprint} open ${next.open_outside_sprint === 1 ? 'ticket' : 'tickets'}`;
+        summary.removeAttribute('title');
+    }
+}
+
 function renderBoard(next: TaskBoardSnapshot) {
     if (renamingLane) return;
-    shownRevision = next.revision;
-    const ticketsByLane = new Map<string, TaskCard[]>(next.lanes.map((lane) => [lane.id, []]));
+    shownSnapshot = snapshotKey(next);
+    const sprint = displayedSprint(next);
+    renderSprintSummary(next, sprint);
+    const ticketsByLane = new Map<string, SprintCard[]>(next.lanes.map((lane) => [lane.id, []]));
     for (const ticket of next.tickets) {
         ticketsByLane.get(ticket.lane_id)?.push(ticket);
     }
@@ -181,17 +231,15 @@ function renderBoard(next: TaskBoardSnapshot) {
             empty.textContent = 'No tickets';
             column.append(empty);
         }
-        column.append(...tickets.map(renderCard));
+        column.append(...tickets.map((ticket) => renderCard(ticket, sprint)));
 
         return column;
     });
     board.replaceChildren(...lanes);
-    const total = next.tickets.length;
-    summary.textContent = `${total} ${total === 1 ? 'ticket' : 'tickets'}`;
     const archivedCount = next.archived.length;
     archive.hidden = archivedCount === 0;
-    archiveSummary.textContent = `Cockpit archive · ${archivedCount} ${archivedCount === 1 ? 'item' : 'items'}`;
-    archiveTickets.replaceChildren(...next.archived.map(renderCard));
+    archiveSummary.textContent = `Archive · ${archivedCount} ${archivedCount === 1 ? 'item' : 'items'}`;
+    archiveTickets.replaceChildren(...next.archived.map((ticket) => renderCard(ticket, sprint)));
 }
 
 function beginLaneRename(lane: TaskLane, button: HTMLButtonElement) {
@@ -214,7 +262,7 @@ function beginLaneRename(lane: TaskLane, button: HTMLButtonElement) {
     function finish() {
         renamingLane = false;
         input.replaceWith(button);
-        if (snapshot && snapshot.revision !== shownRevision) renderBoard(snapshot);
+        if (snapshot && snapshotKey(snapshot) !== shownSnapshot) renderBoard(snapshot);
     }
 
     input.addEventListener('blur', () => {
@@ -258,9 +306,10 @@ async function refreshBoard(focus?: BoardFocus) {
     refreshButton.disabled = true;
     showError(boardError);
     try {
-        const result = await request<TaskBoardSnapshot>('GET', '/task-board');
+        const query = sprintFilter.value ? { sprint_id: sprintFilter.value } : undefined;
+        const result = await request<TaskBoardSnapshot>('GET', '/task-board', undefined, query);
         if (refresh === refreshNumber) {
-            if (result.revision !== snapshot?.revision) {
+            if (!snapshot || snapshotKey(result) !== snapshotKey(snapshot)) {
                 snapshot = result;
                 renderBoard(result);
             }
@@ -275,11 +324,14 @@ async function refreshBoard(focus?: BoardFocus) {
                 focusBoardControl(focus);
             }
         }
+        return refresh === refreshNumber;
     } catch (error) {
         if (refresh === refreshNumber) {
             if (!snapshot) summary.textContent = 'Task board unavailable';
+            sprintFilter.value = String(snapshot?.selected_sprint_id ?? '');
             showError(boardError, errorMessage(error, 'Could not read the board.'));
         }
+        return false;
     } finally {
         if (refresh === refreshNumber) refreshButton.disabled = false;
     }
@@ -292,7 +344,21 @@ function clearDraftRecovery() {
 }
 
 function readDraft(): TicketDraft {
-    return { title: title.value, body_md: notes.value, lane_id: laneSelect.value };
+    return {
+        title: title.value,
+        body_md: notes.value,
+        lane_id: laneSelect.value,
+        sprint_id:
+            editedTicket && sprintSelect.value === originalSprintValue
+                ? undefined
+                : sprintSelect.value
+                  ? Number(sprintSelect.value)
+                  : null,
+        remove_sprint_id:
+            editedTicket && originalSprintValue && !sprintSelect.value
+                ? Number(originalSprintValue)
+                : undefined,
+    };
 }
 
 function ticketPath(key: string) {
@@ -309,6 +375,28 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
         ...(snapshot?.lanes ?? []).map(({ name, id }) => new Option(name, id)),
     );
     if (fields) laneSelect.value = fields.lane_id;
+    const available = snapshot?.sprints ?? [];
+    sprintSelect.replaceChildren(
+        new Option('No sprint', ''),
+        ...available.map(({ name, id }) => new Option(name, String(id))),
+    );
+    const selected = snapshot?.selected_sprint_id;
+    const activeSprintId = snapshot?.active_sprints.some(({ id }) => id === selected)
+        ? selected
+        : snapshot?.active_sprint_id;
+    const currentSprintId = ticket
+        ? (ticket.sprints.find(({ id }) => id === activeSprintId)?.id ?? null)
+        : draft
+          ? (draft.sprint_id ?? null)
+          : activeSprintId;
+    originalSprintValue = String(currentSprintId ?? '');
+    sprintSelect.value = originalSprintValue;
+    sprintField.hidden = available.length === 0;
+    clearSprint.disabled = !sprintSelect.value;
+    sprintHelp.hidden = !ticket || available.length === 0;
+    const otherSprints = ticket?.sprints.filter(({ id }) => id !== currentSprintId) ?? [];
+    pastSprints.hidden = otherSprints.length === 0;
+    pastSprints.textContent = `Other sprint memberships: ${otherSprints.map(({ name }) => name).join(', ')}`;
     ticketHeading.textContent = ticket ? `Edit ${ticket.key}` : 'New ticket';
     dialog.dataset.editing = String(Boolean(ticket));
     ticketStatus.hidden = !ticket;
@@ -326,6 +414,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
                 lane_id: 'lane',
                 resolved: 'status',
                 archived: 'archive',
+                sprint_id: 'sprint',
             };
             const fields = event.changed_fields.map((field) => labels[field] ?? field).join(', ');
             entry.textContent = `${event.kind === 'created' ? 'Created' : `Updated ${fields}`} · ${when}`;
@@ -369,13 +458,51 @@ host.onReady((context) => {
         void refreshBoard();
     }
 });
+const showSprintForm = connectSprintForm(async (sprint, draft) => {
+    if (!sprint) await request<Sprint>('POST', '/sprints', draft);
+    else
+        await request<Sprint>('PATCH', `/sprints/${sprint.id}`, {
+            ...draft,
+            expected_row_version: sprint.row_version,
+        });
+    void refreshBoard();
+});
+sprintFilter.addEventListener('change', () => void refreshBoard());
+sprintButton.addEventListener('click', () => {
+    if (snapshot) showSprintForm(displayedSprint(snapshot), snapshot.sprints.length + 1);
+});
+newSprintButton.addEventListener('click', () => {
+    if (snapshot) showSprintForm(undefined, snapshot.sprints.length + 1);
+});
+sprintSelect.addEventListener('change', () => {
+    clearSprint.disabled = !sprintSelect.value;
+});
+clearSprint.addEventListener('click', () => {
+    sprintSelect.value = '';
+    clearSprint.disabled = true;
+    sprintSelect.focus();
+});
 document.addEventListener('visibilitychange', () => {
     if (connected && document.visibilityState === 'visible') void refreshBoard();
 });
+window.setInterval(() => {
+    if (
+        connected &&
+        document.visibilityState === 'visible' &&
+        !refreshButton.disabled &&
+        !renamingLane
+    ) {
+        void refreshBoard();
+    }
+}, 60_000);
 refreshButton.addEventListener('click', () => void refreshBoard());
-newButton.addEventListener('click', () => {
+newButton.addEventListener('click', async () => {
     if (!snapshot) return;
-    detailRequest++;
+    const opening = ++detailRequest;
+    if (!recoveredDraft) {
+        newButton.disabled = true;
+        if (!(await refreshBoard()) || opening !== detailRequest || dialog.open) return;
+    }
     populateEditor(undefined, recoveredDraft);
     clearDraftRecovery();
     dialog.showModal();
@@ -435,6 +562,9 @@ async function saveTicket() {
             });
         } else {
             await request<CreatedTicket>('POST', '/tickets', draft);
+            if (sprintFilter.value && sprintFilter.value !== String(draft.sprint_id ?? '')) {
+                sprintFilter.value = '';
+            }
         }
         const focus = editedTicket ? { ticketKey: editedTicket.key } : undefined;
         dialog.close();

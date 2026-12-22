@@ -6,7 +6,8 @@ import { isAbsolute, join } from "node:path";
 // service/task-board.ts
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-var MIGRATIONS = ["schema.sql", "ticket-details.sql"];
+
+// service/task-board-error.ts
 var TaskBoardError = class extends Error {
   status;
   constructor(message, status = 400) {
@@ -14,6 +15,174 @@ var TaskBoardError = class extends Error {
     this.status = status;
   }
 };
+
+// service/sprint-store.ts
+var DAY = 864e5;
+function calendarDate(value) {
+  if (typeof value !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) || value.startsWith("0000")) {
+    throw new TaskBoardError("Enter dates as YYYY-MM-DD.");
+  }
+  const date = /* @__PURE__ */ new Date(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw new TaskBoardError("Choose a valid calendar date.");
+  }
+  return value;
+}
+function datesInTimezone(timeZone) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    calendar: "iso8601",
+    numberingSystem: "latn",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  });
+}
+function sprintFields(input) {
+  const { name, timezone } = input;
+  if (typeof name !== "string" || !name.trim() || name.trim().length > 60 || name.includes("\0")) {
+    throw new TaskBoardError("Enter a sprint name between 1 and 60 characters.");
+  }
+  const startsOn = calendarDate(input.starts_on);
+  const endsOn = calendarDate(input.ends_on);
+  if (endsOn < startsOn)
+    throw new TaskBoardError("The sprint must end on or after its start date.");
+  if (typeof timezone !== "string" || !timezone || timezone.length > 100 || /^[+-]/.test(timezone)) {
+    throw new TaskBoardError("Choose a valid sprint timezone.");
+  }
+  try {
+    const zone = datesInTimezone(timezone).resolvedOptions().timeZone;
+    return { name: name.trim(), starts_on: startsOn, ends_on: endsOn, timezone: zone };
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    throw new TaskBoardError("Choose a valid sprint timezone.");
+  }
+}
+function sprintRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    starts_on: row.starts_on,
+    ends_on: row.ends_on,
+    timezone: row.timezone,
+    row_version: row.row_version
+  };
+}
+function activeSprints(sprints, now) {
+  const dates = /* @__PURE__ */ new Map();
+  const active = [];
+  for (const sprint of sprints) {
+    let today = dates.get(sprint.timezone);
+    if (today === void 0) {
+      const parts = Object.fromEntries(
+        datesInTimezone(sprint.timezone).formatToParts(now).map(({ type, value }) => [type, value])
+      );
+      today = `${parts.year.padStart(4, "0")}-${parts.month}-${parts.day}`;
+      dates.set(sprint.timezone, today);
+    }
+    if (sprint.starts_on <= today && today <= sprint.ends_on) {
+      const start = Date.parse(sprint.starts_on);
+      active.push({
+        id: sprint.id,
+        day: (Date.parse(today) - start) / DAY + 1,
+        length: (Date.parse(sprint.ends_on) - start) / DAY + 1
+      });
+    }
+  }
+  return active;
+}
+function prepareSprintStore(database) {
+  const readAll = database.prepare(
+    "SELECT id, name, starts_on, ends_on, timezone, row_version FROM sprints ORDER BY starts_on DESC, id DESC"
+  );
+  const readOne = database.prepare(
+    "SELECT id, name, starts_on, ends_on, timezone, row_version FROM sprints WHERE id = ?"
+  );
+  const readTicketSprints = database.prepare(`
+        SELECT sprints.id, sprints.name, sprints.starts_on, sprints.ends_on, sprints.timezone, sprints.row_version
+        FROM sprint_memberships AS membership JOIN sprints ON sprints.id = membership.sprint_id
+        WHERE membership.ticket_id = ? AND membership.removed_at IS NULL
+        ORDER BY sprints.starts_on DESC, sprints.id DESC
+    `);
+  const readMemberships = database.prepare(
+    "SELECT ticket_id, sprint_id FROM sprint_memberships WHERE removed_at IS NULL"
+  );
+  const insert = database.prepare(`
+        INSERT INTO sprints(name, starts_on, ends_on, timezone) VALUES (?, ?, ?, ?)
+        RETURNING id, name, starts_on, ends_on, timezone, row_version
+    `);
+  const edit = database.prepare(`
+        UPDATE sprints
+        SET name = ?, starts_on = ?, ends_on = ?, timezone = ?, row_version = row_version + 1
+        WHERE id = ?
+        RETURNING id, name, starts_on, ends_on, timezone, row_version
+    `);
+  const assign = database.prepare(`
+        INSERT INTO sprint_memberships(ticket_id, sprint_id) VALUES (?, ?)
+        ON CONFLICT(ticket_id, sprint_id) DO UPDATE SET removed_at = NULL
+        WHERE sprint_memberships.removed_at IS NOT NULL
+    `);
+  const remove = database.prepare(`
+        UPDATE sprint_memberships SET removed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE ticket_id = ? AND sprint_id = ? AND removed_at IS NULL
+    `);
+  function requireSprint(id) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+      throw new TaskBoardError("Choose a sprint from the Task board.");
+    }
+    const row = readOne.get(id);
+    if (!row) throw new TaskBoardError("Sprint not found.", 404);
+    return sprintRow(row);
+  }
+  return {
+    all: () => readAll.all().map(sprintRow),
+    require: requireSprint,
+    forTicket: (id) => readTicketSprints.all(id).map(sprintRow),
+    membershipIds() {
+      const memberships = /* @__PURE__ */ new Map();
+      for (const row of readMemberships.all()) {
+        const ticketId2 = row.ticket_id;
+        const sprintId = row.sprint_id;
+        const existing = memberships.get(ticketId2);
+        if (existing) existing.push(sprintId);
+        else memberships.set(ticketId2, [sprintId]);
+      }
+      return memberships;
+    },
+    create(input) {
+      const { name, starts_on, ends_on, timezone } = sprintFields(input);
+      const row = insert.get(name, starts_on, ends_on, timezone);
+      if (!row) throw new Error("The database did not return the new sprint.");
+      return sprintRow(row);
+    },
+    update(id, input) {
+      const previous = requireSprint(id);
+      if (!Number.isSafeInteger(input.expected_row_version)) {
+        throw new TaskBoardError("A sprint revision is required.");
+      }
+      if (input.expected_row_version !== previous.row_version) {
+        throw new TaskBoardError(
+          "This sprint changed. Refresh the board before editing it again.",
+          409
+        );
+      }
+      const { name, starts_on, ends_on, timezone } = sprintFields(input);
+      const row = edit.get(name, starts_on, ends_on, timezone, previous.id);
+      if (!row) throw new Error("The database did not return the updated sprint.");
+      return sprintRow(row);
+    },
+    assign(ticketId2, sprintId) {
+      const sprint = requireSprint(sprintId);
+      return assign.run(ticketId2, sprint.id).changes === 1;
+    },
+    clear(ticketId2, sprintId) {
+      return remove.run(ticketId2, sprintId).changes === 1;
+    }
+  };
+}
+
+// service/task-board.ts
+var MIGRATIONS = ["schema.sql", "ticket-details.sql", "sprints.sql"];
 function transact(database, begin, operation) {
   database.exec(begin);
   try {
@@ -45,21 +214,26 @@ function ticketNotes(value) {
   }
   return value;
 }
-function taskCard({ key, title, lane_id }) {
-  return { key, title, lane_id };
+function taskCard({ key, title, lane_id, resolved }) {
+  return {
+    key,
+    title,
+    lane_id,
+    resolved: resolved === 1
+  };
 }
 function requiredRow(row) {
-  if (!row) throw new Error("Cockpit SQLite query did not return the expected row.");
+  if (!row) throw new Error("SQLite query did not return the expected row.");
   return row;
 }
-function openTaskBoard(path) {
+function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const database = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5e3 });
   try {
     database.exec("PRAGMA journal_mode = WAL");
     transact(database, "BEGIN IMMEDIATE", () => {
       const version = database.prepare("PRAGMA user_version").get()?.user_version;
       if (typeof version !== "number" || version < 0 || version > MIGRATIONS.length) {
-        throw new Error("This Cockpit database requires a newer version of the extension.");
+        throw new Error("This database requires a newer version of the extension.");
       }
       for (let i = version; i < MIGRATIONS.length; i++) {
         database.exec(readFileSync(new URL(MIGRATIONS[i], import.meta.url), "utf8"));
@@ -70,19 +244,22 @@ function openTaskBoard(path) {
     database.close();
     throw error;
   }
+  const sprints = prepareSprintStore(database);
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
   const readLanes = database.prepare("SELECT id, name FROM task_board_lanes ORDER BY position");
   const readTickets = database.prepare(`
-        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id
+        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id,
+            tickets.resolved_at IS NOT NULL AS resolved
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NULL
         ORDER BY placement.lane_id, placement.sort_rank, placement.ticket_id
     `);
   const readArchived = database.prepare(`
-        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id
+        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id,
+            tickets.resolved_at IS NOT NULL AS resolved
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
@@ -144,8 +321,8 @@ function openTaskBoard(path) {
       ...taskCard(ticket),
       body_md: ticket.body_md,
       row_version: ticket.row_version,
-      resolved: ticket.resolved === 1,
       archived: ticket.archived === 1,
+      sprints: sprints.forTicket(id),
       activity: readActivity.all(id).map((event) => ({
         id: event.id,
         kind: event.kind,
@@ -161,18 +338,45 @@ function openTaskBoard(path) {
     return value;
   }
   return {
-    snapshot() {
-      return transact(database, "BEGIN", () => ({
-        revision: requiredRow(readRevision.get()).revision,
-        lanes: readLanes.all().map(({ id, name }) => ({
-          id,
-          name
-        })),
-        tickets: readTickets.all().map(taskCard),
-        archived: readArchived.all().map(taskCard)
-      }));
+    snapshot({ sprint_id } = {}) {
+      return transact(database, "BEGIN", () => {
+        const allSprints = sprints.all();
+        const active = activeSprints(allSprints, now());
+        const defaultSprint = active.at(-1)?.id ?? null;
+        const selected = sprint_id === void 0 ? null : sprints.require(sprint_id).id;
+        const memberships = sprints.membershipIds();
+        const cardWithSprints = (row) => ({
+          ...taskCard(row),
+          sprint_ids: memberships.get(row.id) ?? []
+        });
+        const cards = readTickets.all().map(cardWithSprints);
+        const visible = (card) => selected === null || card.sprint_ids.includes(selected);
+        const summarySprint = selected ?? defaultSprint;
+        const open = cards.filter((card) => !card.resolved);
+        const inSprint = summarySprint === null ? 0 : open.filter((card) => card.sprint_ids.includes(summarySprint)).length;
+        return {
+          revision: requiredRow(readRevision.get()).revision,
+          lanes: readLanes.all().map(({ id, name }) => ({
+            id,
+            name
+          })),
+          tickets: cards.filter(visible),
+          archived: readArchived.all().map(cardWithSprints).filter(visible),
+          sprints: allSprints,
+          active_sprint_id: defaultSprint,
+          active_sprints: active,
+          selected_sprint_id: selected,
+          open_in_sprint: inSprint,
+          open_outside_sprint: open.length - inSprint
+        };
+      });
     },
-    createTicket({ title, body_md = "", lane_id }) {
+    createTicket({
+      title,
+      body_md = "",
+      lane_id,
+      sprint_id
+    }) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
       return transact(database, "BEGIN IMMEDIATE", () => {
@@ -181,6 +385,7 @@ function openTaskBoard(path) {
         const row = requiredRow(insertTicket.get(name, notes));
         const id = row.id;
         insertPlacement.run(id, laneId, rank);
+        if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -219,6 +424,14 @@ function openTaskBoard(path) {
           archived: Number(archived)
         };
         const fields = Object.entries(values).filter(([name, value]) => previous[name] !== value).map(([name]) => name);
+        if (changes.remove_sprint_id !== void 0 && changes.remove_sprint_id === changes.sprint_id) {
+          throw new TaskBoardError(
+            "A sprint cannot be added and removed in the same edit."
+          );
+        }
+        const removed = changes.remove_sprint_id !== void 0 && sprints.clear(id, sprints.require(changes.remove_sprint_id).id);
+        const assigned = changes.sprint_id !== void 0 && changes.sprint_id !== null && sprints.assign(id, changes.sprint_id);
+        if (removed || assigned) fields.push("sprint_id");
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);
@@ -239,6 +452,20 @@ function openTaskBoard(path) {
         if (!findLane.get(id)) throw new TaskBoardError("Task board lane not found.", 404);
         if (updateLane.run(name, id, name).changes === 1) bumpRevision.run();
         return { id, name };
+      });
+    },
+    createSprint(input) {
+      return transact(database, "BEGIN IMMEDIATE", () => {
+        const created = sprints.create(input);
+        bumpRevision.run();
+        return created;
+      });
+    },
+    updateSprint(id, input) {
+      return transact(database, "BEGIN IMMEDIATE", () => {
+        const edited = sprints.update(id, input);
+        bumpRevision.run();
+        return edited;
       });
     },
     close() {
@@ -275,9 +502,9 @@ async function readTicket(request) {
   }
   return data;
 }
-function createCockpitServer(board, token) {
+function createBoardServer(board, token) {
   if (!token) {
-    throw new Error("Cockpit requires a service bearer token.");
+    throw new Error("A service bearer token is required.");
   }
   const expected = Buffer.from(`Bearer ${token}`);
   return createServer({ requestTimeout: 15e3 }, async (request, response) => {
@@ -291,13 +518,20 @@ function createCockpitServer(board, token) {
       if (!target?.startsWith("/") || target.startsWith("//")) {
         throw new TaskBoardError("The request path is invalid.");
       }
-      const path = new URL(target, "http://127.0.0.1").pathname;
+      const url = new URL(target, "http://127.0.0.1");
+      const path = url.pathname;
       const ticket = /^\/tickets\/([^/]+)$/.exec(path);
       const lane = /^\/lanes\/([^/]+)$/.exec(path);
+      const sprint = /^\/sprints\/(\d+)$/.exec(path);
       if (request.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true });
       } else if (request.method === "GET" && path === "/task-board") {
-        respond(response, 200, board.snapshot());
+        const selected = url.searchParams.get("sprint_id");
+        respond(
+          response,
+          200,
+          board.snapshot({ sprint_id: selected === null ? void 0 : Number(selected) })
+        );
       } else if (request.method === "POST" && path === "/tickets") {
         respond(response, 201, board.createTicket(await readTicket(request)));
       } else if (request.method === "GET" && ticket) {
@@ -311,6 +545,14 @@ function createCockpitServer(board, token) {
       } else if (request.method === "PATCH" && lane) {
         const { name } = await readTicket(request);
         respond(response, 200, board.renameLane(decodeURIComponent(lane[1]), name));
+      } else if (request.method === "POST" && path === "/sprints") {
+        respond(response, 201, board.createSprint(await readTicket(request)));
+      } else if (request.method === "PATCH" && sprint) {
+        respond(
+          response,
+          200,
+          board.updateSprint(Number(sprint[1]), await readTicket(request))
+        );
       } else {
         respond(response, 404, { error: "Not found" });
       }
@@ -320,8 +562,8 @@ function createCockpitServer(board, token) {
       } else if (error instanceof URIError) {
         respond(response, 400, { error: "The request path is invalid." });
       } else {
-        console.error("Cockpit service request failed:", error);
-        respond(response, 500, { error: "Cockpit could not complete the request." });
+        console.error("Service request failed:", error);
+        respond(response, 500, { error: "Could not complete the request." });
       }
     }
   });
@@ -335,11 +577,11 @@ if (import.meta.main) {
   }
   process.umask(63);
   const board = openTaskBoard(join(directory, "cockpit.sqlite"));
-  const server = createCockpitServer(board, token);
+  const server = createBoardServer(board, token);
   server.once("close", () => board.close());
   server.listen(port, "127.0.0.1");
   process.once("SIGTERM", () => server.close());
 }
 export {
-  createCockpitServer
+  createBoardServer
 };

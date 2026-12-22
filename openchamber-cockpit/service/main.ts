@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
-import { openTaskBoard, TaskBoardError } from './task-board.ts';
+import { openTaskBoard } from './task-board.ts';
+import { TaskBoardError } from './task-board-error.ts';
 
 const MAX_BODY_BYTES = 64_000;
 
@@ -33,9 +34,9 @@ async function readTicket(request: IncomingMessage): Promise<Record<string, unkn
     return data as Record<string, unknown>;
 }
 
-export function createCockpitServer(board: ReturnType<typeof openTaskBoard>, token: string) {
+export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token: string) {
     if (!token) {
-        throw new Error('Cockpit requires a service bearer token.');
+        throw new Error('A service bearer token is required.');
     }
     const expected = Buffer.from(`Bearer ${token}`);
 
@@ -51,13 +52,20 @@ export function createCockpitServer(board: ReturnType<typeof openTaskBoard>, tok
             if (!target?.startsWith('/') || target.startsWith('//')) {
                 throw new TaskBoardError('The request path is invalid.');
             }
-            const path = new URL(target, 'http://127.0.0.1').pathname;
+            const url = new URL(target, 'http://127.0.0.1');
+            const path = url.pathname;
             const ticket = /^\/tickets\/([^/]+)$/.exec(path);
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
+            const sprint = /^\/sprints\/(\d+)$/.exec(path);
             if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true });
             } else if (request.method === 'GET' && path === '/task-board') {
-                respond(response, 200, board.snapshot());
+                const selected = url.searchParams.get('sprint_id');
+                respond(
+                    response,
+                    200,
+                    board.snapshot({ sprint_id: selected === null ? undefined : Number(selected) }),
+                );
             } else if (request.method === 'POST' && path === '/tickets') {
                 respond(response, 201, board.createTicket(await readTicket(request)));
             } else if (request.method === 'GET' && ticket) {
@@ -71,6 +79,14 @@ export function createCockpitServer(board: ReturnType<typeof openTaskBoard>, tok
             } else if (request.method === 'PATCH' && lane) {
                 const { name } = await readTicket(request);
                 respond(response, 200, board.renameLane(decodeURIComponent(lane[1]), name));
+            } else if (request.method === 'POST' && path === '/sprints') {
+                respond(response, 201, board.createSprint(await readTicket(request)));
+            } else if (request.method === 'PATCH' && sprint) {
+                respond(
+                    response,
+                    200,
+                    board.updateSprint(Number(sprint[1]), await readTicket(request)),
+                );
             } else {
                 respond(response, 404, { error: 'Not found' });
             }
@@ -80,8 +96,8 @@ export function createCockpitServer(board: ReturnType<typeof openTaskBoard>, tok
             } else if (error instanceof URIError) {
                 respond(response, 400, { error: 'The request path is invalid.' });
             } else {
-                console.error('Cockpit service request failed:', error);
-                respond(response, 500, { error: 'Cockpit could not complete the request.' });
+                console.error('Service request failed:', error);
+                respond(response, 500, { error: 'Could not complete the request.' });
             }
         }
     });
@@ -105,7 +121,7 @@ if (import.meta.main) {
 
     process.umask(0o077);
     const board = openTaskBoard(join(directory, 'cockpit.sqlite'));
-    const server = createCockpitServer(board, token);
+    const server = createBoardServer(board, token);
     server.once('close', () => board.close());
     server.listen(port, '127.0.0.1');
     process.once('SIGTERM', () => server.close());

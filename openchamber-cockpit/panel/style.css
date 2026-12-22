@@ -30,9 +30,18 @@ button, input, select, textarea { font: inherit; }
 
 h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
 .summary { color: var(--oc-muted, #adab9d); margin: 5px 0 0; }
+.board-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; }
+.text-control {
+    border: 0;
+    padding: 0;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    color: var(--oc-primary-text, #f0bc9c);
+}
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .find-ticket { display: inline-flex; gap: 4px; }
 .find-ticket input { width: 14ch; }
+#sprint-filter { width: auto; max-width: 13rem; }
 
 button {
     color: inherit;
@@ -123,6 +132,16 @@ button:disabled { opacity: .55; cursor: default; }
 }
 
 .ticket-title { display: block; font-size: .95rem; font-weight: 650; margin: 3px 0 0; }
+.ticket-chip {
+    display: inline-block;
+    border: 1px solid var(--oc-border, #383730);
+    border-radius: 4px;
+    color: var(--oc-muted, #adab9d);
+    font-size: .76rem;
+    padding: 1px 4px;
+    margin: 5px 4px 0 0;
+}
+.ticket-chip.sprint { color: var(--oc-primary-text, #f0bc9c); }
 .ticket-button { display: block; width: 100%; padding: 0; border: 0; text-align: start; }
 .ticket-button:hover:not(:disabled) { background: transparent; }
 .ticket:focus-within, .ticket:hover { border-color: var(--oc-focus, #d38e65); }
@@ -160,8 +179,14 @@ form footer { justify-content: flex-end; }
 .archive-toggle { display: flex; align-items: center; gap: 6px; }
 .archive-toggle input { width: auto; }
 .activity { color: var(--oc-muted, #adab9d); }
+.past-sprints { color: var(--oc-muted, #adab9d); }
 .activity ol { padding-inline-start: 20px; }
 .activity li { margin: 4px 0; }
+.ticket-sprint:not([hidden]) { display: flex; gap: 4px; align-items: end; }
+.ticket-sprint label { flex: 1; min-width: 0; }
+.sprint-dialog { max-width: min(350px, calc(100% - 24px)); margin: 100px auto auto 26px; }
+.sprint-dialog::backdrop { background: rgb(0 0 0 / 18%); }
+.sprint-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 input, select, textarea {
     width: 100%;
@@ -183,4 +208,5 @@ textarea { resize: vertical; }
     .board { grid-template-columns: 1fr; }
     .lane { min-height: auto; }
     .ticket-fields { grid-template-columns: 1fr; }
+    .sprint-dialog { margin-left: 12px; }
 }
