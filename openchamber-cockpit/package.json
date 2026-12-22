@@ -34,10 +34,10 @@
   "private": true,
   "scripts": {
     "build": "node scripts/build.ts",
-    "fix": "biome check --write --json-formatter-enabled=false --no-errors-on-unmatched .",
-    "lint": "biome check --json-formatter-enabled=false --error-on-warnings --no-errors-on-unmatched .",
+    "fix": "biome check --write .",
+    "lint": "biome check --error-on-warnings .",
     "test": "node --test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc"
   },
   "type": "module",
   "version": "0.1.0"
