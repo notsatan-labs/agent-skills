@@ -8,12 +8,16 @@ export interface Tag {
     name: string;
 }
 
+export const PRIORITY_LABELS = { 1: 'Low', 2: 'Medium', 3: 'High' } as const;
+export type PriorityRank = keyof typeof PRIORITY_LABELS;
+
 export interface TaskCard {
     key: string;
     title: string;
     lane_id: string;
     resolved: boolean;
     tags: Tag[];
+    priority_rank: PriorityRank | null;
 }
 
 export interface Sprint {
@@ -44,6 +48,7 @@ export interface TaskBoardSnapshot {
     archived: BoardCard[];
     tags: Tag[];
     selected_tag_id: number | null;
+    selected_priority_rank: PriorityRank | null;
     sprints: Sprint[];
     active_sprint_id: number | null;
     active_sprints: ActiveSprint[];

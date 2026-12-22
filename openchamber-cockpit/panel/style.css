@@ -60,7 +60,7 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     padding: 0;
     color: var(--oc-muted, #adab9d);
 }
-#sprint-filter, #tag-filter { width: auto; max-width: 13rem; }
+.board-header .actions > select { width: auto; max-width: 13rem; }
 
 button {
     color: inherit;

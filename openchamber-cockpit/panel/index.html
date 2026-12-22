@@ -26,6 +26,9 @@
                 <select id="tag-filter" aria-label="Filter by tag" hidden>
                     <option value="">All tags</option>
                 </select>
+                <select id="priority-filter" aria-label="Filter by priority" disabled>
+                    <option value="">All priorities</option>
+                </select>
                 <div class="find-ticket">
                     <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
                     <button type="button" id="find-ticket" aria-label="Find ticket" title="Find ticket" disabled>
@@ -71,6 +74,7 @@
                             </label>
                             <label class="archive-toggle"><input id="ticket-archived" type="checkbox"> Archived</label>
                         </div>
+                        <label>Priority <select id="ticket-priority"><option value="">No priority</option></select></label>
                         <div class="tag-editor">
                             <div class="tag-entry">
                                 <label>Tags <input id="tag-input" maxlength="40" placeholder="Add a tag" autocomplete="off"></label>

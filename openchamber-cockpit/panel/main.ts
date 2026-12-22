@@ -1,12 +1,13 @@
 import { connectHost, HostRequestError } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
-import type {
-    BoardCard,
-    CreatedTicket,
-    Sprint,
-    TaskBoardSnapshot,
-    TaskLane,
-    TaskTicket,
+import {
+    type BoardCard,
+    type CreatedTicket,
+    PRIORITY_LABELS,
+    type Sprint,
+    type TaskBoardSnapshot,
+    type TaskLane,
+    type TaskTicket,
 } from '../contracts.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectSprintForm } from './sprint-form.ts';
@@ -19,6 +20,8 @@ const sprintButton = getElement('configure-sprint', HTMLButtonElement);
 const newSprintButton = getElement('new-sprint', HTMLButtonElement);
 const sprintFilter = getElement('sprint-filter', HTMLSelectElement);
 const tagFilter = getElement('tag-filter', HTMLSelectElement);
+const priorityFilter = getElement('priority-filter', HTMLSelectElement);
+const boardFilters = { sprint_id: sprintFilter, tag_id: tagFilter, priority_rank: priorityFilter };
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
@@ -42,6 +45,7 @@ const sprintHelp = getElement('sprint-assignment-help', HTMLElement);
 const pastSprints = getElement('past-sprints', HTMLElement);
 const ticketStatus = getElement('ticket-status', HTMLElement);
 const resolved = getElement('ticket-resolved', HTMLSelectElement);
+const priority = getElement('ticket-priority', HTMLSelectElement);
 const archived = getElement('ticket-archived', HTMLInputElement);
 const activity = getElement('ticket-activity', HTMLDetailsElement);
 const events = getElement('ticket-events', HTMLOListElement);
@@ -52,6 +56,11 @@ const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
 const tagEditor = connectTagEditor();
 
+for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
+    priority.add(new Option(label, rank));
+    priorityFilter.add(new Option(label, rank));
+}
+
 interface TicketDraft {
     title: string;
     body_md: string;
@@ -59,6 +68,7 @@ interface TicketDraft {
     sprint_id?: number | null;
     remove_sprint_id?: number;
     tags: string[];
+    priority_rank: number | null;
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -137,6 +147,12 @@ function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement 
     label.textContent = ticket.title;
     button.append(key, label);
     const chips = ticket.tags.map(({ name }) => ({ name, isSprint: false }));
+    if (ticket.priority_rank !== null) {
+        chips.unshift({
+            name: `${PRIORITY_LABELS[ticket.priority_rank]} priority`,
+            isSprint: false,
+        });
+    }
     if (sprint && ticket.sprint_ids.includes(sprint.id)) {
         chips.unshift({ name: sprint.name, isSprint: true });
     }
@@ -167,7 +183,7 @@ function focusBoardControl(target: BoardFocus) {
 
 function snapshotKey(value: TaskBoardSnapshot) {
     const activity = value.active_sprints.map(({ id, day }) => `${id}/${day}`).join(',');
-    return `${value.revision}:${value.selected_sprint_id}:${value.selected_tag_id}:${activity}`;
+    return `${value.revision}:${value.selected_sprint_id}:${value.selected_tag_id}:${value.selected_priority_rank}:${activity}`;
 }
 
 function displayedSprint(value: TaskBoardSnapshot) {
@@ -211,6 +227,8 @@ function renderBoard(next: TaskBoardSnapshot) {
     );
     tagFilter.value = String(next.selected_tag_id ?? '');
     tagFilter.hidden = next.tags.length === 0;
+    priorityFilter.value = String(next.selected_priority_rank ?? '');
+    priorityFilter.disabled = false;
     const ticketsByLane = new Map<string, BoardCard[]>(next.lanes.map((lane) => [lane.id, []]));
     for (const ticket of next.tickets) {
         ticketsByLane.get(ticket.lane_id)?.push(ticket);
@@ -319,8 +337,9 @@ async function refreshBoard(focus?: BoardFocus) {
     try {
         const query: Record<string, string> = {};
         if (!checkingDraft) {
-            if (sprintFilter.value) query.sprint_id = sprintFilter.value;
-            if (tagFilter.value) query.tag_id = tagFilter.value;
+            for (const [name, filter] of Object.entries(boardFilters)) {
+                if (filter.value) query[name] = filter.value;
+            }
         }
         const result = await request<TaskBoardSnapshot>('GET', '/task-board', undefined, query);
         if (refresh !== refreshNumber) return false;
@@ -329,8 +348,7 @@ async function refreshBoard(focus?: BoardFocus) {
             renderBoard(result);
         }
         if (checkingDraft) {
-            sprintFilter.value = '';
-            tagFilter.value = '';
+            for (const filter of Object.values(boardFilters)) filter.value = '';
         }
         newButton.disabled = false;
         findButton.disabled = false;
@@ -347,6 +365,7 @@ async function refreshBoard(focus?: BoardFocus) {
             if (!snapshot) summary.textContent = 'Task board unavailable';
             sprintFilter.value = String(snapshot?.selected_sprint_id ?? '');
             tagFilter.value = String(snapshot?.selected_tag_id ?? '');
+            priorityFilter.value = String(snapshot?.selected_priority_rank ?? '');
             showError(boardError, errorMessage(error, 'Could not read the board.'));
         }
         return false;
@@ -367,6 +386,7 @@ function readDraft(): TicketDraft {
         body_md: notes.value,
         lane_id: laneSelect.value,
         tags: tagEditor.values(),
+        priority_rank: priority.value ? Number(priority.value) : null,
     };
     const selection = sprintSelect.value;
     if (editedTicket && selection === originalSprintValue) return draft;
@@ -387,6 +407,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     form.reset();
     title.value = fields?.title ?? '';
     notes.value = fields?.body_md ?? '';
+    priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
     laneSelect.replaceChildren(
         ...(snapshot?.lanes ?? []).map(({ name, id }) => new Option(name, id)),
@@ -433,6 +454,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
                 archived: 'archive',
                 sprint_id: 'sprint',
                 tags: 'tags',
+                priority_rank: 'priority',
             };
             const fields = event.changed_fields.map((field) => labels[field] ?? field).join(', ');
             entry.textContent = `${event.kind === 'created' ? 'Created' : `Updated ${fields}`} · ${when}`;
@@ -485,8 +507,9 @@ const showSprintForm = connectSprintForm(async (sprint, draft) => {
         });
     void refreshBoard();
 });
-sprintFilter.addEventListener('change', () => void refreshBoard());
-tagFilter.addEventListener('change', () => void refreshBoard());
+for (const filter of Object.values(boardFilters)) {
+    filter.addEventListener('change', () => void refreshBoard());
+}
 sprintButton.addEventListener('click', () => {
     if (snapshot) showSprintForm(displayedSprint(snapshot), snapshot.sprints.length + 1);
 });
@@ -591,6 +614,12 @@ async function saveTicket() {
                 !draft.tags.some((name) => name.toLowerCase() === selectedTag.name.toLowerCase())
             ) {
                 tagFilter.value = '';
+            }
+            if (
+                priorityFilter.value &&
+                priorityFilter.value !== String(draft.priority_rank ?? '')
+            ) {
+                priorityFilter.value = '';
             }
         }
         const focus = editedTicket ? { ticketKey: editedTicket.key } : undefined;

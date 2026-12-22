@@ -257,7 +257,7 @@ function prepareTagStore(database) {
 }
 
 // service/task-board.ts
-var MIGRATIONS = ["schema.sql", "ticket-details.sql", "sprints.sql", "tags.sql"];
+var MIGRATIONS = ["schema.sql", "ticket-details.sql", "sprints.sql", "tags.sql", "priority.sql"];
 function transact(database, begin, operation) {
   database.exec(begin);
   try {
@@ -289,13 +289,18 @@ function ticketNotes(value) {
   }
   return value;
 }
-function taskCard({ key, title, lane_id, resolved }, tags) {
+function priorityRank(value) {
+  if (value === null || value === 1 || value === 2 || value === 3) return value;
+  throw new TaskBoardError("Choose Low, Medium, High, or no priority.");
+}
+function taskCard({ key, title, lane_id, resolved, priority_rank }, tags) {
   return {
     key,
     title,
     lane_id,
     resolved: resolved === 1,
-    tags
+    tags,
+    priority_rank
   };
 }
 function requiredRow(row) {
@@ -327,7 +332,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   );
   const readLanes = database.prepare("SELECT id, name FROM task_board_lanes ORDER BY position");
   const readTickets = database.prepare(`
-        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id,
+        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
             tickets.resolved_at IS NOT NULL AS resolved
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
@@ -335,7 +340,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         ORDER BY placement.lane_id, placement.sort_rank, placement.ticket_id
     `);
   const readArchived = database.prepare(`
-        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id,
+        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
             tickets.resolved_at IS NOT NULL AS resolved
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
@@ -343,7 +348,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         ORDER BY placement.archived_at DESC, placement.ticket_id DESC
     `);
   const readTicket2 = database.prepare(`
-        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank,
+        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank, placement.priority_rank,
             tickets.body_md, tickets.row_version, tickets.resolved_at IS NOT NULL AS resolved,
             placement.archived_at IS NOT NULL AS archived
         FROM ticket_placements AS placement
@@ -364,7 +369,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         VALUES ('manual', 'human', ?, ?) RETURNING id, row_version
     `);
   const insertPlacement = database.prepare(`
-        INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank) VALUES (?, 'task', ?, ?)
+        INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank, priority_rank)
+        VALUES (?, 'task', ?, ?, ?)
     `);
   const insertEvent = database.prepare(`
         INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, 'human', ?)
@@ -381,7 +387,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     `);
   const updatePlacement = database.prepare(`
         UPDATE ticket_placements
-        SET lane_id = ?, sort_rank = ?,
+        SET lane_id = ?, sort_rank = ?, priority_rank = ?,
             archived_at = CASE WHEN ? THEN coalesce(archived_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) END
         WHERE ticket_id = ?
     `);
@@ -417,9 +423,11 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   return {
     snapshot({
       sprint_id,
-      tag_id
+      tag_id,
+      priority_rank = null
     } = {}) {
       return transact(database, "BEGIN", () => {
+        const selectedPriority = priorityRank(priority_rank);
         const allSprints = sprints.all();
         const active = activeSprints(allSprints, now());
         const defaultSprint = active.at(-1)?.id ?? null;
@@ -434,8 +442,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
           ...taskCard(row, boardTags.byTicket.get(row.id) ?? []),
           sprint_ids: memberships.get(row.id) ?? []
         });
-        const matchesTag = (card) => selectedTag === null || card.tags.some(({ id }) => id === selectedTag);
-        const cards = readTickets.all().map(boardCard).filter(matchesTag);
+        const matchesFilters = (card) => (selectedTag === null || card.tags.some(({ id }) => id === selectedTag)) && (selectedPriority === null || card.priority_rank === selectedPriority);
+        const cards = readTickets.all().map(boardCard).filter(matchesFilters);
         const visible = (card) => selected === null || card.sprint_ids.includes(selected);
         const summarySprint = selected ?? defaultSprint;
         const open = cards.filter((card) => !card.resolved);
@@ -447,9 +455,10 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
             name
           })),
           tickets: cards.filter(visible),
-          archived: readArchived.all().map(boardCard).filter(matchesTag).filter(visible),
+          archived: readArchived.all().map(boardCard).filter(matchesFilters).filter(visible),
           tags: boardTags.labels,
           selected_tag_id: selectedTag,
+          selected_priority_rank: selectedPriority,
           sprints: allSprints,
           active_sprint_id: defaultSprint,
           active_sprints: active,
@@ -464,16 +473,18 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       body_md = "",
       lane_id,
       sprint_id,
-      tags: requestedTags
+      tags: requestedTags,
+      priority_rank = null
     }) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
+      const priority = priorityRank(priority_rank);
       return transact(database, "BEGIN IMMEDIATE", () => {
         const laneId = lane(lane_id);
         const rank = requiredRow(nextLaneRank.get(laneId)).rank;
         const row = requiredRow(insertTicket.get(name, notes));
         const id = row.id;
-        insertPlacement.run(id, laneId, rank);
+        insertPlacement.run(id, laneId, rank, priority);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
         if (requestedTags !== void 0) tags.replace(id, requestedTags);
         insertEvent.run(id, "created", "[]");
@@ -503,6 +514,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const laneId = changes.lane_id === void 0 ? previous.lane_id : lane(changes.lane_id);
         const resolved = changes.resolved === void 0 ? previous.resolved === 1 : changes.resolved;
         const archived = changes.archived === void 0 ? previous.archived === 1 : changes.archived;
+        const priority = changes.priority_rank === void 0 ? previous.priority_rank : priorityRank(changes.priority_rank);
         if (typeof resolved !== "boolean" || typeof archived !== "boolean") {
           throw new TaskBoardError("Ticket status and archive flags must be boolean.");
         }
@@ -511,7 +523,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
           body_md: notes,
           lane_id: laneId,
           resolved: Number(resolved),
-          archived: Number(archived)
+          archived: Number(archived),
+          priority_rank: priority
         };
         const fields = Object.entries(values).filter(([name, value]) => previous[name] !== value).map(([name]) => name);
         if (changes.remove_sprint_id !== void 0 && changes.remove_sprint_id === changes.sprint_id) {
@@ -527,8 +540,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);
-        if (fields.includes("lane_id") || fields.includes("archived")) {
-          updatePlacement.run(laneId, rank, Number(archived), id);
+        if (fields.includes("lane_id") || fields.includes("archived") || fields.includes("priority_rank")) {
+          updatePlacement.run(laneId, rank, priority, Number(archived), id);
         }
         insertEvent.run(id, "edited", JSON.stringify(fields));
         bumpRevision.run();
@@ -620,12 +633,14 @@ function createBoardServer(board, token) {
       } else if (request.method === "GET" && path === "/task-board") {
         const selected = url.searchParams.get("sprint_id");
         const tag = url.searchParams.get("tag_id");
+        const priority = url.searchParams.get("priority_rank");
         respond(
           response,
           200,
           board.snapshot({
             sprint_id: selected === null ? void 0 : Number(selected),
-            tag_id: tag === null ? void 0 : Number(tag)
+            tag_id: tag === null ? void 0 : Number(tag),
+            priority_rank: priority === null ? void 0 : Number(priority)
           })
         );
       } else if (request.method === "POST" && path === "/tickets") {

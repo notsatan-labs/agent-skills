@@ -37,6 +37,7 @@ test('a Task ticket and its creation event survive reopening the database', () =
                     resolved: false,
                     sprint_ids: [],
                     tags: [],
+                    priority_rank: null,
                 },
             ]);
         } finally {
@@ -137,6 +138,42 @@ test('ticket edits reject stale writes and retain the same CPK across archive an
     );
 });
 
+test('priority filters tickets without reordering the lane', (t) => {
+    const board = openTaskBoard(':memory:');
+    t.after(() => board.close());
+    const first = board.createTicket({ title: 'First', lane_id: 'backlog', priority_rank: 1 });
+    const second = board.createTicket({ title: 'Second', lane_id: 'backlog', priority_rank: 3 });
+    assert.deepEqual(
+        board.snapshot({ priority_rank: 3 }).tickets.map(({ key }) => key),
+        [second.key],
+    );
+    const raised = board.updateTicket(first.key, {
+        expected_row_version: first.row_version,
+        priority_rank: 3,
+    });
+    assert.equal(raised.priority_rank, 3);
+    assert.deepEqual(raised.activity[0].changed_fields, ['priority_rank']);
+    assert.deepEqual(
+        board.snapshot({ priority_rank: 3 }).tickets.map(({ key }) => key),
+        [first.key, second.key],
+    );
+    const before = board.snapshot();
+    assert.throws(
+        () =>
+            board.updateTicket(first.key, {
+                expected_row_version: raised.row_version,
+                priority_rank: '3',
+            }),
+        /priority/i,
+    );
+    assert.deepEqual(board.snapshot(), before);
+    const cleared = board.updateTicket(first.key, {
+        expected_row_version: raised.row_version,
+        priority_rank: null,
+    });
+    assert.equal(cleared.priority_rank, null);
+});
+
 test('a version-one board upgrades and renaming a lane preserves its ticket placement and revisions', (t) => {
     const directory = mkdtempSync(join(tmpdir(), 'cockpit-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -156,6 +193,7 @@ test('a version-one board upgrades and renaming a lane preserves its ticket plac
     t.after(() => board.close());
     const before = board.snapshot();
     const detail = board.getTicket('CPK:1');
+    assert.equal(detail.priority_rank, null);
     assert.throws(() => board.renameLane('review', '   '), /lane name/);
     assert.deepEqual(board.snapshot(), before);
     board.renameLane('review', 'Ready to review');

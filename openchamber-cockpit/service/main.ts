@@ -62,12 +62,14 @@ export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token
             } else if (request.method === 'GET' && path === '/task-board') {
                 const selected = url.searchParams.get('sprint_id');
                 const tag = url.searchParams.get('tag_id');
+                const priority = url.searchParams.get('priority_rank');
                 respond(
                     response,
                     200,
                     board.snapshot({
                         sprint_id: selected === null ? undefined : Number(selected),
                         tag_id: tag === null ? undefined : Number(tag),
+                        priority_rank: priority === null ? undefined : Number(priority),
                     }),
                 );
             } else if (request.method === 'POST' && path === '/tickets') {

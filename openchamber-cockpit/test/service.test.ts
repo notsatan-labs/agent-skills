@@ -50,6 +50,7 @@ test('the loopback service authenticates and commits only valid tickets', async 
             resolved: false,
             sprint_ids: [],
             tags: [],
+            priority_rank: null,
         },
     ]);
 
@@ -59,7 +60,7 @@ test('the loopback service authenticates and commits only valid tickets', async 
     const edit = await fetch(`${origin}/tickets/CPK%3A1`, {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({ expected_row_version: 1, lane_id: 'review' }),
+        body: JSON.stringify({ expected_row_version: 1, lane_id: 'review', priority_rank: 3 }),
     });
     assert.equal(edit.status, 200);
     assert.equal((await edit.json()).lane_id, 'review');
@@ -104,9 +105,14 @@ test('the loopback service authenticates and commits only valid tickets', async 
         body: JSON.stringify({ expected_row_version: 2, sprint_id: id }),
     });
     assert.equal(assigned.status, 200);
-    const filtered = await fetch(`${origin}/task-board?sprint_id=${id}`, { headers });
+    const filtered = await fetch(`${origin}/task-board?sprint_id=${id}&priority_rank=3`, {
+        headers,
+    });
     assert.deepEqual(
         (await filtered.json()).tickets.map(({ key }: { key: string }) => key),
         ['CPK:1'],
     );
+    const differentPriority = await fetch(`${origin}/task-board?priority_rank=1`, { headers });
+    assert.deepEqual((await differentPriority.json()).tickets, []);
+    assert.equal((await fetch(`${origin}/task-board?priority_rank=4`, { headers })).status, 400);
 });
