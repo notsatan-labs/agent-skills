@@ -362,6 +362,8 @@ async function openTicket(key: string) {
 
 host.onReady((context) => {
     applyHostReady(context, document.documentElement);
+    // The host supplies its chat text size; the board uses its own scale.
+    document.documentElement.style.removeProperty('font-size');
     if (!connected) {
         connected = true;
         void refreshBoard();
