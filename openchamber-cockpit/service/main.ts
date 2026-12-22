@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
-import { openTaskBoard, TaskBoardInputError } from './task-board.ts';
+import { openTaskBoard, TaskBoardError } from './task-board.ts';
 
 const MAX_BODY_BYTES = 64_000;
 
@@ -17,7 +17,7 @@ async function readTicket(request: IncomingMessage): Promise<Record<string, unkn
         size += chunk.length;
         if (size > MAX_BODY_BYTES) {
             request.resume();
-            throw new TaskBoardInputError('The ticket request is too large.');
+            throw new TaskBoardError('The request is too large.');
         }
         chunks.push(chunk);
     }
@@ -25,10 +25,10 @@ async function readTicket(request: IncomingMessage): Promise<Record<string, unkn
     try {
         data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {
-        throw new TaskBoardInputError('The ticket request is not valid JSON.');
+        throw new TaskBoardError('The request is not valid JSON.');
     }
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
-        throw new TaskBoardInputError('The ticket request must be a JSON object.');
+        throw new TaskBoardError('The request must be a JSON object.');
     }
     return data as Record<string, unknown>;
 }
@@ -47,18 +47,38 @@ export function createCockpitServer(board: ReturnType<typeof openTaskBoard>, tok
         }
 
         try {
-            if (request.method === 'GET' && request.url === '/health') {
+            const target = request.url;
+            if (!target?.startsWith('/') || target.startsWith('//')) {
+                throw new TaskBoardError('The request path is invalid.');
+            }
+            const path = new URL(target, 'http://127.0.0.1').pathname;
+            const ticket = /^\/tickets\/([^/]+)$/.exec(path);
+            const lane = /^\/lanes\/([^/]+)$/.exec(path);
+            if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true });
-            } else if (request.method === 'GET' && request.url === '/task-board') {
+            } else if (request.method === 'GET' && path === '/task-board') {
                 respond(response, 200, board.snapshot());
-            } else if (request.method === 'POST' && request.url === '/tickets') {
+            } else if (request.method === 'POST' && path === '/tickets') {
                 respond(response, 201, board.createTicket(await readTicket(request)));
+            } else if (request.method === 'GET' && ticket) {
+                respond(response, 200, board.getTicket(decodeURIComponent(ticket[1])));
+            } else if (request.method === 'PATCH' && ticket) {
+                respond(
+                    response,
+                    200,
+                    board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request)),
+                );
+            } else if (request.method === 'PATCH' && lane) {
+                const { name } = await readTicket(request);
+                respond(response, 200, board.renameLane(decodeURIComponent(lane[1]), name));
             } else {
                 respond(response, 404, { error: 'Not found' });
             }
         } catch (error) {
-            if (error instanceof TaskBoardInputError) {
-                respond(response, 400, { error: error.message });
+            if (error instanceof TaskBoardError) {
+                respond(response, error.status, { error: error.message });
+            } else if (error instanceof URIError) {
+                respond(response, 400, { error: 'The request path is invalid.' });
             } else {
                 console.error('Cockpit service request failed:', error);
                 respond(response, 500, { error: 'Cockpit could not complete the request.' });

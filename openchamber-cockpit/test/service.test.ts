@@ -25,6 +25,7 @@ test('the loopback service authenticates and commits only valid tickets', async 
         401,
     );
     assert.equal((await fetch(`${origin}/health`, { headers })).status, 200);
+    assert.equal((await fetch(`${origin}//`, { headers })).status, 400);
 
     const empty = await (await fetch(`${origin}/task-board`, { headers })).json();
     const create = (ticket: { title: string; lane_id: string }) =>
@@ -48,4 +49,27 @@ test('the loopback service authenticates and commits only valid tickets', async 
             lane_id: 'backlog',
         },
     ]);
+
+    const detail = await fetch(`${origin}/tickets/CPK-1`, { headers });
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json()).key, 'CPK:1');
+    const edit = await fetch(`${origin}/tickets/CPK%3A1`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ expected_row_version: 1, lane_id: 'review' }),
+    });
+    assert.equal(edit.status, 200);
+    assert.equal((await edit.json()).lane_id, 'review');
+    const stale = await fetch(`${origin}/tickets/CPK-1`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ expected_row_version: 1, lane_id: 'waiting' }),
+    });
+    assert.equal(stale.status, 409);
+    const invalidLaneName = await fetch(`${origin}/lanes/review`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ name: '\0Review' }),
+    });
+    assert.equal(invalidLaneName.status, 400);
 });

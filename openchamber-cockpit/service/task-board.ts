@@ -1,8 +1,23 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
-import type { CreatedTicket, TaskBoardSnapshot } from '../contracts.ts';
+import type {
+    CreatedTicket,
+    TaskBoardSnapshot,
+    TaskCard,
+    TaskTicket,
+    TicketActivity,
+} from '../contracts.ts';
 
-export class TaskBoardInputError extends Error {}
+const MIGRATIONS = ['schema.sql', 'ticket-details.sql'];
+
+export class TaskBoardError extends Error {
+    readonly status: 400 | 404 | 409;
+
+    constructor(message: string, status: 400 | 404 | 409 = 400) {
+        super(message);
+        this.status = status;
+    }
+}
 
 function transact<T>(
     database: DatabaseSync,
@@ -20,6 +35,38 @@ function transact<T>(
     }
 }
 
+function ticketId(key: string): number {
+    const match = /^CPK[:-]([1-9]\d*)$/i.exec(key.trim());
+    const id = Number(match?.[1]);
+    if (!Number.isSafeInteger(id)) {
+        throw new TaskBoardError('Enter a ticket key such as CPK:42.');
+    }
+    return id;
+}
+
+function ticketTitle(value: unknown): string {
+    if (
+        typeof value !== 'string' ||
+        !value.trim() ||
+        value.trim().length > 200 ||
+        value.includes('\0')
+    ) {
+        throw new TaskBoardError('Enter a title between 1 and 200 characters.');
+    }
+    return value.trim();
+}
+
+function ticketNotes(value: unknown): string {
+    if (typeof value !== 'string' || value.length > 8000) {
+        throw new TaskBoardError('Notes must be text of at most 8,000 characters.');
+    }
+    return value;
+}
+
+function taskCard({ key, title, lane_id }: Record<string, SQLOutputValue>): TaskCard {
+    return { key: key as string, title: title as string, lane_id: lane_id as string };
+}
+
 function requiredRow(row: Record<string, SQLOutputValue> | undefined) {
     if (!row) throw new Error('Cockpit SQLite query did not return the expected row.');
     return row;
@@ -31,11 +78,12 @@ export function openTaskBoard(path: string) {
         database.exec('PRAGMA journal_mode = WAL');
         transact(database, 'BEGIN IMMEDIATE', () => {
             const version = database.prepare('PRAGMA user_version').get()?.user_version;
-            if (version === 0) {
-                database.exec(readFileSync(new URL('schema.sql', import.meta.url), 'utf8'));
-                database.exec('PRAGMA user_version = 1');
-            } else if (version !== 1) {
+            if (typeof version !== 'number' || version < 0 || version > MIGRATIONS.length) {
                 throw new Error('This Cockpit database requires a newer version of the extension.');
+            }
+            for (let i = version; i < MIGRATIONS.length; i++) {
+                database.exec(readFileSync(new URL(MIGRATIONS[i], import.meta.url), 'utf8'));
+                database.exec(`PRAGMA user_version = ${i + 1}`);
             }
         });
     } catch (error) {
@@ -54,7 +102,30 @@ export function openTaskBoard(path: string) {
         WHERE placement.board = 'task' AND placement.archived_at IS NULL
         ORDER BY placement.lane_id, placement.sort_rank, placement.ticket_id
     `);
+    const readArchived = database.prepare(`
+        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id
+        FROM ticket_placements AS placement
+        JOIN tickets ON tickets.id = placement.ticket_id
+        WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
+        ORDER BY placement.archived_at DESC, placement.ticket_id DESC
+    `);
+    const readTicket = database.prepare(`
+        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank,
+            tickets.body_md, tickets.row_version, tickets.resolved_at IS NOT NULL AS resolved,
+            placement.archived_at IS NOT NULL AS archived
+        FROM ticket_placements AS placement
+        JOIN tickets ON tickets.id = placement.ticket_id
+        WHERE placement.board = 'task' AND placement.ticket_id = ?
+    `);
+    const readActivity = database.prepare(`
+        SELECT id, kind, created_at, changed_fields FROM ticket_events
+        WHERE ticket_id = ? ORDER BY id DESC LIMIT 50
+    `);
     const findLane = database.prepare('SELECT id FROM task_board_lanes WHERE id = ?');
+    const nextLaneRank = database.prepare(`
+        SELECT coalesce(max(sort_rank), 0) + 1 AS rank FROM ticket_placements
+        WHERE board = 'task' AND lane_id = ?
+    `);
     const insertTicket = database.prepare(`
         INSERT INTO tickets (origin, creator, title, body_md)
         VALUES ('manual', 'human', ?, ?) RETURNING id, row_version
@@ -62,12 +133,57 @@ export function openTaskBoard(path: string) {
     const insertPlacement = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank) VALUES (?, 'task', ?, ?)
     `);
-    const insertCreatedEvent = database.prepare(`
-        INSERT INTO ticket_events (ticket_id, kind, actor) VALUES (?, 'created', 'human')
+    const insertEvent = database.prepare(`
+        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, 'human', ?)
     `);
     const bumpRevision = database.prepare(
         'UPDATE app_state SET task_board_revision = task_board_revision + 1 WHERE id = 1',
     );
+    const updateContent = database.prepare(`
+        UPDATE tickets
+        SET title = ?, body_md = ?,
+            resolved_at = CASE WHEN ? THEN coalesce(resolved_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) END,
+            row_version = row_version + 1, detail_revision = detail_revision + 1
+        WHERE id = ?
+    `);
+    const updatePlacement = database.prepare(`
+        UPDATE ticket_placements
+        SET lane_id = ?, sort_rank = ?,
+            archived_at = CASE WHEN ? THEN coalesce(archived_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) END
+        WHERE ticket_id = ?
+    `);
+    const updateLane = database.prepare(
+        'UPDATE task_board_lanes SET name = ? WHERE id = ? AND name <> ?',
+    );
+
+    function requireTask(id: number) {
+        const ticket = readTicket.get(id);
+        if (!ticket) throw new TaskBoardError('Task ticket not found.', 404);
+        return ticket;
+    }
+
+    function detail(id: number, ticket: Record<string, SQLOutputValue>): TaskTicket {
+        return {
+            ...taskCard(ticket),
+            body_md: ticket.body_md as string,
+            row_version: ticket.row_version as number,
+            resolved: ticket.resolved === 1,
+            archived: ticket.archived === 1,
+            activity: readActivity.all(id).map((event) => ({
+                id: event.id as number,
+                kind: event.kind as TicketActivity['kind'],
+                created_at: event.created_at as number,
+                changed_fields: JSON.parse(event.changed_fields as string) as string[],
+            })),
+        };
+    }
+
+    function lane(value: unknown): string {
+        if (typeof value !== 'string' || !findLane.get(value)) {
+            throw new TaskBoardError('Choose a Task board lane.');
+        }
+        return value;
+    }
 
     return {
         snapshot(): TaskBoardSnapshot {
@@ -77,34 +193,99 @@ export function openTaskBoard(path: string) {
                     id: id as string,
                     name: name as string,
                 })),
-                tickets: readTickets.all().map(({ key, title, lane_id }) => ({
-                    key: key as string,
-                    title: title as string,
-                    lane_id: lane_id as string,
-                })),
+                tickets: readTickets.all().map(taskCard),
+                archived: readArchived.all().map(taskCard),
             }));
         },
         createTicket({ title, body_md = '', lane_id }: Record<string, unknown>): CreatedTicket {
-            if (typeof title !== 'string' || !title.trim() || title.trim().length > 200) {
-                throw new TaskBoardInputError('Enter a title between 1 and 200 characters.');
-            }
-            if (typeof body_md !== 'string' || body_md.length > 8000) {
-                throw new TaskBoardInputError('Notes must contain at most 8,000 characters.');
-            }
-            if (typeof lane_id !== 'string') {
-                throw new TaskBoardInputError('Choose a Task board lane.');
-            }
-
+            const name = ticketTitle(title);
+            const notes = ticketNotes(body_md);
             return transact(database, 'BEGIN IMMEDIATE', () => {
-                if (!findLane.get(lane_id)) {
-                    throw new TaskBoardInputError('Choose a Task board lane.');
-                }
-                const row = requiredRow(insertTicket.get(title.trim(), body_md));
+                const laneId = lane(lane_id);
+                const rank = requiredRow(nextLaneRank.get(laneId)).rank as number;
+                const row = requiredRow(insertTicket.get(name, notes));
                 const id = row.id as number;
-                insertPlacement.run(id, lane_id, id);
-                insertCreatedEvent.run(id);
+                insertPlacement.run(id, laneId, rank);
+                insertEvent.run(id, 'created', '[]');
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
+            });
+        },
+        getTicket(key: string): TaskTicket {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN', () => detail(id, requireTask(id)));
+        },
+        updateTicket(key: string, changes: Record<string, unknown>): TaskTicket {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                const previous = requireTask(id);
+                if (!Number.isSafeInteger(changes.expected_row_version)) {
+                    throw new TaskBoardError('A ticket revision is required.');
+                }
+                if (changes.expected_row_version !== previous.row_version) {
+                    throw new TaskBoardError(
+                        'This ticket changed since it was opened. Check the latest version.',
+                        409,
+                    );
+                }
+                const title =
+                    changes.title === undefined
+                        ? (previous.title as string)
+                        : ticketTitle(changes.title);
+                const notes =
+                    changes.body_md === undefined
+                        ? (previous.body_md as string)
+                        : ticketNotes(changes.body_md);
+                const laneId =
+                    changes.lane_id === undefined
+                        ? (previous.lane_id as string)
+                        : lane(changes.lane_id);
+                const resolved =
+                    changes.resolved === undefined ? previous.resolved === 1 : changes.resolved;
+                const archived =
+                    changes.archived === undefined ? previous.archived === 1 : changes.archived;
+                if (typeof resolved !== 'boolean' || typeof archived !== 'boolean') {
+                    throw new TaskBoardError('Ticket status and archive flags must be boolean.');
+                }
+
+                const values = {
+                    title,
+                    body_md: notes,
+                    lane_id: laneId,
+                    resolved: Number(resolved),
+                    archived: Number(archived),
+                };
+                const fields = Object.entries(values)
+                    .filter(([name, value]) => previous[name] !== value)
+                    .map(([name]) => name);
+                if (fields.length === 0) return detail(id, previous);
+                const rank =
+                    laneId === previous.lane_id
+                        ? (previous.sort_rank as number)
+                        : (requiredRow(nextLaneRank.get(laneId)).rank as number);
+                updateContent.run(title, notes, Number(resolved), id);
+                if (fields.includes('lane_id') || fields.includes('archived')) {
+                    updatePlacement.run(laneId, rank, Number(archived), id);
+                }
+                insertEvent.run(id, 'edited', JSON.stringify(fields));
+                bumpRevision.run();
+                return detail(id, requireTask(id));
+            });
+        },
+        renameLane(id: string, value: unknown) {
+            if (
+                typeof value !== 'string' ||
+                !value.trim() ||
+                value.trim().length > 60 ||
+                value.includes('\0')
+            ) {
+                throw new TaskBoardError('Enter a lane name between 1 and 60 characters.');
+            }
+            const name = value.trim();
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                if (!findLane.get(id)) throw new TaskBoardError('Task board lane not found.', 404);
+                if (updateLane.run(name, id, name).changes === 1) bumpRevision.run();
+                return { id, name };
             });
         },
         close() {
