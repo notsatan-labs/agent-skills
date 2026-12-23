@@ -188,22 +188,70 @@ function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement 
     const key = document.createElement('span');
     key.className = 'ticket-key';
     key.textContent = ticket.key;
+    const header = document.createElement('span');
+    header.className = 'ticket-card-header';
+    header.append(key);
+    const provenance =
+        ticket.origin === 'manual' ? 'Created by you' : ticket.origin === 'chat' ? 'From chat' : '';
+    if (provenance) {
+        const origin = document.createElement('span');
+        origin.textContent = provenance;
+        header.append(origin);
+    }
     const label = document.createElement('span');
     label.className = 'ticket-title';
     label.textContent = ticket.title;
-    button.append(key, label);
+    const title = document.createElement('span');
+    title.className = 'ticket-title-row';
+    title.append(label);
+    const arrow = document.createElement('span');
+    arrow.className = 'ticket-chevron';
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.textContent = '›';
+    title.append(arrow);
+    const metadata = document.createElement('span');
+    metadata.className = 'ticket-meta';
+    function appendMetadata(text: string, className = '') {
+        const item = document.createElement('span');
+        if (metadata.childElementCount) {
+            const separator = document.createElement('span');
+            separator.setAttribute('aria-hidden', 'true');
+            separator.textContent = '·';
+            item.append(separator);
+        }
+        item.append(text);
+        item.className = className;
+        metadata.append(item);
+    }
+    if (ticket.comment_count)
+        appendMetadata(
+            `${ticket.comment_count} ${ticket.comment_count === 1 ? 'comment' : 'comments'}`,
+        );
+    if (ticket.blocked_by) appendMetadata(`Blocked by ${ticket.blocked_by}`);
+    const chatLabels = {
+        available: 'Chat linked',
+        unavailable: 'Chat unavailable',
+        deleted: 'Chat deleted',
+    };
+    if (ticket.chat_availability) appendMetadata(chatLabels[ticket.chat_availability]);
+    else if (!ticket.blocked_by) appendMetadata('No chat');
+    if (ticket.approval_needed) appendMetadata('Approval needed', 'ticket-approval');
+    if (ticket.resolved) appendMetadata('Resolved');
+    button.append(header, title, metadata);
+
+    const chips = document.createElement('span');
+    chips.className = 'ticket-chips';
     function appendChip(name: string, isSprint = false) {
         const chip = document.createElement('span');
         chip.className = isSprint ? 'ticket-chip sprint' : 'ticket-chip';
         chip.textContent = name;
-        button.append(chip);
+        chips.append(chip);
     }
-    if (ticket.approval_needed) appendChip('Approval needed');
-    if (ticket.resolved) appendChip('Resolved');
     if (sprint && ticket.sprint_ids.includes(sprint.id)) appendChip(sprint.name, true);
+    for (const { name } of ticket.tags) appendChip(name);
     if (ticket.priority_rank !== null)
         appendChip(`${PRIORITY_LABELS[ticket.priority_rank]} priority`);
-    for (const { name } of ticket.tags) appendChip(name);
+    if (chips.childElementCount) button.append(chips);
     button.addEventListener('click', () => void openTicket(ticket.key));
     card.append(button);
     return card;
@@ -307,7 +355,7 @@ function renderBoard(next: TaskBoardSnapshot) {
     board.replaceChildren(...lanes);
     const archivedCount = next.archived.length;
     archive.hidden = archivedCount === 0;
-    archiveSummary.textContent = `Archive · ${archivedCount} ${archivedCount === 1 ? 'item' : 'items'}`;
+    archiveSummary.textContent = `Cockpit archive · ${archivedCount} ${archivedCount === 1 ? 'item' : 'items'}`;
     archiveTickets.replaceChildren(...next.archived.map((ticket) => renderCard(ticket, sprint)));
 }
 

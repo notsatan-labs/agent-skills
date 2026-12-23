@@ -52,6 +52,10 @@ test('the loopback service authenticates and commits only valid tickets', async 
             tags: [],
             priority_rank: null,
             approval_needed: false,
+            origin: 'manual',
+            comment_count: 0,
+            chat_availability: null,
+            blocked_by: null,
         },
     ]);
 

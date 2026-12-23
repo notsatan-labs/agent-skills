@@ -1135,21 +1135,36 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
+  const publishedComments2 = `(
+        SELECT count(*) FROM ticket_comments WHERE ticket_id = tickets.id AND body_md IS NOT NULL
+    ) AS comment_count`;
+  const cardColumns = `
+        tickets.id, 'CPK:' || tickets.id AS key, tickets.title, tickets.origin, placement.lane_id,
+        placement.priority_rank, tickets.resolved_at IS NOT NULL AS resolved,
+        ${awaitingApproval}, ${publishedComments2},
+        (
+            SELECT availability FROM ticket_sessions WHERE ticket_id = tickets.id
+            ORDER BY CASE availability WHEN 'available' THEN 0 WHEN 'unavailable' THEN 1 ELSE 2 END
+            LIMIT 1
+        ) AS chat_availability,
+        (
+            SELECT 'CPK:' || from_ticket FROM ticket_links
+            WHERE to_ticket = tickets.id AND kind = 'blocks' ORDER BY from_ticket LIMIT 1
+        ) AS blocked_by
+    `;
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
   const readLanes = database.prepare("SELECT id, name FROM task_board_lanes ORDER BY position");
   const readTickets = database.prepare(`
-        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
-            tickets.resolved_at IS NOT NULL AS resolved, ${awaitingApproval}
+        SELECT ${cardColumns}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NULL
         ORDER BY placement.lane_id, placement.sort_rank, placement.ticket_id
     `);
   const readArchived = database.prepare(`
-        SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
-            tickets.resolved_at IS NOT NULL AS resolved, ${awaitingApproval}
+        SELECT ${cardColumns}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
@@ -1159,7 +1174,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank, placement.priority_rank,
             tickets.body_md, tickets.row_version, tickets.detail_revision,
             tickets.resolved_at IS NOT NULL AS resolved,
-            placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}
+            placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}, ${publishedComments2}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.ticket_id = ?
@@ -1254,10 +1269,10 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   function noteCommentChange(id, prior, board) {
     bumpDetail.run(id);
     const current = commentTicket(id, board);
-    if (current.approval_needed !== prior.approval_needed) {
-      if (board === "task") bumpRevision.run();
-      else reports.bumpRevision();
-    }
+    const approvalChanged = current.approval_needed !== prior.approval_needed;
+    if (board === "task" && (approvalChanged || current.comment_count !== prior.comment_count))
+      bumpRevision.run();
+    if (board === "on_call" && approvalChanged) reports.bumpRevision();
     return current;
   }
   function activity(id) {
@@ -1418,7 +1433,11 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const memberships = sprints.membershipIds();
         const boardCard = (row) => ({
           ...taskCard(row, boardTags.byTicket.get(row.id) ?? []),
-          sprint_ids: memberships.get(row.id) ?? []
+          sprint_ids: memberships.get(row.id) ?? [],
+          origin: row.origin,
+          comment_count: row.comment_count,
+          chat_availability: row.chat_availability,
+          blocked_by: row.blocked_by
         });
         const matchesFilters = (card) => (selectedTag === null || card.tags.some(({ id }) => id === selectedTag)) && (selectedPriority === null || card.priority_rank === selectedPriority);
         const cards = readTickets.all().map(boardCard).filter(matchesFilters);
@@ -1479,10 +1498,12 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       const id = parseTicketId(key);
       if (id === null) throw new TaskBoardError("Enter a ticket key such as CPK:42.");
       return transact(database, "BEGIN IMMEDIATE", () => {
-        if (!readTicket2.get(id)) reports.require(id);
+        const isTask = !!readTicket2.get(id);
+        if (!isTask) reports.require(id);
         const attached = sessions.attach(id, ref);
         if (attached) {
           bumpDetail.run(id);
+          if (isTask) bumpRevision.run();
           insertEvent(id, "edited", ["sessions"], ref);
         }
         return { key: `CPK:${id}`, attached };

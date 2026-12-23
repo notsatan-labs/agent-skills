@@ -93,6 +93,10 @@ export interface ActiveSprint {
 
 export interface BoardCard extends TaskCard {
     sprint_ids: number[];
+    origin: string;
+    comment_count: number;
+    chat_availability: TicketSession['availability'] | null;
+    blocked_by: string | null;
 }
 
 export interface TaskBoardSnapshot {

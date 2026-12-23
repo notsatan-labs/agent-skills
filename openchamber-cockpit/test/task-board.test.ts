@@ -39,6 +39,10 @@ test('a Task ticket and its creation event survive reopening the database', () =
                     tags: [],
                     priority_rank: null,
                     approval_needed: false,
+                    origin: 'manual',
+                    comment_count: 0,
+                    chat_availability: null,
+                    blocked_by: null,
                 },
             ]);
         } finally {
@@ -58,6 +62,41 @@ test('a Task ticket and its creation event survive reopening the database', () =
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }
+});
+
+test('board cards summarize stored ticket metadata without exposing private details', (t) => {
+    const board = openTaskBoard(':memory:');
+    t.after(() => board.close());
+    const ticket = board.createTicket({ title: 'Review rollout' });
+    const blocker = board.createTicket({ title: 'Finish handoff' });
+    board.updateTicket(ticket.key, {
+        expected_row_version: ticket.row_version,
+        links: [{ kind: 'blocked_by', key: blocker.key }],
+    });
+    const beforeAttach = board.snapshot();
+
+    board.attachAgentChat(ticket.key, 'ses_linked');
+    const attached = board.snapshot();
+    assert.equal(attached.revision, beforeAttach.revision + 1);
+    const card = attached.tickets[0];
+    assert.equal(card.origin, 'manual');
+    assert.equal(card.blocked_by, blocker.key);
+    assert.equal(card.chat_availability, 'available');
+    assert.equal(board.attachAgentChat(ticket.key, 'ses_linked').attached, false);
+    assert.equal(board.snapshot().revision, attached.revision);
+
+    board.commentAction(ticket.key, { action: 'post', body_md: 'Published text' });
+    const posted = board.snapshot();
+    assert.equal(posted.revision, attached.revision + 1);
+    assert.equal(posted.tickets[0].comment_count, 1);
+    board.draftComment(ticket.key, 'ses_author', { body_md: 'Private draft' });
+    const pending = board.snapshot().tickets[0];
+    assert.equal(pending.comment_count, 1);
+    assert.equal(pending.approval_needed, true);
+    assert.doesNotMatch(
+        JSON.stringify(pending),
+        /ses_linked|Published text|Private draft|pending_token/,
+    );
 });
 
 test('a missing placement aborts the ticket, activity, and revision together', (t) => {
