@@ -1245,7 +1245,11 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const id = row.id;
         insertPlacement.run(id, laneId, rank, priority);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
-        replaceAttachments(id, input);
+        replaceAttachments(id, {
+          tags: input.tags,
+          sources: input.sources,
+          sessions: input.sessions
+        });
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };

@@ -127,12 +127,12 @@
                             </details>
                             <p id="chat-status" class="error" role="status" hidden></p>
                         </section>
-                        <section class="relationships" aria-labelledby="relationships-heading">
+                        <section id="ticket-relationships" class="relationships" aria-labelledby="relationships-heading" hidden>
                             <h3 id="relationships-heading">Relationships</h3>
                             <ul id="ticket-links" class="ticket-links" hidden></ul>
                             <label>Relationship <select id="link-kind"></select></label>
                             <div class="tag-entry">
-                                <label>Ticket key <input id="link-key" placeholder="CPK:42" maxlength="28" autocomplete="off"></label>
+                                <label>Related ticket key <input id="link-key" placeholder="CPK:42" maxlength="28" autocomplete="off"></label>
                                 <button type="button" id="add-link">Add</button>
                             </div>
                         </section>

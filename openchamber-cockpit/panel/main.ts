@@ -57,6 +57,7 @@ const clearSprint = getElement('clear-ticket-sprint', HTMLButtonElement);
 const sprintHelp = getElement('sprint-assignment-help', HTMLElement);
 const pastSprints = getElement('past-sprints', HTMLElement);
 const ticketStatus = getElement('ticket-status', HTMLElement);
+const relationships = getElement('ticket-relationships', HTMLElement);
 const resolved = getElement('ticket-resolved', HTMLSelectElement);
 const priority = getElement('ticket-priority', HTMLSelectElement);
 const archived = getElement('ticket-archived', HTMLInputElement);
@@ -103,7 +104,7 @@ interface TicketDraft {
     tags: string[];
     priority_rank: number | null;
     sources: TicketSource[];
-    links: TicketLinkInput[];
+    links?: TicketLinkInput[];
     sessions: TicketSession[];
 }
 
@@ -423,9 +424,9 @@ function readDraft(): TicketDraft {
         tags: tagEditor.values(),
         priority_rank: priority.value ? Number(priority.value) : null,
         sources: sourceEditor.values(),
-        links: relationshipEditor.values(),
         sessions: chatEditor.values(),
     };
+    if (editedTicket) draft.links = relationshipEditor.values();
     const selection = sprintSelect.value;
     if (editedTicket && selection === originalSprintValue) return draft;
     draft.sprint_id = selection ? Number(selection) : null;
@@ -472,7 +473,8 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     notes.value = fields?.body_md ?? '';
     notesSection.open = !ticket;
     sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
-    relationshipEditor.set(ticket?.links ?? draft?.links ?? [], ticket?.key);
+    relationships.hidden = !ticket;
+    relationshipEditor.set(ticket?.links ?? [], ticket?.key);
     chatEditor.set(ticket?.sessions ?? draft?.sessions ?? []);
     commentEditor.set(ticket?.key, ticket);
     priority.value = String(fields?.priority_rank ?? '');
@@ -654,7 +656,7 @@ findKey.addEventListener('keydown', (event) => {
 });
 cancelButton.addEventListener('click', () => dialog.close());
 checkButton.addEventListener('click', () => {
-    if (!sourceEditor.applyPending() || !relationshipEditor.applyPending()) return;
+    if (!sourceEditor.applyPending()) return;
     setRecoveredDraft(readDraft());
     newButton.disabled = true;
     dialog.close();
@@ -694,7 +696,7 @@ async function saveTicket() {
         return showError(ticketError, 'Post or clear your comment draft first.');
     if (
         !sourceEditor.applyPending() ||
-        !relationshipEditor.applyPending() ||
+        (editedTicket && !relationshipEditor.applyPending()) ||
         !form.reportValidity() ||
         !tagEditor.addPending()
     )

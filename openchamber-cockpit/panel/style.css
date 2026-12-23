@@ -204,7 +204,7 @@ form footer { justify-content: flex-end; }
 .source-open, .related-ticket { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
 #export-path { overflow-wrap: anywhere; }
 .related-ticket { flex: 1; min-width: 0; }
-.relationships { display: grid; gap: 5px; min-width: 0; }
+.relationships:not([hidden]) { display: grid; gap: 5px; min-width: 0; }
 .source-meta { color: var(--oc-muted, #adab9d); font-size: .82rem; }
 .comment-editor { border: 0; margin: 0; padding: 0; min-width: 0; }
 .comment-editor:not([hidden]), .ticket-comment, .pending-comment { display: grid; gap: 6px; }
