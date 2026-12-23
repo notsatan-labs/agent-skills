@@ -13,7 +13,7 @@ export const CHATS_DESTINATION = 'openchamber:chats';
 const CHATS_UNVERIFIED =
     'Desktop Chats could not be verified as a separate scheduling destination.';
 // Desktop ignores one-time tasks within five seconds of startup. Leave time for its save and sync.
-const LAUNCHER_LEAD_TIME_MS = 15_000;
+export const LAUNCHER_LEAD_TIME_MS = 15_000;
 
 class DesktopResponseError extends Error {
     readonly status: number | undefined;
@@ -157,10 +157,14 @@ async function verifyChatsScope(agent: Agent, port: number) {
 async function verifiedControl(
     directory: string,
     instanceId: string,
-    action: 'schedule.status' | 'schedule.create' | 'schedule.list',
+    action: 'schedule.status' | 'schedule.create' | 'schedule.list' | 'schedule.toggle',
     input: object,
     onWrite?: () => void,
+    ownedTask?: { launcher: BoundCoverageLauncher; taskId: string },
 ) {
+    const writes = action === 'schedule.create' || action === 'schedule.toggle';
+    if (action === 'schedule.toggle' && (!ownedTask || !onWrite))
+        throw new Error('Disabling a native task requires a saved launcher and claim.');
     let writeAttempted = false;
     async function check(port: number) {
         const agent = new Agent({ keepAlive: true, maxSockets: 1 });
@@ -190,7 +194,32 @@ async function verifiedControl(
                     503,
                 );
             }
-            if (action === 'schedule.create') await verifyChatsScope(agent, port);
+            if (writes) await verifyChatsScope(agent, port);
+            if (ownedTask) {
+                const listing = await desktopJson(
+                    agent,
+                    port,
+                    '/api/openchamber/control',
+                    {
+                        action: 'schedule.list',
+                        input: { projectId: ownedTask.launcher.projectId },
+                    },
+                    8000,
+                    MAX_SCHEDULE_LIST_BYTES,
+                );
+                const match = matchCoverageTask(listing, ownedTask.launcher, ownedTask.taskId);
+                if (observedCancellation(match, ownedTask.launcher.startsAt)) return {};
+                if (
+                    match?.task.enabled !== true ||
+                    !unstartedTaskState(match.state) ||
+                    match.state.nextRunAt !== ownedTask.launcher.startsAt
+                ) {
+                    throw new TaskBoardError(
+                        'Desktop did not confirm the saved future launcher.',
+                        409,
+                    );
+                }
+            }
             return await desktopJson(
                 agent,
                 port,
@@ -198,7 +227,7 @@ async function verifiedControl(
                 { action, input },
                 action === 'schedule.status' ? 2500 : 8000,
                 action === 'schedule.list' ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES,
-                action === 'schedule.create'
+                writes
                     ? () => {
                           onWrite?.();
                           writeAttempted = true;
@@ -271,6 +300,8 @@ interface CoverageLauncher extends CoverageLauncherTarget {
     name: string;
     startsAt: number;
 }
+
+type BoundCoverageLauncher = Omit<CoverageLauncher, 'prompt'> & { promptDigest: string };
 
 export function launcherPromptDigest(prompt: string) {
     return createHash('sha256').update(prompt).digest('hex');
@@ -365,60 +396,132 @@ export async function scheduleCoverageLauncher(
     );
 }
 
-export async function readCoverageLauncher(
-    directory: string,
-    instanceId: string,
-    {
-        projectId,
-        name,
-        model,
-        promptDigest,
-        startsAt,
-    }: Omit<CoverageLauncher, 'prompt'> & { promptDigest: string },
+function matchCoverageTask(
+    result: Record<string, unknown>,
+    { name, model, promptDigest, startsAt }: BoundCoverageLauncher,
     writtenId?: string | null,
 ) {
     const modelSplit = model.indexOf('/');
     const { once, time, timezone } = oneTimeFields(startsAt);
+    if (!Array.isArray(result.tasks)) throw new Error('Native schedule list is missing.');
+    const matches = result.tasks.map(record).filter((task) => task?.name === name);
+    const task = matches.length === 1 ? matches[0] : undefined;
+    const schedule = record(task?.schedule);
+    const execution = record(task?.execution);
+    const state = record(task?.state);
+    if (
+        typeof task?.id === 'string' &&
+        task.id &&
+        (writtenId === undefined || task.id === writtenId) &&
+        !task.targetSessionId &&
+        !task.runInWorktree &&
+        !task.loopFile &&
+        schedule?.kind === 'once' &&
+        schedule.date === once &&
+        schedule.time === time &&
+        schedule.timezone === timezone &&
+        typeof execution?.prompt === 'string' &&
+        launcherPromptDigest(execution.prompt) === promptDigest &&
+        !execution.check &&
+        !execution.checkOnChange &&
+        !execution.permissionAutoAccept &&
+        !execution.useDefaults &&
+        !execution.agent &&
+        !execution.variant &&
+        !execution.goalEnabled &&
+        execution.providerID === model.slice(0, modelSplit) &&
+        execution.modelID === model.slice(modelSplit + 1)
+    )
+        return { task, taskId: task.id, state };
+}
+
+function unstartedTaskState(
+    state: Record<string, unknown> | undefined,
+): state is Record<string, unknown> {
+    return (
+        state !== undefined &&
+        state.lastRunAt == null &&
+        state.lastScheduledFor == null &&
+        state.lastSessionId == null &&
+        state.runningOwner == null &&
+        state.waitingForFolder == null &&
+        state.sendRetry == null &&
+        (state.lastStatus == null || state.lastStatus === 'idle')
+    );
+}
+
+function observedCancellation(match: ReturnType<typeof matchCoverageTask>, startsAt: number) {
+    if (!match || !unstartedTaskState(match.state) || match.state.nextRunAt != null) return;
+    if (match.task.enabled === false) return 'disabled';
+    // A once schedule that was missed can stay enabled in Desktop but has no future run.
+    if (match.task.enabled === true && Date.now() > startsAt + LAUNCHER_LEAD_TIME_MS)
+        return 'missed';
+}
+
+export async function disableCoverageLauncher(
+    directory: string,
+    instanceId: string,
+    launcher: BoundCoverageLauncher,
+    taskId: string,
+    claim?: () => void,
+) {
+    if (claim) {
+        if (launcher.projectId !== CHATS_DESTINATION)
+            throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+        let attempted = false;
+        try {
+            await verifiedControl(
+                directory,
+                instanceId,
+                'schedule.toggle',
+                { projectId: launcher.projectId, taskId, disabled: true },
+                () => {
+                    validateLauncherStart(launcher.startsAt);
+                    claim();
+                    attempted = true;
+                },
+                { launcher, taskId },
+            );
+        } catch (error) {
+            if (!attempted) throw error;
+        }
+    }
+    try {
+        const listing = await verifiedControl(directory, instanceId, 'schedule.list', {
+            projectId: launcher.projectId,
+        });
+        const result = observedCancellation(
+            matchCoverageTask(listing, launcher, taskId),
+            launcher.startsAt,
+        );
+        if (result) return result;
+    } catch {
+        // Keep the saved disable claim when readback is unavailable.
+    }
+    throw new TaskBoardError('Could not confirm the native launcher was disabled.', 503);
+}
+
+export async function readCoverageLauncher(
+    directory: string,
+    instanceId: string,
+    launcher: BoundCoverageLauncher,
+    writtenId?: string | null,
+) {
+    const { projectId, startsAt } = launcher;
     try {
         const result = await verifiedControl(directory, instanceId, 'schedule.list', { projectId });
-        if (!Array.isArray(result.tasks)) throw new Error('Native schedule list is missing.');
-        const matches = result.tasks.map(record).filter((task) => task?.name === name);
-        const task = matches.length === 1 ? matches[0] : undefined;
-        const schedule = record(task?.schedule);
-        const execution = record(task?.execution);
-        const state = record(task?.state);
-        if (
-            typeof task?.id === 'string' &&
-            task.id &&
-            (writtenId === undefined || task.id === writtenId) &&
-            !task.targetSessionId &&
-            !task.runInWorktree &&
-            !task.loopFile &&
-            schedule?.kind === 'once' &&
-            schedule.date === once &&
-            schedule.time === time &&
-            schedule.timezone === timezone &&
-            typeof execution?.prompt === 'string' &&
-            launcherPromptDigest(execution.prompt) === promptDigest &&
-            !execution.check &&
-            !execution.checkOnChange &&
-            !execution.permissionAutoAccept &&
-            !execution.useDefaults &&
-            !execution.agent &&
-            !execution.variant &&
-            !execution.goalEnabled &&
-            execution.providerID === model.slice(0, modelSplit) &&
-            execution.modelID === model.slice(modelSplit + 1)
-        ) {
+        const match = matchCoverageTask(result, launcher, writtenId);
+        if (match) {
+            const { task, taskId, state } = match;
             if (task.enabled === true && state?.nextRunAt === startsAt)
-                return { taskId: task.id, nextRunAt: startsAt };
+                return { taskId, nextRunAt: startsAt };
             if (
                 startsAt <= Date.now() &&
                 state?.lastScheduledFor === startsAt &&
                 typeof state.lastRunAt === 'number' &&
                 Number.isFinite(state.lastRunAt)
             ) {
-                return { taskId: task.id, nextRunAt: null, lastScheduledFor: startsAt };
+                return { taskId, nextRunAt: null, lastScheduledFor: startsAt };
             }
         }
     } catch {

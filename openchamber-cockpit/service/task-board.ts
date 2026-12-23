@@ -13,6 +13,7 @@ import type {
     TicketComments,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
+import { prepareCoverageCancellation } from './coverage-cancellation-store.ts';
 import { prepareCoverageStore } from './coverage-store.ts';
 import {
     parseReportObservation,
@@ -42,6 +43,7 @@ const MIGRATIONS = [
     'on-call-reports.sql',
     'report-observation.sql',
     'coverage.sql',
+    'coverage-cancellation.sql',
 ];
 
 type CommentBoard = 'task' | 'on_call';
@@ -145,11 +147,11 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const sessions = prepareTicketSessions(database);
     const comments = prepareTicketComments(database);
     const reports = prepareOnCallReports(database);
-    const coverage = prepareCoverageStore(
-        database,
-        (operation) => transact(database, 'BEGIN IMMEDIATE', operation),
-        () => now().getTime(),
-    );
+    const writeCoverage = <T>(operation: () => T) =>
+        transact(database, 'BEGIN IMMEDIATE', operation);
+    const nowMilliseconds = () => now().getTime();
+    const coverage = prepareCoverageStore(database, writeCoverage, nowMilliseconds);
+    const cancellation = prepareCoverageCancellation(database, writeCoverage, nowMilliseconds);
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -371,6 +373,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
 
     return {
         ...coverage,
+        ...cancellation,
         coverageDisplay: () => transact(database, 'BEGIN', coverage.coverageDisplay),
         pendingCoverage: (allowWrites: boolean) =>
             transact(database, 'BEGIN', () => coverage.pendingCoverage(allowWrites)),

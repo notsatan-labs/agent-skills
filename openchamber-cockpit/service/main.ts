@@ -2,7 +2,13 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
-import { armCoverageShift, coverageSnapshot, reserveCoverage } from './coverage-launch.ts';
+import {
+    armCoverageShift,
+    cancelCoverage,
+    coverageSnapshot,
+    disableCoverageShift,
+    reserveCoverage,
+} from './coverage-launch.ts';
 import { planCoverage } from './coverage-plan.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
 import {
@@ -118,6 +124,9 @@ export function createBoardServer(
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
             const coverage = /^\/coverage\/([0-9a-f-]{36})$/.exec(path);
             const coverageShift = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)$/.exec(path);
+            const coverageCancel = /^\/coverage\/([0-9a-f-]{36})\/cancel$/.exec(path);
+            const coverageDisable =
+                /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
             if (request.method === 'POST' && path === '/agent/attach-chat') {
                 const caller = reportingSession(request);
                 const { cpk } = await readTicket(request);
@@ -165,6 +174,33 @@ export function createBoardServer(
                 respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
             } else if (request.method === 'POST' && path === '/coverage/preview') {
                 respond(response, 200, planCoverage(await readTicket(request), Date.now()));
+            } else if (request.method === 'POST' && coverageCancel) {
+                const { expected_revision } = await readTicket(request);
+                respond(
+                    response,
+                    200,
+                    cancelCoverage(
+                        board,
+                        coverageCancel[1],
+                        expected_revision,
+                        allowCoverageWrites,
+                    ),
+                );
+            } else if (request.method === 'POST' && coverageDisable) {
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                respond(
+                    response,
+                    200,
+                    await disableCoverageShift(
+                        board,
+                        directory,
+                        instanceId,
+                        coverageDisable[1],
+                        Number(coverageDisable[2]),
+                        allowCoverageWrites,
+                    ),
+                );
             } else if (request.method === 'POST' && (path === '/coverage' || coverageShift)) {
                 if (!directory || !isAbsolute(directory))
                     throw new TaskBoardError('Coverage is available in Desktop.', 503);
