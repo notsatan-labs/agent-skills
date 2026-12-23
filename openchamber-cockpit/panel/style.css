@@ -39,13 +39,13 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     color: var(--oc-primary-text, #f0bc9c);
 }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.board-header .actions { align-items: center; font-size: .93rem; }
+.board-header .actions { align-items: center; font-size: .93rem; font-weight: 500; }
 .board-header .actions > button, .board-header .actions > select, .find-ticket input {
     height: 30px;
     padding-block: 0;
 }
-.find-ticket { position: relative; }
-.find-ticket input { width: 114px; padding-inline: 26px 5px; }
+.find-ticket { position: relative; max-width: 100%; }
+.find-ticket input { width: min(171px, 100%); padding-inline: 26px 5px; }
 .find-ticket input::placeholder { color: var(--oc-muted, #adab9d); opacity: 1; }
 .find-ticket input::-webkit-search-cancel-button { display: none; }
 .find-ticket button {
@@ -62,7 +62,6 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     color: var(--oc-muted, #adab9d);
 }
 .board-header .actions > select { width: auto; field-sizing: content; max-width: 13rem; }
-#new-ticket { padding-inline: 12px; font-weight: 650; }
 #refresh { display: inline-flex; align-items: center; gap: 5px; }
 main:has(#coverage-nav:not([hidden])) #refresh { display: none; }
 
@@ -255,6 +254,10 @@ summary { cursor: pointer; }
     font-weight: 600;
 }
 [aria-expanded="true"] > .coverage-caret { display: inline-block; transform: rotate(180deg); }
+main:has(#task-view:not([hidden])) .coverage-nav > .actions > button {
+    font-weight: 500;
+    padding-block: 0;
+}
 .coverage-heading {
     border-bottom: 1px solid var(--oc-border, #383730);
     padding-bottom: 16px;
@@ -890,7 +893,14 @@ textarea { resize: vertical; }
 
 @media (max-width: 460px) {
     main { padding: 15px 12px; }
-    .coverage-nav:not([hidden]) { margin-block-start: 0; }
+    .coverage-nav:not([hidden]) {
+        align-items: end;
+        gap: 8px;
+        margin-block-start: 0;
+    }
+    #coverage-tabs { gap: 12px; }
+    .coverage-nav > .actions { padding-block-end: 5px; }
+    .coverage-nav > .actions > button { padding-inline: 8px; }
     .board-header .actions { column-gap: 5px; }
     .board-header .actions > button { padding-inline: 9px; }
     .board { grid-template-columns: 1fr; }

@@ -3,6 +3,7 @@ import type {
     CoverageReservation,
     CoverageWindowSummary,
 } from '../contracts.ts';
+import { coverageHours } from './coverage-clock.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
 interface CoverageSettingsActions {
@@ -19,7 +20,7 @@ function futureShifts(window: CoverageReservation, after: number) {
     );
 }
 
-function dateRange(window: CoverageWindowSummary) {
+function dateRange(window: CoverageWindowSummary, showTimes = true) {
     const year = 366 * 86_400_000;
     const includeYear =
         window.ends_at - window.starts_at >= year || window.starts_at - Date.now() >= year;
@@ -32,6 +33,7 @@ function dateRange(window: CoverageWindowSummary) {
     const start = format.format(window.starts_at);
     const end = format.format(window.ends_at);
     if (start !== end) return `${start} – ${end}`;
+    if (!showTimes) return start;
     const time = new Intl.DateTimeFormat(undefined, {
         timeZone: window.timezone,
         hour: '2-digit',
@@ -78,9 +80,9 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
         const active = coverage.shifts.find(
             ({ starts_at, ends_at }) => starts_at <= now && now < ends_at,
         );
-        if (active && coverage.mode === 'business_hours') {
+        if (active && (active.mode ?? coverage.mode) === 'business_hours') {
             const cutoff = new Intl.DateTimeFormat(undefined, {
-                timeZone: coverage.timezone,
+                timeZone: active.timezone ?? coverage.timezone,
                 hour: '2-digit',
                 minute: '2-digit',
                 hourCycle: 'h23',
@@ -89,8 +91,8 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
         } else {
             menuHeading.textContent = active ? 'Continuous coverage' : 'Coverage settings';
         }
-        const hours = coverage.mode === 'continuous' ? '24/7' : '09:00–17:00';
-        summary.textContent = `${dateRange(coverage)} · ${hours} · ${coverage.timezone} · Repeat off`;
+        const hours = coverageHours(coverage);
+        summary.textContent = `${dateRange(coverage, false)} · ${hours} · ${coverage.timezone} · Repeat off`;
         return Boolean(active);
     }
 

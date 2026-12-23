@@ -1,5 +1,18 @@
 import type { CoverageDisplayWindow } from '../contracts.ts';
 
+export function coverageHours(window: CoverageDisplayWindow) {
+    if (window.mode === 'continuous') return '24/7';
+    if (window.shifts.length !== 1) return '09:00–17:00';
+    const [shift] = window.shifts;
+    const clock = new Intl.DateTimeFormat('en-GB', {
+        timeZone: shift.timezone ?? window.timezone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    });
+    return `${clock.format(shift.starts_at)}–${clock.format(shift.ends_at)}`;
+}
+
 function remainingTime(milliseconds: number) {
     const minutes = Math.ceil(milliseconds / 60_000);
     const hours = String(Math.floor(minutes / 60)).padStart(2, '0');

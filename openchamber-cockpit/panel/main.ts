@@ -492,7 +492,7 @@ async function refreshBoard(focus?: BoardFocus) {
         return true;
     } catch (error) {
         if (refresh === refreshNumber) {
-            if (!snapshot) summary.textContent = 'Task board unavailable';
+            if (!snapshot) summary.textContent = 'Task Board unavailable';
             sprintFilter.value = String(snapshot?.selected_sprint_id ?? '');
             showError(boardError, errorMessage(error, 'Could not read the board.'));
         }

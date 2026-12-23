@@ -7,7 +7,7 @@ import {
     PRIORITY_LABELS,
     type ReportBucket,
 } from '../contracts.ts';
-import { coverageClock } from './coverage-clock.ts';
+import { coverageClock, coverageHours } from './coverage-clock.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
 const BUCKETS = ['attention', 'backlog'] as const;
@@ -304,7 +304,7 @@ export function connectOnCallView(
                 await controls;
                 return;
             }
-            const hours = coverage.mode === 'continuous' ? '24/7' : '09:00–17:00';
+            const hours = coverageHours(coverage);
             summary.textContent = `${dateTime.format(coverage.starts_at)} → ${dateTime.format(coverage.ends_at)} · ${hours} · time zone: ${coverage.timezone}`;
             if (autoSelect || activate) {
                 showView(true);
