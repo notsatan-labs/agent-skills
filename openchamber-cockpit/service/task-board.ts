@@ -9,9 +9,11 @@ import type {
     TaskTicket,
     TicketActivity,
 } from '../contracts.ts';
+import { parseTicketId } from '../ticket-key.ts';
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
+import { prepareTicketLinks } from './ticket-links.ts';
 import { prepareTicketSources } from './ticket-sources.ts';
 
 const MIGRATIONS = [
@@ -21,6 +23,7 @@ const MIGRATIONS = [
     'tags.sql',
     'priority.sql',
     'ticket-sources.sql',
+    'ticket-links.sql',
 ];
 
 function transact<T>(
@@ -40,11 +43,8 @@ function transact<T>(
 }
 
 function ticketId(key: string): number {
-    const match = /^CPK[:-]([1-9]\d*)$/i.exec(key.trim());
-    const id = Number(match?.[1]);
-    if (!Number.isSafeInteger(id)) {
-        throw new TaskBoardError('Enter a ticket key such as CPK:42.');
-    }
+    const id = parseTicketId(key);
+    if (id === null) throw new TaskBoardError('Enter a ticket key such as CPK:42.');
     return id;
 }
 
@@ -113,6 +113,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const sprints = prepareSprintStore(database);
     const tags = prepareTagStore(database);
     const sources = prepareTicketSources(database);
+    const links = prepareTicketLinks(database);
     const readRevision = database.prepare(
         'SELECT task_board_revision AS revision FROM app_state WHERE id = 1',
     );
@@ -180,6 +181,19 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const updateLane = database.prepare(
         'UPDATE task_board_lanes SET name = ? WHERE id = ? AND name <> ?',
     );
+    const bumpLinkedTicket = database.prepare(`
+        UPDATE tickets SET row_version = row_version + 1, detail_revision = detail_revision + 1
+        WHERE id = ?
+    `);
+
+    function replaceLinks(id: number, requested: unknown) {
+        const affected = links.replace(id, requested);
+        for (const other of affected) {
+            bumpLinkedTicket.run(other);
+            insertEvent.run(other, 'edited', '["links"]');
+        }
+        return affected.size > 0;
+    }
 
     function requireTask(id: number) {
         const ticket = readTicket.get(id);
@@ -195,6 +209,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             archived: ticket.archived === 1,
             sprints: sprints.forTicket(id),
             sources: sources.forTicket(id),
+            links: links.forTicket(id),
             activity: readActivity.all(id).map((event) => ({
                 id: event.id as number,
                 kind: event.kind as TicketActivity['kind'],
@@ -282,6 +297,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             tags: requestedTags,
             priority_rank = null,
             sources: requestedSources,
+            links: requestedLinks,
         }: Record<string, unknown>): CreatedTicket {
             const name = ticketTitle(title);
             const notes = ticketNotes(body_md);
@@ -295,6 +311,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 if (sprint_id !== undefined && sprint_id !== null) sprints.assign(id, sprint_id);
                 if (requestedTags !== undefined) tags.replace(id, requestedTags);
                 if (requestedSources !== undefined) sources.replace(id, requestedSources);
+                if (requestedLinks !== undefined) replaceLinks(id, requestedLinks);
                 insertEvent.run(id, 'created', '[]');
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
@@ -373,6 +390,8 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 if (changes.sources !== undefined && sources.replace(id, changes.sources)) {
                     fields.push('sources');
                 }
+                if (changes.links !== undefined && replaceLinks(id, changes.links))
+                    fields.push('links');
                 if (fields.length === 0) return detail(id, previous);
                 const rank =
                     laneId === previous.lane_id

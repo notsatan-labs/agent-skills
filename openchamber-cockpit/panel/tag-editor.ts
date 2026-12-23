@@ -63,6 +63,7 @@ export function connectTagEditor() {
             render();
         },
         values: () => [...labels],
+        hasPending: () => Boolean(input.value.trim()),
         addPending,
     };
 }

@@ -8,9 +8,11 @@ import {
     type TaskBoardSnapshot,
     type TaskLane,
     type TaskTicket,
+    type TicketLinkInput,
     type TicketSource,
 } from '../contracts.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
+import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectSourceEditor } from './source-editor.ts';
 import { connectSprintForm } from './sprint-form.ts';
 import { connectTagEditor } from './tag-editor.ts';
@@ -63,6 +65,9 @@ const sourceEditor = connectSourceEditor((url) => {
         showError(ticketError, errorMessage(error, 'Could not open the link.'));
     });
 });
+const relationshipEditor = connectRelationshipEditor((key) => {
+    if (canOpenRelationship()) void openTicket(key, true);
+});
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
     priority.add(new Option(label, rank));
@@ -78,6 +83,7 @@ interface TicketDraft {
     tags: string[];
     priority_rank: number | null;
     sources: TicketSource[];
+    links: TicketLinkInput[];
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -89,6 +95,7 @@ let shownSnapshot: string | undefined;
 let renamingLane = false;
 let detailRequest = 0;
 let editedTicket: TaskTicket | undefined;
+let originalDraft: string | undefined;
 let recoveredDraft: TicketDraft | undefined;
 let originalSprintValue = '';
 
@@ -397,6 +404,7 @@ function readDraft(): TicketDraft {
         tags: tagEditor.values(),
         priority_rank: priority.value ? Number(priority.value) : null,
         sources: sourceEditor.values(),
+        links: relationshipEditor.values(),
     };
     const selection = sprintSelect.value;
     if (editedTicket && selection === originalSprintValue) return draft;
@@ -411,6 +419,24 @@ function ticketPath(key: string) {
     return `/tickets/${encodeURIComponent(key.trim())}`;
 }
 
+function draftSignature() {
+    return JSON.stringify([readDraft(), resolved.value, archived.checked]);
+}
+
+function canOpenRelationship() {
+    if (cancelButton.disabled) return false;
+    if (
+        originalDraft === draftSignature() &&
+        !tagEditor.hasPending() &&
+        !sourceEditor.hasPending() &&
+        !relationshipEditor.hasPending()
+    ) {
+        return true;
+    }
+    showError(ticketError, 'Save or cancel your changes before opening the linked ticket.');
+    return false;
+}
+
 function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     const fields = ticket ?? draft;
     editedTicket = ticket;
@@ -419,6 +445,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     notes.value = fields?.body_md ?? '';
     notesSection.open = !ticket;
     sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
+    relationshipEditor.set(ticket?.links ?? draft?.links ?? [], ticket?.key);
     priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
     laneSelect.replaceChildren(
@@ -468,6 +495,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
                 tags: 'tags',
                 priority_rank: 'priority',
                 sources: 'linked work',
+                links: 'relationships',
             };
             const fields = event.changed_fields.map((field) => labels[field] ?? field).join(', ');
             entry.textContent = `${event.kind === 'created' ? 'Created' : `Updated ${fields}`} · ${when}`;
@@ -479,25 +507,30 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     reloadButton.hidden = true;
     saveButton.textContent = ticket ? 'Save changes' : 'Create ticket';
     saveButton.disabled = false;
+    originalDraft = ticket ? draftSignature() : undefined;
 }
 
-async function openTicket(key: string) {
+async function openTicket(key: string, fromRelationship = false) {
     const currentRequest = ++detailRequest;
-    showError(boardError);
+    const errorTarget = fromRelationship ? ticketError : boardError;
+    showError(errorTarget);
     if (!key.trim()) {
-        showError(boardError, 'Enter a ticket key such as CPK:42.');
+        showError(errorTarget, 'Enter a ticket key such as CPK:42.');
         return;
     }
     try {
         const ticket = await request<TaskTicket>('GET', ticketPath(key));
-        if (currentRequest === detailRequest && !dialog.open) {
+        if (
+            currentRequest === detailRequest &&
+            (fromRelationship ? dialog.open && canOpenRelationship() : !dialog.open)
+        ) {
             populateEditor(ticket);
-            dialog.showModal();
+            if (!dialog.open) dialog.showModal();
             title.focus();
         }
     } catch (error) {
         if (currentRequest === detailRequest) {
-            showError(boardError, errorMessage(error, 'Could not open the ticket.'));
+            showError(errorTarget, errorMessage(error, 'Could not open the ticket.'));
         }
     }
 }
@@ -571,7 +604,7 @@ findKey.addEventListener('keydown', (event) => {
 });
 cancelButton.addEventListener('click', () => dialog.close());
 checkButton.addEventListener('click', () => {
-    if (!sourceEditor.applyPending()) return;
+    if (!sourceEditor.applyPending() || !relationshipEditor.applyPending()) return;
     setRecoveredDraft(readDraft());
     newButton.disabled = true;
     dialog.close();
@@ -584,6 +617,7 @@ discardButton.addEventListener('click', () => {
 });
 reloadButton.addEventListener('click', async () => {
     if (!editedTicket || cancelButton.disabled) return;
+    ++detailRequest;
     cancelButton.disabled = true;
     reloadButton.disabled = true;
     inputs.disabled = true;
@@ -606,6 +640,7 @@ async function saveTicket() {
     if (
         saveButton.disabled ||
         !sourceEditor.applyPending() ||
+        !relationshipEditor.applyPending() ||
         !form.reportValidity() ||
         !tagEditor.addPending()
     )

@@ -7,6 +7,14 @@ import { isAbsolute, join } from "node:path";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
+// ticket-key.ts
+function parseTicketId(value) {
+  if (typeof value !== "string") return null;
+  const match = /^CPK[:-]([1-9]\d*)$/i.exec(value.trim());
+  const id = Number(match?.[1]);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
 // service/task-board-error.ts
 var TaskBoardError = class extends Error {
   status;
@@ -263,6 +271,116 @@ var SOURCE_LABELS = {
   confluence: "Confluence"
 };
 var MAX_TICKET_SOURCES = 12;
+var RELATION_LABELS = {
+  related: "Related to",
+  blocks: "Blocks",
+  blocked_by: "Blocked by",
+  parent: "Parent",
+  subtask: "Subtask"
+};
+var MAX_TICKET_LINKS = 12;
+
+// service/ticket-links.ts
+var storedKinds = {
+  related: "related",
+  blocks: "blocks",
+  blocked_by: "blocks",
+  parent: "parent",
+  subtask: "parent"
+};
+function otherEnd(link, id) {
+  return link.from_ticket === id ? link.to_ticket : link.from_ticket;
+}
+function identity({ from_ticket, to_ticket, kind }) {
+  return `${from_ticket}:${to_ticket}:${kind}`;
+}
+function prepareTicketLinks(database) {
+  const read = database.prepare(`
+        SELECT link.from_ticket, link.to_ticket, link.kind, peer.title
+        FROM ticket_links AS link
+        JOIN tickets AS peer ON peer.id = CASE
+            WHEN link.from_ticket = ? THEN link.to_ticket ELSE link.from_ticket END
+        WHERE link.from_ticket = ? OR link.to_ticket = ?
+        ORDER BY peer.id, link.kind, link.from_ticket
+    `);
+  const findTicket = database.prepare("SELECT id FROM tickets WHERE id = ?");
+  const countLinks = database.prepare(`
+        SELECT count(*) AS total FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
+    `);
+  const insert = database.prepare(`
+        INSERT INTO ticket_links(from_ticket, to_ticket, kind, actor) VALUES (?, ?, ?, 'human')
+    `);
+  const remove = database.prepare(`
+        DELETE FROM ticket_links WHERE from_ticket = ? AND to_ticket = ? AND kind = ?
+    `);
+  function parseLinks(id, input) {
+    if (!Array.isArray(input) || input.length > MAX_TICKET_LINKS) {
+      throw new TaskBoardError(`Use at most ${MAX_TICKET_LINKS} relationships per ticket.`);
+    }
+    const links = /* @__PURE__ */ new Map();
+    for (const value of input) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new TaskBoardError("Each relationship needs a ticket key and type.");
+      }
+      const { key, kind } = value;
+      if (typeof kind !== "string" || !Object.hasOwn(RELATION_LABELS, kind)) {
+        throw new TaskBoardError("Choose a relationship type.");
+      }
+      const other = parseTicketId(key);
+      if (other === null) throw new TaskBoardError("Enter a ticket key such as CPK:42.");
+      if (other === id) throw new TaskBoardError("A ticket cannot be linked to itself.");
+      if (!findTicket.get(other)) throw new TaskBoardError("Linked ticket not found.", 404);
+      const forward = kind === "related" ? id < other : kind === "blocks" || kind === "subtask";
+      const link = {
+        from_ticket: forward ? id : other,
+        to_ticket: forward ? other : id,
+        kind: storedKinds[kind]
+      };
+      links.set(identity(link), link);
+    }
+    return links;
+  }
+  function all(id) {
+    return read.all(id, id, id).map((row) => ({
+      from_ticket: row.from_ticket,
+      to_ticket: row.to_ticket,
+      kind: row.kind,
+      title: row.title
+    }));
+  }
+  return {
+    forTicket(id) {
+      return all(id).map((link) => {
+        const forward = link.from_ticket === id;
+        let kind = "related";
+        if (link.kind === "blocks") kind = forward ? "blocks" : "blocked_by";
+        if (link.kind === "parent") kind = forward ? "subtask" : "parent";
+        return { kind, key: `CPK:${otherEnd(link, id)}`, title: link.title };
+      });
+    },
+    replace(id, input) {
+      const next = parseLinks(id, input);
+      const affected = /* @__PURE__ */ new Set();
+      for (const link of all(id)) {
+        if (!next.delete(identity(link))) {
+          remove.run(link.from_ticket, link.to_ticket, link.kind);
+          affected.add(otherEnd(link, id));
+        }
+      }
+      for (const link of next.values()) {
+        insert.run(link.from_ticket, link.to_ticket, link.kind);
+        const other = otherEnd(link, id);
+        if (countLinks.get(other, other)?.total > MAX_TICKET_LINKS) {
+          throw new TaskBoardError(
+            `CPK:${other} already has ${MAX_TICKET_LINKS} relationships.`
+          );
+        }
+        affected.add(other);
+      }
+      return affected;
+    }
+  };
+}
 
 // source-url.ts
 function normalizeSourceUrl(value, kind) {
@@ -364,7 +482,8 @@ var MIGRATIONS = [
   "sprints.sql",
   "tags.sql",
   "priority.sql",
-  "ticket-sources.sql"
+  "ticket-sources.sql",
+  "ticket-links.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -378,11 +497,8 @@ function transact(database, begin, operation) {
   }
 }
 function ticketId(key) {
-  const match = /^CPK[:-]([1-9]\d*)$/i.exec(key.trim());
-  const id = Number(match?.[1]);
-  if (!Number.isSafeInteger(id)) {
-    throw new TaskBoardError("Enter a ticket key such as CPK:42.");
-  }
+  const id = parseTicketId(key);
+  if (id === null) throw new TaskBoardError("Enter a ticket key such as CPK:42.");
   return id;
 }
 function ticketTitle(value) {
@@ -436,6 +552,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const sprints = prepareSprintStore(database);
   const tags = prepareTagStore(database);
   const sources = prepareTicketSources(database);
+  const links = prepareTicketLinks(database);
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
@@ -503,6 +620,18 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const updateLane = database.prepare(
     "UPDATE task_board_lanes SET name = ? WHERE id = ? AND name <> ?"
   );
+  const bumpLinkedTicket = database.prepare(`
+        UPDATE tickets SET row_version = row_version + 1, detail_revision = detail_revision + 1
+        WHERE id = ?
+    `);
+  function replaceLinks(id, requested) {
+    const affected = links.replace(id, requested);
+    for (const other of affected) {
+      bumpLinkedTicket.run(other);
+      insertEvent.run(other, "edited", '["links"]');
+    }
+    return affected.size > 0;
+  }
   function requireTask(id) {
     const ticket = readTicket2.get(id);
     if (!ticket) throw new TaskBoardError("Task ticket not found.", 404);
@@ -516,6 +645,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       archived: ticket.archived === 1,
       sprints: sprints.forTicket(id),
       sources: sources.forTicket(id),
+      links: links.forTicket(id),
       activity: readActivity.all(id).map((event) => ({
         id: event.id,
         kind: event.kind,
@@ -585,7 +715,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       sprint_id,
       tags: requestedTags,
       priority_rank = null,
-      sources: requestedSources
+      sources: requestedSources,
+      links: requestedLinks
     }) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
@@ -599,6 +730,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
         if (requestedTags !== void 0) tags.replace(id, requestedTags);
         if (requestedSources !== void 0) sources.replace(id, requestedSources);
+        if (requestedLinks !== void 0) replaceLinks(id, requestedLinks);
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -652,6 +784,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (changes.sources !== void 0 && sources.replace(id, changes.sources)) {
           fields.push("sources");
         }
+        if (changes.links !== void 0 && replaceLinks(id, changes.links))
+          fields.push("links");
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);

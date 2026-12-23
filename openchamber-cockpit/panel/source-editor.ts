@@ -88,7 +88,7 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
 
     function applyPending(): boolean {
         const value = url.value.trim();
-        if (!value && !title.value.trim() && !context.value.trim() && !editing) return true;
+        if (!hasPending()) return true;
         const sourceKind = kind.value as TicketSource['kind'];
         const normalized = normalizeSourceUrl(value, sourceKind);
         if (!normalized) {
@@ -122,6 +122,10 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
         return url.reportValidity();
     }
 
+    function hasPending() {
+        return Boolean(editing || url.value.trim() || title.value.trim() || context.value.trim());
+    }
+
     fields.addEventListener('input', () => url.setCustomValidity(''));
     fields.addEventListener('keydown', (event) => {
         if (
@@ -145,6 +149,7 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
             render();
         },
         values: () => [...sources],
+        hasPending,
         applyPending,
     };
 }

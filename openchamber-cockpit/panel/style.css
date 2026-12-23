@@ -195,13 +195,15 @@ form footer { justify-content: flex-end; }
 .editor-fields { display: grid; gap: 13px; border: 0; margin: 0; padding: 0; min-width: 0; }
 .ticket-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(120px, 1fr); gap: 13px; }
 .ticket-body, .source-entry { display: grid; align-content: start; gap: 8px; min-width: 0; }
-.ticket-body h3 { font-size: 1rem; margin: 0 0 5px; }
+.ticket-body h3, .relationships h3 { font-size: 1rem; margin: 0 0 5px; }
 .ticket-body summary { color: var(--oc-muted, #adab9d); }
 .ticket-body details[open] > :last-child { margin-block-start: 5px; }
-.ticket-sources { list-style: none; padding: 0; margin: 0 0 6px; }
-.ticket-sources li { display: flex; align-items: start; gap: 5px; padding-block: 4px; }
+.ticket-sources, .ticket-links { list-style: none; padding: 0; margin: 0 0 6px; }
+.ticket-sources li, .ticket-links li { display: flex; align-items: start; gap: 5px; padding-block: 4px; }
 .source-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.source-open { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+.source-open, .related-ticket { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+.related-ticket { flex: 1; min-width: 0; }
+.relationships { display: grid; gap: 5px; min-width: 0; }
 .source-meta { color: var(--oc-muted, #adab9d); font-size: .82rem; }
 .ticket-details, .ticket-status:not([hidden]) { display: grid; align-content: start; gap: 10px; }
 .archive-toggle { display: flex; align-items: center; gap: 6px; }

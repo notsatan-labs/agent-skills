@@ -25,6 +25,24 @@ export interface TicketSource {
     context: string | null;
 }
 
+export const RELATION_LABELS = {
+    related: 'Related to',
+    blocks: 'Blocks',
+    blocked_by: 'Blocked by',
+    parent: 'Parent',
+    subtask: 'Subtask',
+} as const;
+export const MAX_TICKET_LINKS = 12;
+
+export interface TicketLinkInput {
+    kind: keyof typeof RELATION_LABELS;
+    key: string;
+}
+
+export interface TicketLink extends TicketLinkInput {
+    title: string;
+}
+
 export interface TaskCard {
     key: string;
     title: string;
@@ -84,6 +102,7 @@ export interface TaskTicket extends TaskCard {
     archived: boolean;
     sprints: Sprint[];
     sources: TicketSource[];
+    links: TicketLink[];
     activity: TicketActivity[];
 }
 
