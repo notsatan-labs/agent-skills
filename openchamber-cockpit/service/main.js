@@ -717,6 +717,37 @@ async function disableCoverageShift(board, directory, instanceId, id, occurrence
   return coverageSnapshot(board.getCoverage(id), allowWrites);
 }
 
+// service/coverage-lead.ts
+async function registerLead(board, shiftId, caller, verifyLead) {
+  const shift = board.leadCandidate(shiftId, caller);
+  let registeredAt = shift.registered_at;
+  if (registeredAt === null) {
+    const taskId = shift.native_task_id;
+    if (!taskId) throw new TaskBoardError("The shift launcher is not confirmed.", 409);
+    if (!verifyLead)
+      throw new TaskBoardError(
+        "Desktop cannot yet verify which chat belongs to this scheduled shift.",
+        503
+      );
+    const verified = await verifyLead({
+      taskId,
+      sessionId: caller,
+      projectId: shift.project_id,
+      model: shift.model,
+      promptDigest: shift.prompt_digest,
+      name: shift.launcher_name,
+      startsAt: shift.starts_at
+    });
+    if (!verified)
+      throw new TaskBoardError(
+        "Desktop has not confirmed this chat as the scheduled Lead.",
+        409
+      );
+    registeredAt = board.registerCoverageLead(shift.shift_id, taskId, caller);
+  }
+  return { shift_id: shift.shift_id, lead_session_id: caller, registered_at: registeredAt };
+}
+
 // service/coverage-plan.ts
 var DAY = 864e5;
 var MINUTE = 6e4;
@@ -1798,6 +1829,67 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
   };
 }
 
+// service/coverage-lead-store.ts
+function prepareCoverageLeads(db, write, now) {
+  const target = db.prepare(`
+        SELECT shift.id AS shift_id, shift.lead_session_id, shift.lead_registered_at AS registered_at,
+            shift.native_task_id, shift.starts_at, shift.launcher_name,
+            original.project_id, original.model, original.prompt_digest,
+            (shift.starts_at <= $now AND $now < shift.ends_at AND shift.disabled_at IS NULL
+                AND shift.missed_at IS NULL AND EXISTS (
+                    SELECT 1 FROM coverage_revision_shifts AS membership
+                    JOIN coverage_windows AS window
+                        ON window.id = membership.window_id AND window.revision = membership.window_revision
+                    WHERE membership.shift_id = shift.id AND window.superseded_at IS NULL
+                        AND window.staged_at IS NULL AND window.cancellation_requested_at IS NULL
+                )) AS active
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
+        WHERE shift.id = $id
+    `);
+  const otherShift = db.prepare(
+    "SELECT 1 FROM coverage_shifts WHERE lead_session_id = ? LIMIT 1"
+  );
+  const save = db.prepare(
+    "UPDATE coverage_shifts SET lead_session_id = ?, lead_registered_at = ? WHERE id = ?"
+  );
+  const bump = db.prepare(
+    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
+  );
+  function leadCandidate(shiftId, caller, stamp = now()) {
+    if (typeof shiftId !== "number" || !Number.isSafeInteger(shiftId) || shiftId < 1)
+      throw new TaskBoardError("A valid coverage shift ID is required.");
+    const row = target.get({ now: stamp, id: shiftId });
+    if (!row) throw new TaskBoardError("Coverage shift not found.", 404);
+    if (row.lead_session_id !== null && row.lead_session_id !== caller)
+      throw new TaskBoardError("This shift already has a registered Lead.", 409);
+    if (row.lead_session_id === null && (!row.active || !row.native_task_id))
+      throw new TaskBoardError(
+        "Only an active shift with a confirmed launcher can register a Lead.",
+        409
+      );
+    return row;
+  }
+  return {
+    leadCandidate,
+    registerCoverageLead(shiftId, taskId, sessionId) {
+      return write(() => {
+        const stamp = now();
+        const current = leadCandidate(shiftId, sessionId, stamp);
+        if (current.lead_session_id === sessionId) return current.registered_at;
+        if (current.native_task_id !== taskId || otherShift.get(sessionId))
+          throw new TaskBoardError(
+            "This chat does not match the shift\u2019s verified Lead.",
+            409
+          );
+        save.run(sessionId, stamp, shiftId);
+        bump.run();
+        return stamp;
+      });
+    }
+  };
+}
+
 // service/on-call-reports.ts
 function reportBucket(value) {
   if (value === "attention" || value === "backlog") return value;
@@ -2556,7 +2648,8 @@ var MIGRATIONS = [
   "report-observation.sql",
   "coverage.sql",
   "coverage-cancellation.sql",
-  "coverage-edit.sql"
+  "coverage-edit.sql",
+  "coverage-lead.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -2647,6 +2740,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     nowMilliseconds,
     coverage.getCoverage
   );
+  const coverageLeads = prepareCoverageLeads(database, writeCoverage, nowMilliseconds);
   const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -2845,6 +2939,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     ...coverage,
     ...cancellation,
     ...coverageEdits,
+    ...coverageLeads,
     coverageDisplay: () => transact(database, "BEGIN", coverage.coverageDisplay),
     pendingCoverage: (allowWrites) => transact(database, "BEGIN", () => coverage.pendingCoverage(allowWrites)),
     onCallSnapshot(input = {}) {
@@ -3176,7 +3271,10 @@ async function readTicket(request2) {
   }
   return data;
 }
-function createBoardServer(board, token, directory, reportingToken, { allowCoverageWrites = false } = {}) {
+function createBoardServer(board, token, directory, reportingToken, {
+  allowCoverageWrites = false,
+  verifyLead
+} = {}) {
   if (!token) {
     throw new Error("A service bearer token is required.");
   }
@@ -3220,7 +3318,13 @@ function createBoardServer(board, token, directory, reportingToken, { allowCover
       const coverageEditFinalize = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/finalize$/.exec(path);
       const coverageEditAction = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
       const coverageDisable = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
-      if (request2.method === "POST" && path === "/agent/attach-chat") {
+      if (request2.method === "POST" && path === "/agent/coverage/register-lead") {
+        const caller = reportingSession(request2);
+        if (!directory || !isAbsolute2(directory))
+          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        const { shift_id } = await readTicket(request2);
+        respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
+      } else if (request2.method === "POST" && path === "/agent/attach-chat") {
         const caller = reportingSession(request2);
         const { cpk } = await readTicket(request2);
         respond(response, 200, board.attachAgentChat(cpk, caller));

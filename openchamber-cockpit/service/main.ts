@@ -12,6 +12,7 @@ import {
     reserveCoverage,
     reserveCoverageEdit,
 } from './coverage-launch.ts';
+import { registerLead, type ScheduledLeadVerifier } from './coverage-lead.ts';
 import { planCoverage } from './coverage-plan.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
 import {
@@ -85,7 +86,10 @@ export function createBoardServer(
     directory?: string,
     reportingToken?: string,
     // Desktop does not enforce machine-only storage on its native write today.
-    { allowCoverageWrites = false } = {},
+    {
+        allowCoverageWrites = false,
+        verifyLead,
+    }: { allowCoverageWrites?: boolean; verifyLead?: ScheduledLeadVerifier } = {},
 ) {
     if (!token) {
         throw new Error('A service bearer token is required.');
@@ -137,7 +141,13 @@ export function createBoardServer(
                 /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
             const coverageDisable =
                 /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
-            if (request.method === 'POST' && path === '/agent/attach-chat') {
+            if (request.method === 'POST' && path === '/agent/coverage/register-lead') {
+                const caller = reportingSession(request);
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                const { shift_id } = await readTicket(request);
+                respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
+            } else if (request.method === 'POST' && path === '/agent/attach-chat') {
                 const caller = reportingSession(request);
                 const { cpk } = await readTicket(request);
                 respond(response, 200, board.attachAgentChat(cpk, caller));

@@ -31,6 +31,27 @@ const SOURCES = {
 export function reportTools(endpoint: string): ReportingTool[] {
     return [
         {
+            name: 'cpk_register_lead',
+            description: 'Register this scheduled chat as the Lead for its coverage shift.',
+            input: {
+                type: 'object',
+                properties: { shift_id: { type: 'integer', minimum: 1 } },
+                required: ['shift_id'],
+                additionalProperties: false,
+            },
+            options: { codemode: false },
+            async execute(input, context) {
+                const lead = await reportRequest(
+                    endpoint,
+                    context,
+                    'POST',
+                    '/agent/coverage/register-lead',
+                    { shift_id: input.shift_id },
+                );
+                return { content: JSON.stringify(lead) };
+            },
+        },
+        {
             name: 'cpk_create_ticket',
             description: 'Create an On-Call report in Reports Backlog and return its CPK.',
             input: {
