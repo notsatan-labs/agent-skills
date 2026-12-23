@@ -42,6 +42,8 @@ const MIGRATIONS = [
     'report-observation.sql',
 ];
 
+type CommentBoard = 'task' | 'on_call';
+
 function transact<T>(
     database: DatabaseSync,
     begin: 'BEGIN' | 'BEGIN IMMEDIATE',
@@ -261,17 +263,28 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return ticket;
     }
 
-    function commentSnapshot(id: number, ticket = requireTask(id)): TicketComments {
+    function commentSnapshot(id: number, ticket: Record<string, SQLOutputValue>): TicketComments {
         return {
             detail_revision: ticket.detail_revision as number,
             comments: comments.forTicket(id),
         };
     }
 
-    function noteCommentChange(id: number, prior: Record<string, SQLOutputValue>) {
+    function commentTicket(id: number, board: CommentBoard) {
+        return board === 'task' ? requireTask(id) : reports.require(id);
+    }
+
+    function noteCommentChange(
+        id: number,
+        prior: Record<string, SQLOutputValue>,
+        board: CommentBoard,
+    ) {
         bumpDetail.run(id);
-        const current = requireTask(id);
-        if (current.approval_needed !== prior.approval_needed) bumpRevision.run();
+        const current = commentTicket(id, board);
+        if (current.approval_needed !== prior.approval_needed) {
+            if (board === 'task') bumpRevision.run();
+            else reports.bumpRevision();
+        }
         return current;
     }
 
@@ -562,20 +575,29 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 };
             });
         },
-        commentAction(key: string, input: Record<string, unknown>): TicketComments {
+        commentAction(
+            key: string,
+            input: Record<string, unknown>,
+            board: CommentBoard = 'task',
+        ): TicketComments {
             const id = ticketId(key);
             return transact(database, 'BEGIN IMMEDIATE', () => {
-                const prior = requireTask(id);
+                const prior = commentTicket(id, board);
                 const changed = comments.humanAction(id, input);
-                return commentSnapshot(id, changed ? noteCommentChange(id, prior) : prior);
+                return commentSnapshot(id, changed ? noteCommentChange(id, prior, board) : prior);
             });
         },
-        draftComment(key: string, author: string, input: Record<string, unknown>) {
+        draftComment(
+            key: string,
+            author: string,
+            input: Record<string, unknown>,
+            board: CommentBoard = 'task',
+        ) {
             const id = ticketId(key);
             return transact(database, 'BEGIN IMMEDIATE', () => {
-                const prior = requireTask(id);
+                const prior = commentTicket(id, board);
                 const result = comments.draft(id, author, input);
-                if (result.changed) noteCommentChange(id, prior);
+                if (result.changed) noteCommentChange(id, prior, board);
                 return result.comment;
             });
         },

@@ -68,7 +68,7 @@
                         <span class="ticket-title-label">Title</span>
                         <input id="ticket-title" name="title" maxlength="200" required autofocus>
                     </label>
-                    <button type="button" id="jump-to-approval" class="text-control" hidden>Comment awaiting approval ↓</button>
+                    <button type="button" id="jump-to-approval" class="text-control approval-jump" hidden>Comment awaiting approval ↓</button>
                 </header>
                 <div class="ticket-fields">
                     <div class="ticket-body">
@@ -151,7 +151,7 @@
             </fieldset>
             <p class="error" id="ticket-error" role="alert" hidden></p>
             <footer class="ticket-footer">
-                <fieldset id="comment-composer" hidden>
+                <fieldset id="comment-composer" class="comment-composer" hidden>
                     <label><span id="comment-label" class="visually-hidden">Comment</span><textarea id="comment-body" maxlength="8000" rows="1" placeholder="Write a comment…"></textarea></label>
                     <div class="actions">
                         <button type="button" id="post-comment">Post comment</button>
@@ -196,9 +196,23 @@
         <div class="source-entry">
             <h2 id="report-heading">On-Call report</h2>
             <p id="report-summary" class="source-meta"></p>
+            <button type="button" id="report-jump-to-approval" class="text-control approval-jump" hidden>Comment awaiting approval ↓</button>
             <p id="report-notes" class="comment-text" hidden></p>
             <ul id="report-sources" class="ticket-sources" aria-label="Linked work" hidden></ul>
             <ul id="report-links" class="ticket-links" aria-label="Relationships" hidden></ul>
+            <fieldset id="report-ticket-comments" class="comment-editor" hidden>
+                <h3>Comments</h3>
+                <div id="report-comment-list"></div>
+            </fieldset>
+            <fieldset id="report-comment-composer" class="comment-composer" hidden>
+                <label><span id="report-comment-label" class="visually-hidden">Comment</span><textarea id="report-comment-body" maxlength="8000" rows="1" placeholder="Write a comment…"></textarea></label>
+                <div class="actions">
+                    <button type="button" id="report-post-comment">Post comment</button>
+                    <button type="button" id="report-cancel-comment" hidden>Cancel comment edit</button>
+                    <button type="button" id="report-refresh-comments" hidden>Reload comments</button>
+                </div>
+                <p id="report-comment-error" class="error" role="alert" hidden></p>
+            </fieldset>
             <p id="report-error" class="error" role="alert" hidden></p>
             <div class="actions"><button type="button" id="close-report">Close</button></div>
         </div>

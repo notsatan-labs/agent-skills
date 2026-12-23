@@ -87,7 +87,11 @@ export async function reportRequest(
     const { data, status } = reply;
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(UNAVAILABLE);
     if (status === 200 || status === 201) return data as Record<string, unknown>;
-    if ([400, 404, 409].includes(status) && 'error' in data && typeof data.error === 'string') {
+    if (
+        [400, 403, 404, 409].includes(status) &&
+        'error' in data &&
+        typeof data.error === 'string'
+    ) {
         throw new Error(data.error);
     }
     throw new Error(UNAVAILABLE);

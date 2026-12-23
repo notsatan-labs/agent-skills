@@ -318,7 +318,7 @@ textarea { resize: vertical; }
 #ticket-dialog[data-editing="true"] #ticket-title:hover {
     border-bottom-color: var(--oc-border, #383730);
 }
-#jump-to-approval {
+.approval-jump {
     color: var(--oc-warning-text, #eec479);
     font-size: .8rem;
     justify-self: start;
@@ -423,7 +423,7 @@ textarea { resize: vertical; }
     z-index: 1;
     background: var(--oc-elevated, #23221e);
 }
-#comment-composer:not([hidden]) {
+.comment-composer:not([hidden]) {
     display: flex;
     align-items: start;
     gap: 6px;
@@ -434,15 +434,15 @@ textarea { resize: vertical; }
     margin: 0;
     padding: 4px;
 }
-#comment-composer label { flex: 1 1 140px; }
-#comment-composer textarea {
+.comment-composer label { flex: 1 1 140px; }
+.comment-composer textarea {
     background: transparent;
     border: 0;
     resize: vertical;
     min-height: 28px;
     padding: 4px;
 }
-#comment-composer .error { flex-basis: 100%; }
+.comment-composer .error { flex-basis: 100%; }
 #ticket-dialog[data-editing="true"] #ticket-error:not([hidden]) { padding: 6px 19px; }
 
 @media (max-width: 800px) {

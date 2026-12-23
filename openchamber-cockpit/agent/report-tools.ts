@@ -131,5 +131,35 @@ export function reportTools(endpoint: string): ReportingTool[] {
                 return { content: JSON.stringify(ticket) };
             },
         },
+        {
+            name: 'cpk_draft_ticket_comment',
+            description:
+                'Draft a comment or an edit to your own comment on an On-Call report for human approval.',
+            input: {
+                type: 'object',
+                properties: {
+                    cpk: TICKET_KEY_INPUT,
+                    body_md: { ...NOTES, minLength: 1 },
+                    comment_id: { type: 'integer', minimum: 1 },
+                },
+                required: ['cpk', 'body_md'],
+                additionalProperties: false,
+            },
+            options: { codemode: false },
+            async execute({ cpk, body_md, comment_id }, context) {
+                const key = requireCpk(cpk);
+                const draft = await reportRequest(
+                    endpoint,
+                    context,
+                    'POST',
+                    `/agent/reports/${key}/comments`,
+                    {
+                        body_md,
+                        comment_id,
+                    },
+                );
+                return { content: JSON.stringify(draft) };
+            },
+        },
     ];
 }

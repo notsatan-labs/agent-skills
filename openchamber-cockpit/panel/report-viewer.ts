@@ -3,10 +3,16 @@ import {
     PRIORITY_LABELS,
     RELATION_LABELS,
     SOURCE_LABELS,
+    type TicketComments,
 } from '../contracts.ts';
+import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
-export function connectReportViewer(openUrl: (url: string) => Promise<void>) {
+export function connectReportViewer(
+    openUrl: (url: string) => Promise<void>,
+    changeComment: (key: string, input: Record<string, unknown>) => Promise<TicketComments>,
+    readReport: (key: string) => Promise<OnCallReport>,
+) {
     const dialog = getElement('report-dialog', HTMLDialogElement);
     const heading = getElement('report-heading', HTMLElement);
     const summary = getElement('report-summary', HTMLElement);
@@ -14,10 +20,12 @@ export function connectReportViewer(openUrl: (url: string) => Promise<void>) {
     const sources = getElement('report-sources', HTMLUListElement);
     const links = getElement('report-links', HTMLUListElement);
     const error = getElement('report-error', HTMLElement);
+    const comments = connectCommentEditor(changeComment, readReport, undefined, 'report-');
     getElement('close-report', HTMLButtonElement).addEventListener('click', () => dialog.close());
 
     return (report: OnCallReport) => {
         heading.textContent = `${report.key} · ${report.title}`;
+        comments.set(report.key, report);
         summary.textContent = [
             report.archived
                 ? 'Archived'

@@ -98,7 +98,11 @@ const showExportDialog = connectExportDialog(
     (format, key) => request<{ path: string }>('POST', '/exports', { format, key }),
     (path) => host.writeClipboard(path),
 );
-const showReport = connectReportViewer((url) => host.openUrl(url));
+const showReport = connectReportViewer(
+    (url) => host.openUrl(url),
+    (key, input) => request<TicketComments>('POST', `${reportPath(key)}/comments`, input),
+    (key) => request<OnCallReport>('GET', reportPath(key)),
+);
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
     priority.add(new Option(label, rank));
@@ -450,6 +454,10 @@ function ticketPath(key: string) {
     return `/tickets/${encodeURIComponent(key.trim())}`;
 }
 
+function reportPath(key: string) {
+    return `/on-call/reports/${encodeURIComponent(key.trim())}`;
+}
+
 function draftSignature() {
     return JSON.stringify([readDraft(), resolved.value, archived.checked]);
 }
@@ -584,10 +592,7 @@ async function openTicket(key: string, fromRelationship = false) {
     try {
         const ticket = await request<TaskTicket>('GET', ticketPath(key)).catch((error) => {
             if (!(error instanceof ResourceNotFoundError)) throw error;
-            return request<OnCallReport>(
-                'GET',
-                `/on-call/reports/${encodeURIComponent(key.trim())}`,
-            );
+            return request<OnCallReport>('GET', reportPath(key));
         });
         if (
             currentRequest === detailRequest &&

@@ -1112,16 +1112,22 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     if (!ticket) throw new TaskBoardError("Task ticket not found.", 404);
     return ticket;
   }
-  function commentSnapshot(id, ticket = requireTask(id)) {
+  function commentSnapshot(id, ticket) {
     return {
       detail_revision: ticket.detail_revision,
       comments: comments.forTicket(id)
     };
   }
-  function noteCommentChange(id, prior) {
+  function commentTicket(id, board) {
+    return board === "task" ? requireTask(id) : reports.require(id);
+  }
+  function noteCommentChange(id, prior, board) {
     bumpDetail.run(id);
-    const current = requireTask(id);
-    if (current.approval_needed !== prior.approval_needed) bumpRevision.run();
+    const current = commentTicket(id, board);
+    if (current.approval_needed !== prior.approval_needed) {
+      if (board === "task") bumpRevision.run();
+      else reports.bumpRevision();
+    }
     return current;
   }
   function activity(id) {
@@ -1372,20 +1378,20 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         };
       });
     },
-    commentAction(key, input) {
+    commentAction(key, input, board = "task") {
       const id = ticketId(key);
       return transact(database, "BEGIN IMMEDIATE", () => {
-        const prior = requireTask(id);
+        const prior = commentTicket(id, board);
         const changed = comments.humanAction(id, input);
-        return commentSnapshot(id, changed ? noteCommentChange(id, prior) : prior);
+        return commentSnapshot(id, changed ? noteCommentChange(id, prior, board) : prior);
       });
     },
-    draftComment(key, author, input) {
+    draftComment(key, author, input, board = "task") {
       const id = ticketId(key);
       return transact(database, "BEGIN IMMEDIATE", () => {
-        const prior = requireTask(id);
+        const prior = commentTicket(id, board);
         const result = comments.draft(id, author, input);
-        if (result.changed) noteCommentChange(id, prior);
+        if (result.changed) noteCommentChange(id, prior, board);
         return result.comment;
       });
     },
@@ -1548,7 +1554,9 @@ function createBoardServer(board, token, directory, reportingToken) {
       const ticket = /^\/tickets\/([^/]+)$/.exec(path);
       const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
       const report = /^\/on-call\/reports\/([^/]+)$/.exec(path);
+      const reportComments = /^\/on-call\/reports\/([^/]+)\/comments$/.exec(path);
       const agentReport = /^\/agent\/reports\/([^/]+)$/.exec(path);
+      const agentComments = /^\/agent\/reports\/([^/]+)\/comments$/.exec(path);
       const agentTicket = /^\/agent\/tickets\/([^/]+)$/.exec(path);
       const lane = /^\/lanes\/([^/]+)$/.exec(path);
       const sprint = /^\/sprints\/(\d+)$/.exec(path);
@@ -1570,6 +1578,18 @@ function createBoardServer(board, token, directory, reportingToken) {
           200,
           publishedTicket2(board.getReportingTicket(decodeURIComponent(agentTicket[1])))
         );
+      } else if (request.method === "POST" && agentComments) {
+        const caller = reportingSession(request);
+        const comment = board.draftComment(
+          decodeURIComponent(agentComments[1]),
+          caller,
+          await readTicket(request),
+          "on_call"
+        );
+        respond(response, 200, {
+          comment_id: comment.id,
+          pending: comment.pending_token !== null
+        });
       } else if (request.method === "PATCH" && agentReport) {
         const caller = reportingSession(request);
         const { expected_detail_revision, changes } = await readTicket(request);
@@ -1594,6 +1614,16 @@ function createBoardServer(board, token, directory, reportingToken) {
         );
       } else if (request.method === "POST" && path === "/on-call/reports") {
         respond(response, 201, board.createReport(await readTicket(request)));
+      } else if (request.method === "POST" && reportComments) {
+        respond(
+          response,
+          200,
+          board.commentAction(
+            decodeURIComponent(reportComments[1]),
+            await readTicket(request),
+            "on_call"
+          )
+        );
       } else if (request.method === "GET" && report) {
         respond(response, 200, board.getReport(decodeURIComponent(report[1])));
       } else if (request.method === "PATCH" && report) {

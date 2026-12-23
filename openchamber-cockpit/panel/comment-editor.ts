@@ -8,18 +8,19 @@ type CommentDraft =
 export function connectCommentEditor(
     change: (key: string, input: Record<string, unknown>) => Promise<TicketComments>,
     reload: (key: string) => Promise<TicketComments>,
-    onChanged: () => void,
+    onChanged?: () => void,
+    prefix = '',
 ) {
-    const section = getElement('ticket-comments', HTMLFieldSetElement);
-    const composer = getElement('comment-composer', HTMLFieldSetElement);
-    const list = getElement('comment-list', HTMLElement);
-    const label = getElement('comment-label', HTMLElement);
-    const body = getElement('comment-body', HTMLTextAreaElement);
-    const save = getElement('post-comment', HTMLButtonElement);
-    const cancel = getElement('cancel-comment', HTMLButtonElement);
-    const refresh = getElement('refresh-comments', HTMLButtonElement);
-    const error = getElement('comment-error', HTMLElement);
-    const jump = getElement('jump-to-approval', HTMLButtonElement);
+    const section = getElement(`${prefix}ticket-comments`, HTMLFieldSetElement);
+    const composer = getElement(`${prefix}comment-composer`, HTMLFieldSetElement);
+    const list = getElement(`${prefix}comment-list`, HTMLElement);
+    const label = getElement(`${prefix}comment-label`, HTMLElement);
+    const body = getElement(`${prefix}comment-body`, HTMLTextAreaElement);
+    const save = getElement(`${prefix}post-comment`, HTMLButtonElement);
+    const cancel = getElement(`${prefix}cancel-comment`, HTMLButtonElement);
+    const refresh = getElement(`${prefix}refresh-comments`, HTMLButtonElement);
+    const error = getElement(`${prefix}comment-error`, HTMLElement);
+    const jump = getElement(`${prefix}jump-to-approval`, HTMLButtonElement);
     let key: string | undefined;
     let generation = 0;
     let draft: CommentDraft | undefined;
@@ -169,7 +170,7 @@ export function connectCommentEditor(
             render(snapshot);
             if (clearComposer) resetComposer();
             else preserveStaleDraft(snapshot);
-            onChanged();
+            onChanged?.();
         } catch (failure) {
             if (generation === current) {
                 showError(error, errorMessage(failure, 'Could not update the comments.'));
