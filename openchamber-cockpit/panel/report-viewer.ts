@@ -246,7 +246,9 @@ export function connectReportViewer(
         }
         finishEdit();
     }
-    dialog.addEventListener('cancel', handleEditEscape);
+    dialog.addEventListener('cancel', (event) => {
+        if (saving) event.preventDefault();
+    });
     dialog.addEventListener('keydown', (event) => {
         if (event.key === 'Escape') handleEditEscape(event);
     });

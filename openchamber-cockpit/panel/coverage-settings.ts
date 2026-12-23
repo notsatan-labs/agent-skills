@@ -449,17 +449,6 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
     window.addEventListener('resize', () => {
         if (menu.open) positionMenu();
     });
-    menu.addEventListener('click', (event) => {
-        if (event.target !== menu || ending) return;
-        const { left, right, top, bottom } = menu.getBoundingClientRect();
-        if (
-            event.clientX < left ||
-            event.clientX > right ||
-            event.clientY < top ||
-            event.clientY > bottom
-        )
-            menu.close();
-    });
 
     return {
         showWindow(coverage: CoverageDisplayWindow | null) {

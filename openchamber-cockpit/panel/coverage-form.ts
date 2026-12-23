@@ -539,17 +539,6 @@ export function connectCoverageForm(actions: CoverageActions) {
             save.disabled = false;
         }
     });
-    dialog.addEventListener('click', (event) => {
-        if (event.target !== dialog || saving) return;
-        const { left, right, top, bottom } = dialog.getBoundingClientRect();
-        if (
-            event.clientX < left ||
-            event.clientX > right ||
-            event.clientY < top ||
-            event.clientY > bottom
-        )
-            dialog.close();
-    });
     dialog.addEventListener('cancel', (event) => {
         if (saving) event.preventDefault();
     });

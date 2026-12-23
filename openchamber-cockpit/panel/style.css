@@ -214,6 +214,7 @@ summary { cursor: pointer; }
 
 .coverage-nav:not([hidden]) {
     display: flex;
+    flex-wrap: wrap;
     align-items: start;
     justify-content: space-between;
     gap: 10px;
@@ -238,26 +239,23 @@ summary { cursor: pointer; }
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 30px;
-    font-size: .93rem;
 }
-#coverage-settings, #resume-coverage {
-    height: 30px;
+.coverage-nav > .actions > button {
+    min-block-size: 2.15rem;
+    padding-block: .35em;
     font-size: .93rem;
+    font-weight: 500;
+    line-height: 1.2;
     white-space: nowrap;
 }
-.coverage-nav > .actions { justify-content: end; }
+.coverage-nav > .actions { justify-content: end; margin-inline-start: auto; }
 :is(#coverage-settings, #recover-cancellation button)[aria-expanded="true"] {
     background: color-mix(in srgb, var(--oc-primary, #d38e65) 14%, transparent);
     border-color: color-mix(in srgb, var(--oc-primary, #d38e65) 34%, var(--oc-border, #383730));
     color: var(--oc-primary-text, #f0bc9c);
-    font-weight: 600;
 }
-[aria-expanded="true"] > .coverage-caret { display: inline-block; transform: rotate(180deg); }
-main:has(#task-view:not([hidden])) .coverage-nav > .actions > button {
-    font-weight: 500;
-    padding-block: 0;
-}
+.coverage-caret { display: inline-block; }
+[aria-expanded="true"] > .coverage-caret { transform: rotate(180deg); }
 .coverage-heading {
     border-bottom: 1px solid var(--oc-border, #383730);
     padding-bottom: 16px;

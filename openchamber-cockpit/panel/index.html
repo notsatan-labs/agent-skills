@@ -30,10 +30,11 @@
                     <div class="board-summary">
                         <p class="summary" id="summary" role="status">Connecting…</p>
                         <button class="text-control" type="button" id="configure-sprint" disabled>Set sprint</button>
+                        <button class="text-control" type="button" id="create-another-sprint" hidden>Set sprint</button>
                     </div>
                 </div>
                 <div class="actions">
-                    <select id="sprint-filter" aria-label="Filter by sprint" disabled>
+                    <select id="sprint-filter" aria-label="Filter by sprint" disabled hidden>
                         <option value="">All work</option>
                     </select>
                     <div class="find-ticket">
@@ -104,7 +105,7 @@
         </section>
     </main>
 
-    <dialog id="ticket-dialog" aria-labelledby="ticket-heading">
+    <dialog id="ticket-dialog" aria-labelledby="ticket-heading" closedby="any">
         <form id="ticket-form">
             <fieldset id="ticket-inputs" class="editor-fields">
                 <header class="ticket-header">
@@ -227,7 +228,7 @@
         </form>
     </dialog>
 
-    <dialog id="report-dialog" aria-labelledby="report-heading">
+    <dialog id="report-dialog" aria-labelledby="report-heading" closedby="any">
         <div class="source-entry">
             <h2 id="report-heading">On-Call report</h2>
             <p id="report-summary" class="source-meta"></p>
@@ -287,7 +288,7 @@
         </div>
     </dialog>
 
-    <dialog id="coverage-dialog" class="coverage-dialog" aria-labelledby="coverage-form-heading">
+    <dialog id="coverage-dialog" class="coverage-dialog" aria-labelledby="coverage-form-heading" closedby="any">
         <form id="coverage-form">
             <header>
                 <h2 id="coverage-form-heading">Set your coverage</h2>
@@ -346,7 +347,7 @@
         </form>
     </dialog>
 
-    <dialog id="coverage-settings-dialog" class="coverage-dialog coverage-settings-dialog" aria-labelledby="coverage-settings-heading">
+    <dialog id="coverage-settings-dialog" class="coverage-dialog coverage-settings-dialog" aria-labelledby="coverage-settings-heading" closedby="any">
         <header>
             <h2 id="coverage-settings-heading" tabindex="-1" autofocus>Coverage settings</h2>
             <p id="coverage-settings-summary" class="source-meta"></p>
@@ -372,7 +373,7 @@
         <p id="coverage-settings-error" class="error" role="alert" hidden></p>
     </dialog>
 
-    <dialog id="coverage-cancel-dialog" class="coverage-cancel-dialog" aria-labelledby="coverage-cancel-heading">
+    <dialog id="coverage-cancel-dialog" class="coverage-cancel-dialog" aria-labelledby="coverage-cancel-heading" closedby="any">
         <h2 id="coverage-cancel-heading">Cancel this coverage window?</h2>
         <p id="coverage-cancel-description"></p>
         <p id="coverage-cancel-effects">Saved reports and chats are kept.</p>
@@ -384,7 +385,7 @@
         </footer>
     </dialog>
 
-    <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading">
+    <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading" closedby="any">
         <form id="sprint-form">
             <h2 id="sprint-heading">Set sprint</h2>
             <label>Name <input id="sprint-name" maxlength="60" required autofocus></label>

@@ -37,8 +37,8 @@ const host = connectHost();
 const board = getElement('board', HTMLElement);
 const summary = getElement('summary', HTMLElement);
 const sprintButton = getElement('configure-sprint', HTMLButtonElement);
+const anotherSprintButton = getElement('create-another-sprint', HTMLButtonElement);
 const sprintFilter = getElement('sprint-filter', HTMLSelectElement);
-const newSprintOption = 'new';
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
@@ -375,10 +375,11 @@ function displayedSprint(value: TaskBoardSnapshot) {
 function renderSprintSummary(next: TaskBoardSnapshot, sprint: Sprint | undefined) {
     sprintButton.textContent = sprint ? 'Edit sprint' : 'Set sprint';
     sprintButton.disabled = false;
+    anotherSprintButton.hidden = !sprint;
+    sprintFilter.hidden = next.sprints.length === 0;
     sprintFilter.replaceChildren(
         new Option('All work', ''),
         ...next.sprints.map(({ name, id }) => new Option(name, String(id))),
-        new Option('Set sprint…', newSprintOption),
     );
     sprintFilter.value = String(next.selected_sprint_id ?? '');
     sprintFilter.disabled = false;
@@ -877,19 +878,16 @@ const showSprintForm = connectSprintForm(async (sprint, draft) => {
         });
     void refreshBoard();
 });
-sprintFilter.addEventListener('change', () => {
-    if (sprintFilter.value !== newSprintOption) {
-        void refreshBoard();
-    } else if (snapshot) {
-        sprintFilter.value = String(snapshot.selected_sprint_id ?? '');
-        ++detailRequest;
-        showSprintForm(undefined, snapshot.sprints.length + 1, sprintFilter);
-    }
-});
+sprintFilter.addEventListener('change', () => void refreshBoard());
 sprintButton.addEventListener('click', () => {
     if (!snapshot) return;
     ++detailRequest;
     showSprintForm(displayedSprint(snapshot), snapshot.sprints.length + 1, sprintButton);
+});
+anotherSprintButton.addEventListener('click', () => {
+    if (!snapshot) return;
+    ++detailRequest;
+    showSprintForm(undefined, snapshot.sprints.length + 1, anotherSprintButton);
 });
 statusMenu.addEventListener('focusout', (event) => {
     if (!statusMenu.contains(event.relatedTarget as Node | null)) statusMenu.open = false;

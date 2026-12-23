@@ -37,6 +37,7 @@ export function connectCommentEditor(
     prefix = '',
 ) {
     const section = getElement(`${prefix}ticket-comments`, HTMLFieldSetElement);
+    const dialog = section.closest('dialog');
     const composer = getElement(`${prefix}comment-composer`, HTMLFieldSetElement);
     const list = getElement(`${prefix}comment-list`, HTMLElement);
     const label = getElement(`${prefix}comment-label`, HTMLElement);
@@ -190,6 +191,7 @@ export function connectCommentEditor(
     async function submit(input?: Record<string, unknown>, clearComposer = false) {
         if (!key || section.disabled) return;
         const current = generation;
+        if (input) dialog?.setAttribute('closedby', 'closerequest');
         setBusy(true);
         refresh.hidden = true;
         showError(error);
@@ -206,7 +208,10 @@ export function connectCommentEditor(
                 refresh.hidden = false;
             }
         } finally {
-            if (generation === current) setBusy(false);
+            if (generation === current) {
+                if (input) dialog?.setAttribute('closedby', 'any');
+                setBusy(false);
+            }
         }
     }
 
@@ -233,6 +238,7 @@ export function connectCommentEditor(
         },
         set(ticketKey?: string, snapshot?: TicketComments) {
             ++generation;
+            dialog?.setAttribute('closedby', 'any');
             key = ticketKey;
             section.hidden = !ticketKey;
             composer.hidden = !ticketKey;
