@@ -3,6 +3,8 @@ import { applyHostReady } from '@openchamber/sdk/ui';
 import {
     type BoardCard,
     type CoverageDisplay,
+    type CoverageReservation,
+    type CoverageSetup,
     type CreatedTicket,
     type OnCallReport,
     type OnCallSnapshot,
@@ -17,6 +19,7 @@ import {
 } from '../contracts.ts';
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
+import { connectCoverageForm } from './coverage-form.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectOnCallView } from './on-call-view.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
@@ -100,6 +103,18 @@ const showReport = connectReportViewer(
     (key) => request<OnCallReport>('GET', reportPath(key)),
     () => void onCallView.refreshReports(),
 );
+const showCoverageControl = connectCoverageForm({
+    readSetup: () => request<CoverageSetup>('GET', '/coverage/pending'),
+    readReservation: (id) =>
+        request<CoverageReservation>('GET', `/coverage/${id}`).catch((error) => {
+            if (error instanceof ResourceNotFoundError) return null;
+            throw error;
+        }),
+    reserve: (id, draft) => request<CoverageReservation>('POST', '/coverage', { id, ...draft }),
+    arm: (id, occurrence) =>
+        request<CoverageReservation>('POST', `/coverage/${id}/shifts/${occurrence}`),
+    refreshCoverage: (showOnCall) => onCallView.refreshCoverage(showOnCall),
+});
 const onCallView = connectOnCallView(
     () => request<CoverageDisplay>('GET', '/coverage/current'),
     (bucket, limit, cursor) =>
@@ -110,6 +125,7 @@ const onCallView = connectOnCallView(
         }),
     (key) => request<OnCallReport>('GET', reportPath(key)),
     showReport,
+    showCoverageControl,
 );
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {

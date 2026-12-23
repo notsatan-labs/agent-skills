@@ -14,9 +14,12 @@
                 <button id="on-call-tab" type="button" role="tab" aria-controls="on-call-view" aria-selected="false" tabindex="-1">On-Call</button>
                 <button id="task-tab" type="button" role="tab" aria-controls="task-view" aria-selected="true">Task board</button>
             </div>
-            <button id="refresh-on-call" type="button" hidden>
-                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
-            </button>
+            <div class="actions">
+                <button id="refresh-on-call" type="button" hidden>
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
+                </button>
+                <button id="resume-coverage" type="button" aria-haspopup="dialog" hidden>Coverage settings</button>
+            </div>
         </nav>
         <section id="task-view" aria-labelledby="task-heading">
             <header id="board-header" class="board-header">
@@ -44,6 +47,7 @@
                     <button class="primary" type="button" id="new-ticket" disabled>+ New item</button>
                     <button type="button" id="discard-draft" hidden>Discard draft</button>
                     <button type="button" id="refresh" disabled><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh</button>
+                    <button class="primary" type="button" id="set-coverage" aria-haspopup="dialog" hidden>+ Set coverage <span aria-hidden="true">▾</span></button>
                 </div>
             </header>
             <p class="error" id="board-error" role="alert" hidden></p>
@@ -228,6 +232,65 @@
             <p id="report-error" class="error" role="alert" hidden></p>
             <div class="actions"><button type="button" id="close-report">Close</button></div>
         </div>
+    </dialog>
+
+    <dialog id="coverage-dialog" class="coverage-dialog" aria-labelledby="coverage-form-heading">
+        <form id="coverage-form">
+            <header>
+                <h2 id="coverage-form-heading">Set your coverage</h2>
+                <p id="coverage-form-zone" class="source-meta"></p>
+                <p id="coverage-form-availability" class="source-meta" role="status" hidden>Scheduling is unavailable until Desktop can keep these tasks on this machine.</p>
+            </header>
+            <div id="coverage-fields-scroll" class="coverage-fields-scroll">
+            <fieldset id="coverage-inputs" class="coverage-inputs">
+                <div class="coverage-choice">
+                    <span id="coverage-span-label">Choose</span>
+                    <div class="coverage-options" role="group" aria-labelledby="coverage-span-label">
+                        <label><input class="visually-hidden" id="coverage-single" type="radio" name="coverage-span" checked>Single day</label>
+                        <label><input class="visually-hidden" id="coverage-range" type="radio" name="coverage-span">Date range</label>
+                    </div>
+                </div>
+                <div class="coverage-calendar">
+                    <div class="coverage-month">
+                        <button id="coverage-previous" type="button" aria-label="Previous month">‹</button>
+                        <strong id="coverage-month" aria-live="polite"></strong>
+                        <button id="coverage-next" type="button" aria-label="Next month">›</button>
+                    </div>
+                    <div class="coverage-weekdays" aria-hidden="true"><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span><span>Su</span></div>
+                    <div id="coverage-days" class="coverage-days" role="group" aria-label="Coverage dates"></div>
+                </div>
+                <div class="coverage-choice" role="group" aria-labelledby="coverage-start-label">
+                    <span id="coverage-start-label">Window starts</span>
+                    <div class="coverage-time-fields">
+                        <input id="coverage-start-day" type="date" aria-label="Start date" max="9999-12-31" required>
+                        <input id="coverage-start-time" type="time" aria-label="Start time" required>
+                    </div>
+                </div>
+                <label class="coverage-start-now"><input id="coverage-start-now" type="checkbox">Start now</label>
+                <div class="coverage-choice" role="group" aria-labelledby="coverage-end-label">
+                    <span id="coverage-end-label">Window ends</span>
+                    <div class="coverage-time-fields">
+                        <input id="coverage-end-day" type="date" aria-label="End date" max="9999-12-31" required>
+                        <input id="coverage-end-time" type="time" aria-label="End time" required>
+                    </div>
+                </div>
+                <div class="coverage-choice coverage-hours">
+                    <strong id="coverage-hours-label">On-Call Hours</strong>
+                    <div class="coverage-options" role="group" aria-labelledby="coverage-hours-label">
+                        <label><input class="visually-hidden" id="coverage-continuous" type="radio" name="coverage-mode">24/7</label>
+                        <label><input class="visually-hidden" id="coverage-business" type="radio" name="coverage-mode" checked>09:00–17:00</label>
+                    </div>
+                </div>
+                <div class="coverage-choice"><span>Repeat</span><span class="coverage-repeat">Off</span></div>
+            </fieldset>
+            </div>
+            <p id="coverage-form-status" class="source-meta" role="status" hidden></p>
+            <p id="coverage-form-error" class="error" role="alert" hidden></p>
+            <footer class="actions coverage-form-actions">
+                <button type="button" id="close-coverage">Cancel</button>
+                <button class="primary" type="button" id="save-coverage">Save window</button>
+            </footer>
+        </form>
     </dialog>
 
     <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading">

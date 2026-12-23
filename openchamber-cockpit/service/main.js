@@ -1,7 +1,7 @@
 // service/main.ts
 import { randomBytes, randomUUID as randomUUID3, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute, join as join4 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
 // service/coverage-launch.ts
 import { readFile as readFile2 } from "node:fs/promises";
@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Agent, request } from "node:http";
 import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 // service/task-board-error.ts
 var TaskBoardError = class extends Error {
@@ -28,6 +28,8 @@ var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler."
 var LAUNCHER_UNCONFIRMED = "Could not confirm the native coverage launcher.";
 var MAX_RESPONSE_BYTES = 128e3;
 var MAX_SCHEDULE_LIST_BYTES = 4 * 1024 * 1024;
+var CHATS_DESTINATION = "openchamber:chats";
+var CHATS_UNVERIFIED = "Desktop Chats could not be verified as a separate scheduling destination.";
 var LAUNCHER_LEAD_TIME_MS = 15e3;
 var DesktopResponseError = class extends Error {
   status;
@@ -64,17 +66,17 @@ async function getDesktopPort(directory) {
   }
   return port;
 }
-function desktopPost(agent, port, path, input, timeout = 2500, responseLimit = MAX_RESPONSE_BYTES) {
-  const body = JSON.stringify(input);
+function desktopJson(agent, port, path, input, timeout = 2500, responseLimit = MAX_RESPONSE_BYTES, beforeSend) {
+  const body = input === void 0 ? void 0 : JSON.stringify(input);
   return new Promise((resolve, reject) => {
     const call = request(
       {
         hostname: "127.0.0.1",
         port,
         path,
-        method: "POST",
+        method: body === void 0 ? "GET" : "POST",
         agent,
-        headers: {
+        headers: body === void 0 ? void 0 : {
           "content-type": "application/json",
           "content-length": Buffer.byteLength(body)
         },
@@ -101,8 +103,48 @@ function desktopPost(agent, port, path, input, timeout = 2500, responseLimit = M
       }
     );
     call.once("error", reject);
-    call.end(body);
+    if (!beforeSend) {
+      call.end(body);
+      return;
+    }
+    call.once("socket", (socket) => {
+      if (!call.reusedSocket || socket.destroyed || !socket.writable) {
+        call.destroy(new Error("The verified connection closed before the write."));
+        return;
+      }
+      try {
+        beforeSend();
+        call.end(body);
+      } catch (error) {
+        call.destroy();
+        reject(error);
+      }
+    });
   });
+}
+async function verifyChatsScope(agent, port) {
+  const { projects } = await desktopJson(agent, port, "/api/openchamber/control", {
+    action: "projects.list",
+    input: {}
+  });
+  if (!Array.isArray(projects)) throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+  const scopes = projects.map(record);
+  const chats = scopes.filter((project) => project?.id === CHATS_DESTINATION);
+  const root = chats[0]?.path;
+  if (chats.length !== 1 || typeof root !== "string" || !isAbsolute(root))
+    throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+  const normalized = root.replaceAll("\\", "/").replace(/\/+$/g, "") || root;
+  const storageId = `path_${Buffer.from(normalized.trim(), "utf8").toString("base64url")}`;
+  if (scopes.some((project) => project?.id === storageId))
+    throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+  const identity2 = await desktopJson(
+    agent,
+    port,
+    `/api/projects/${storageId}/identity`,
+    void 0
+  );
+  if (identity2.projectId !== storageId || identity2.identity !== null)
+    throw new TaskBoardError(CHATS_UNVERIFIED, 409);
 }
 async function verifiedControl(directory, instanceId, action, input, onWrite) {
   let writeAttempted = false;
@@ -119,7 +161,7 @@ async function verifiedControl(directory, instanceId, action, input, onWrite) {
       return void 0;
     };
     try {
-      const probe = await desktopPost(agent, port, "/api/guests/cockpit/service/request", {
+      const probe = await desktopJson(agent, port, "/api/guests/cockpit/service/request", {
         method: "GET",
         path: "/health"
       });
@@ -129,17 +171,18 @@ async function verifiedControl(directory, instanceId, action, input, onWrite) {
           503
         );
       }
-      if (action === "schedule.create") {
-        writeAttempted = true;
-        onWrite?.();
-      }
-      return await desktopPost(
+      if (action === "schedule.create") await verifyChatsScope(agent, port);
+      return await desktopJson(
         agent,
         port,
         "/api/openchamber/control",
         { action, input },
         action === "schedule.status" ? 2500 : 8e3,
-        action === "schedule.list" ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES
+        action === "schedule.list" ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES,
+        action === "schedule.create" ? () => {
+          onWrite?.();
+          writeAttempted = true;
+        } : void 0
       );
     } finally {
       agent.destroy();
@@ -200,6 +243,8 @@ function coverageLauncherTarget(input) {
     throw new TaskBoardError("The coverage launcher needs a valid project and prompt.");
   if (!exactText(model, 1024) || !/^[^/\s]+\/\S+$/.test(model))
     throw new TaskBoardError("Choose a native model for the coverage launcher.");
+  if (projectId !== CHATS_DESTINATION)
+    throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
   return { projectId, model, prompt };
 }
 function oneTimeFields(startsAt) {
@@ -278,6 +323,13 @@ async function readCoverageLauncher(directory, instanceId, {
 }
 
 // service/coverage-launch.ts
+function requireMachineOnlyWrites(allowed) {
+  if (!allowed)
+    throw new TaskBoardError(
+      "Desktop cannot yet guarantee that these schedules stay on this machine.",
+      503
+    );
+}
 async function configuredLauncher(directory) {
   try {
     const raw = await readFile2(join2(directory, "coverage-launcher.json"), "utf8");
@@ -288,13 +340,10 @@ async function configuredLauncher(directory) {
     throw new TaskBoardError("The native coverage launcher is not configured.", 503);
   }
 }
-function coverageSnapshot({
-  prompt_digest: _digest,
-  ...window
-}) {
-  return window;
+function coverageSnapshot({ prompt_digest: _digest, ...window }, allowWrites) {
+  return { ...window, can_schedule: allowWrites && window.project_id === CHATS_DESTINATION };
 }
-async function reserveCoverage(board, directory, input) {
+async function reserveCoverage(board, directory, input, allowWrites) {
   if (typeof input.id !== "string")
     throw new TaskBoardError("A valid coverage reservation ID is required.");
   if (input.repeat !== void 0 && input.repeat !== false)
@@ -309,11 +358,12 @@ async function reserveCoverage(board, directory, input) {
     };
   } catch (error) {
     if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
+    requireMachineOnlyWrites(allowWrites);
     target = await configuredLauncher(directory);
   }
-  return coverageSnapshot(board.reserveCoverage(input.id, input, target));
+  return coverageSnapshot(board.reserveCoverage(input.id, input, target), allowWrites);
 }
-async function armCoverageShift(board, directory, instanceId, id, occurrence) {
+async function armCoverageShift(board, directory, instanceId, id, occurrence, allowWrites) {
   const window = board.getCoverage(id);
   const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
   if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
@@ -334,6 +384,7 @@ async function armCoverageShift(board, directory, instanceId, id, occurrence) {
       );
       board.confirmCoverageLauncher(shift.id, receipt);
     } else {
+      requireMachineOnlyWrites(allowWrites);
       const target = await configuredLauncher(directory);
       if (target.projectId !== launcher.projectId || target.model !== launcher.model || target.promptDigest !== launcher.promptDigest) {
         throw new TaskBoardError(
@@ -367,7 +418,7 @@ async function armCoverageShift(board, directory, instanceId, id, occurrence) {
       }
     }
   }
-  return coverageSnapshot(board.getCoverage(id));
+  return coverageSnapshot(board.getCoverage(id), allowWrites);
 }
 
 // service/coverage-plan.ts
@@ -573,8 +624,24 @@ function prepareCoverageStore(database, write, now) {
         WHERE window_id = ? AND window_revision = ? AND native_task_id IS NOT NULL
         ORDER BY occurrence
     `);
+  const pendingWindow = database.prepare(`
+        SELECT id FROM coverage_windows AS window WHERE ends_at > ?
+            AND EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND native_task_id IS NULL
+                    AND (attempted_at IS NOT NULL OR (? AND window.project_id = ? AND starts_at > ?))
+            )
+        ORDER BY starts_at, revision DESC LIMIT 1
+    `);
   const overlap = database.prepare(`
-        SELECT id FROM coverage_windows WHERE starts_at < ? AND ends_at > ? LIMIT 1
+        SELECT id FROM coverage_windows AS window WHERE starts_at < ? AND ends_at > ?
+            AND (project_id = ? OR EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND attempted_at IS NOT NULL
+            ))
+        LIMIT 1
     `);
   const insertWindow = database.prepare(`
         INSERT INTO coverage_windows (
@@ -619,6 +686,11 @@ function prepareCoverageStore(database, write, now) {
   }
   return {
     getCoverage,
+    pendingCoverage(allowWrites) {
+      const time = now();
+      const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
+      return pending ? getCoverage(pending.id) : null;
+    },
     coverageDisplay() {
       const revision = readRevision.get()?.coverage_revision;
       const saved = displayWindow.get(now());
@@ -658,7 +730,7 @@ function prepareCoverageStore(database, write, now) {
           return getCoverage(id);
         }
         const window = planCoverage(input, now());
-        if (overlap.get(window.ends_at, window.starts_at))
+        if (overlap.get(window.ends_at, window.starts_at, target.projectId))
           throw new TaskBoardError(
             "A coverage window is already reserved for this time.",
             409
@@ -1783,6 +1855,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   return {
     ...coverage,
     coverageDisplay: () => transact(database, "BEGIN", coverage.coverageDisplay),
+    pendingCoverage: (allowWrites) => transact(database, "BEGIN", () => coverage.pendingCoverage(allowWrites)),
     onCallSnapshot(input = {}) {
       return transact(database, "BEGIN", () => reports.snapshot(input));
     },
@@ -2112,7 +2185,7 @@ async function readTicket(request2) {
   }
   return data;
 }
-function createBoardServer(board, token, directory, reportingToken) {
+function createBoardServer(board, token, directory, reportingToken, { allowCoverageWrites = false } = {}) {
   if (!token) {
     throw new Error("A service bearer token is required.");
   }
@@ -2192,13 +2265,13 @@ function createBoardServer(board, token, directory, reportingToken) {
       } else if (request2.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true, instance_id: instanceId });
       } else if (request2.method === "GET" && path === "/coverage/native") {
-        if (!directory || !isAbsolute(directory))
+        if (!directory || !isAbsolute2(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
       } else if (request2.method === "POST" && path === "/coverage/preview") {
         respond(response, 200, planCoverage(await readTicket(request2), Date.now()));
       } else if (request2.method === "POST" && (path === "/coverage" || coverageShift)) {
-        if (!directory || !isAbsolute(directory))
+        if (!directory || !isAbsolute2(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(
           response,
@@ -2208,13 +2281,29 @@ function createBoardServer(board, token, directory, reportingToken) {
             directory,
             instanceId,
             coverageShift[1],
-            Number(coverageShift[2])
-          ) : await reserveCoverage(board, directory, await readTicket(request2))
+            Number(coverageShift[2]),
+            allowCoverageWrites
+          ) : await reserveCoverage(
+            board,
+            directory,
+            await readTicket(request2),
+            allowCoverageWrites
+          )
         );
       } else if (request2.method === "GET" && path === "/coverage/current") {
         respond(response, 200, board.coverageDisplay());
+      } else if (request2.method === "GET" && path === "/coverage/pending") {
+        const pending = board.pendingCoverage(allowCoverageWrites);
+        respond(response, 200, {
+          window: pending ? coverageSnapshot(pending, allowCoverageWrites) : null,
+          can_schedule: allowCoverageWrites
+        });
       } else if (request2.method === "GET" && coverage) {
-        respond(response, 200, coverageSnapshot(board.getCoverage(coverage[1])));
+        respond(
+          response,
+          200,
+          coverageSnapshot(board.getCoverage(coverage[1]), allowCoverageWrites)
+        );
       } else if (request2.method === "GET" && path === "/on-call-board") {
         const limit = url.searchParams.get("limit");
         respond(
@@ -2328,7 +2417,7 @@ if (import.meta.main) {
   const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
   const directory = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
-  if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute(directory) || !token) {
+  if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute2(directory) || !token) {
     throw new Error("Start this extension from OpenChamber Desktop.");
   }
   process.umask(63);

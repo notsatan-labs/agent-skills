@@ -161,9 +161,37 @@ export interface OnCallSnapshot {
     next_cursor: string | null;
 }
 
+export type CoverageMode = 'business_hours' | 'continuous';
+
+export interface CoverageDraft {
+    mode: CoverageMode;
+    timezone: string;
+    starts_on: string;
+    ends_on: string;
+    starts_at_time: string;
+    ends_at_time: string;
+    starts_now: boolean;
+}
+
+export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
+    id: string;
+    can_schedule: boolean;
+    shifts: {
+        occurrence: number;
+        starts_at: number;
+        attempted_at: number | null;
+        native_task_id: string | null;
+    }[];
+}
+
+export interface CoverageSetup {
+    window: CoverageReservation | null;
+    can_schedule: boolean;
+}
+
 export interface CoverageDisplayWindow {
     id: string;
-    mode: 'business_hours' | 'continuous';
+    mode: CoverageMode;
     timezone: string;
     starts_at: number;
     ends_at: number;

@@ -75,6 +75,8 @@ export function createBoardServer(
     token: string,
     directory?: string,
     reportingToken?: string,
+    // Desktop does not enforce machine-only storage on its native write today.
+    { allowCoverageWrites = false } = {},
 ) {
     if (!token) {
         throw new Error('A service bearer token is required.');
@@ -176,13 +178,29 @@ export function createBoardServer(
                               instanceId,
                               coverageShift[1],
                               Number(coverageShift[2]),
+                              allowCoverageWrites,
                           )
-                        : await reserveCoverage(board, directory, await readTicket(request)),
+                        : await reserveCoverage(
+                              board,
+                              directory,
+                              await readTicket(request),
+                              allowCoverageWrites,
+                          ),
                 );
             } else if (request.method === 'GET' && path === '/coverage/current') {
                 respond(response, 200, board.coverageDisplay());
+            } else if (request.method === 'GET' && path === '/coverage/pending') {
+                const pending = board.pendingCoverage(allowCoverageWrites);
+                respond(response, 200, {
+                    window: pending ? coverageSnapshot(pending, allowCoverageWrites) : null,
+                    can_schedule: allowCoverageWrites,
+                });
             } else if (request.method === 'GET' && coverage) {
-                respond(response, 200, coverageSnapshot(board.getCoverage(coverage[1])));
+                respond(
+                    response,
+                    200,
+                    coverageSnapshot(board.getCoverage(coverage[1]), allowCoverageWrites),
+                );
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');
                 respond(

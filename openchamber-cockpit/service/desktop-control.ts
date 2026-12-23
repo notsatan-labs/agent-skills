@@ -2,13 +2,16 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Agent, request } from 'node:http';
 import { createConnection } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { TaskBoardError } from './task-board-error.ts';
 
 const SCHEDULER_UNAVAILABLE = 'Could not reach the OpenChamber Desktop scheduler.';
 const LAUNCHER_UNCONFIRMED = 'Could not confirm the native coverage launcher.';
 const MAX_RESPONSE_BYTES = 128_000;
 const MAX_SCHEDULE_LIST_BYTES = 4 * 1024 * 1024;
+export const CHATS_DESTINATION = 'openchamber:chats';
+const CHATS_UNVERIFIED =
+    'Desktop Chats could not be verified as a separate scheduling destination.';
 // Desktop ignores one-time tasks within five seconds of startup. Leave time for its save and sync.
 const LAUNCHER_LEAD_TIME_MS = 15_000;
 
@@ -55,27 +58,31 @@ async function getDesktopPort(directory: string): Promise<number> {
     return port;
 }
 
-function desktopPost(
+function desktopJson(
     agent: Agent,
     port: number,
     path: string,
-    input: object,
+    input: object | undefined,
     timeout = 2500,
     responseLimit = MAX_RESPONSE_BYTES,
+    beforeSend?: () => void,
 ) {
-    const body = JSON.stringify(input);
+    const body = input === undefined ? undefined : JSON.stringify(input);
     return new Promise<Record<string, unknown>>((resolve, reject) => {
         const call = request(
             {
                 hostname: '127.0.0.1',
                 port,
                 path,
-                method: 'POST',
+                method: body === undefined ? 'GET' : 'POST',
                 agent,
-                headers: {
-                    'content-type': 'application/json',
-                    'content-length': Buffer.byteLength(body),
-                },
+                headers:
+                    body === undefined
+                        ? undefined
+                        : {
+                              'content-type': 'application/json',
+                              'content-length': Buffer.byteLength(body),
+                          },
                 signal: AbortSignal.timeout(timeout),
             },
             async (response) => {
@@ -99,8 +106,52 @@ function desktopPost(
             },
         );
         call.once('error', reject);
-        call.end(body);
+        if (!beforeSend) {
+            call.end(body);
+            return;
+        }
+        call.once('socket', (socket) => {
+            if (!call.reusedSocket || socket.destroyed || !socket.writable) {
+                call.destroy(new Error('The verified connection closed before the write.'));
+                return;
+            }
+            try {
+                beforeSend();
+                call.end(body);
+            } catch (error) {
+                call.destroy();
+                reject(error);
+            }
+        });
     });
+}
+
+async function verifyChatsScope(agent: Agent, port: number) {
+    const { projects } = await desktopJson(agent, port, '/api/openchamber/control', {
+        action: 'projects.list',
+        input: {},
+    });
+    if (!Array.isArray(projects)) throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+    const scopes = projects.map(record);
+    const chats = scopes.filter((project) => project?.id === CHATS_DESTINATION);
+    const root = chats[0]?.path;
+    if (chats.length !== 1 || typeof root !== 'string' || !isAbsolute(root))
+        throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+
+    // The built-in Chats scope uses this storage ID but is absent from project identities,
+    // which are the only project task scopes enumerated by the account sync adapter.
+    const normalized = root.replaceAll('\\', '/').replace(/\/+$/g, '') || root;
+    const storageId = `path_${Buffer.from(normalized.trim(), 'utf8').toString('base64url')}`;
+    if (scopes.some((project) => project?.id === storageId))
+        throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+    const identity = await desktopJson(
+        agent,
+        port,
+        `/api/projects/${storageId}/identity`,
+        undefined,
+    );
+    if (identity.projectId !== storageId || identity.identity !== null)
+        throw new TaskBoardError(CHATS_UNVERIFIED, 409);
 }
 
 async function verifiedControl(
@@ -125,7 +176,7 @@ async function verifiedControl(
             return undefined;
         };
         try {
-            const probe = await desktopPost(agent, port, '/api/guests/cockpit/service/request', {
+            const probe = await desktopJson(agent, port, '/api/guests/cockpit/service/request', {
                 method: 'GET',
                 path: '/health',
             });
@@ -139,17 +190,20 @@ async function verifiedControl(
                     503,
                 );
             }
-            if (action === 'schedule.create') {
-                writeAttempted = true;
-                onWrite?.();
-            }
-            return await desktopPost(
+            if (action === 'schedule.create') await verifyChatsScope(agent, port);
+            return await desktopJson(
                 agent,
                 port,
                 '/api/openchamber/control',
                 { action, input },
                 action === 'schedule.status' ? 2500 : 8000,
                 action === 'schedule.list' ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES,
+                action === 'schedule.create'
+                    ? () => {
+                          onWrite?.();
+                          writeAttempted = true;
+                      }
+                    : undefined,
             );
         } finally {
             agent.destroy();
@@ -249,6 +303,8 @@ export function coverageLauncherTarget(input: unknown): CoverageLauncherTarget {
         throw new TaskBoardError('The coverage launcher needs a valid project and prompt.');
     if (!exactText(model, 1024) || !/^[^/\s]+\/\S+$/.test(model))
         throw new TaskBoardError('Choose a native model for the coverage launcher.');
+    if (projectId !== CHATS_DESTINATION)
+        throw new TaskBoardError('Choose the Desktop Chats destination for coverage.', 409);
     return { projectId, model, prompt };
 }
 

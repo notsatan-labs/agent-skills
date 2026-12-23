@@ -101,9 +101,11 @@ test('a one-shot launcher is confirmed by native readback without retrying creat
     const root = mkdtempSync(join(tmpdir(), 'coverage-launcher-'));
     const directory = join(root, 'guest-data', 'cockpit');
     mkdirSync(directory, { recursive: true });
+    const chats = join(root, 'chats');
+    const chatsStorageId = `path_${Buffer.from(chats.replaceAll('\\', '/')).toString('base64url')}`;
     const launcher = {
         name: 'On-Call launcher · test-reservation',
-        projectId: 'isolated-fixture',
+        projectId: 'openchamber:chats',
         model: 'fixture/model',
         prompt: 'hi',
         startsAt: Math.ceil((Date.now() + 180_000) / 60_000) * 60_000,
@@ -120,6 +122,10 @@ test('a one-shot launcher is confirmed by native readback without retrying creat
         | 'duplicate'
         | 'unexpected-execution'
         | 'large-list'
+        | 'registered-chats'
+        | 'indexed-chats'
+        | 'missing-chats'
+        | 'closed-after-identity'
         | 'too-late-after-probe' = 'accepted';
     const clock = t.mock.method(Date, 'now', () => launcher.startsAt - 120_000);
     let probeSocket: unknown;
@@ -129,7 +135,7 @@ test('a one-shot launcher is confirmed by native readback without retrying creat
     const handle: RequestListener = async (req, res) => {
         let text = '';
         for await (const chunk of req) text += chunk;
-        const message = JSON.parse(text);
+        const message = text ? JSON.parse(text) : null;
         if (req.url === '/api/guests/cockpit/service/request') {
             probeSocket = req.socket;
             if (outcome === 'too-late-after-probe')
@@ -139,9 +145,35 @@ test('a one-shot launcher is confirmed by native readback without retrying creat
             );
             return;
         }
-        assert.equal(req.url, '/api/openchamber/control');
         assert.equal(req.socket, probeSocket);
+        if (req.method === 'GET' && req.url === `/api/projects/${chatsStorageId}/identity`) {
+            actions.push('identity');
+            if (outcome === 'closed-after-identity') res.setHeader('Connection', 'close');
+            res.end(
+                JSON.stringify({
+                    projectId: chatsStorageId,
+                    identity:
+                        outcome === 'indexed-chats'
+                            ? { id: 'git_0123456789abcdef0123456789abcdef', kind: 'git' }
+                            : null,
+                    sharedWith: [],
+                }),
+            );
+            return;
+        }
+        assert.equal(req.url, '/api/openchamber/control');
         actions.push(message.action);
+        if (message.action === 'projects.list') {
+            assert.deepEqual(message.input, {});
+            const projects =
+                outcome === 'missing-chats'
+                    ? []
+                    : [{ id: launcher.projectId, path: chats, label: 'Chats' }];
+            if (outcome === 'registered-chats')
+                projects.unshift({ id: chatsStorageId, path: chats, label: 'Registered fixture' });
+            res.end(JSON.stringify({ projects }));
+            return;
+        }
         const date = new Date(launcher.startsAt).toISOString();
         const task = {
             id: 'owned-task',
@@ -194,7 +226,7 @@ test('a one-shot launcher is confirmed by native readback without retrying creat
         }
         assert.equal(message.action, 'schedule.list');
         assert.deepEqual(message.input, { projectId: launcher.projectId });
-        if (outcome === 'unrecognized-client-error') {
+        if (outcome === 'unrecognized-client-error' || outcome === 'closed-after-identity') {
             res.end(JSON.stringify({ tasks: [] }));
             return;
         }
@@ -262,18 +294,50 @@ test('a one-shot launcher is confirmed by native readback without retrying creat
         } else {
             await assert.rejects(result, /could not confirm/i, outcome);
         }
-        assert.deepEqual(
-            actions,
-            outcome === 'rejected' ? ['schedule.create'] : ['schedule.create', 'schedule.list'],
-            outcome,
-        );
+        const actionsBeforeCreate = ['projects.list', 'identity', 'schedule.create'];
+        if (outcome !== 'rejected') actionsBeforeCreate.push('schedule.list');
+        assert.deepEqual(actions, actionsBeforeCreate, outcome);
     }
     outcome = 'too-late-after-probe';
     actions.length = 0;
     await assert.rejects(scheduleCoverageLauncher(directory, 'fixture', launcher), { status: 400 });
-    assert.deepEqual(actions, []);
+    assert.ok(!actions.includes('schedule.create'));
 
     clock.mock.mockImplementation(() => launcher.startsAt - 120_000);
+    for (outcome of ['registered-chats', 'indexed-chats', 'missing-chats'] as const) {
+        actions.length = 0;
+        await assert.rejects(scheduleCoverageLauncher(directory, 'fixture', launcher), {
+            status: 409,
+        });
+        assert.ok(!actions.includes('schedule.create'), outcome);
+    }
+    actions.length = 0;
+    await assert.rejects(
+        scheduleCoverageLauncher(directory, 'fixture', { ...launcher, projectId: chatsStorageId }),
+        { status: 409 },
+    );
+    assert.deepEqual(actions, []);
+
+    outcome = 'closed-after-identity';
+    let claims = 0;
+    const persistence = {
+        claim: () => {
+            claims++;
+        },
+        acknowledge() {},
+    };
+    await assert.rejects(scheduleCoverageLauncher(directory, 'fixture', launcher, persistence), {
+        status: 503,
+    });
+    assert.equal(claims, 0);
+    assert.deepEqual(actions, ['projects.list', 'identity']);
+    actions.length = 0;
+    outcome = 'accepted';
+    await scheduleCoverageLauncher(directory, 'fixture', launcher, persistence);
+    assert.equal(claims, 1);
+    assert.deepEqual(actions, ['projects.list', 'identity', 'schedule.create', 'schedule.list']);
+    actions.length = 0;
+
     outcome = 'accepted';
     for (const invalid of [
         { projectId: ' ' },

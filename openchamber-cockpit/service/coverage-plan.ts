@@ -1,15 +1,10 @@
+import type { CoverageDraft } from '../contracts.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 
-export interface CoveragePlan {
-    mode: 'business_hours' | 'continuous';
-    timezone: string;
-    starts_on: string;
-    ends_on: string;
-    starts_at_time: string;
-    ends_at_time: string;
+export interface CoveragePlan extends Omit<CoverageDraft, 'starts_now'> {
     starts_at: number;
     ends_at: number;
 }

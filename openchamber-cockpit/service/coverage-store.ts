@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoverageDisplay, CoverageDisplayWindow } from '../contracts.ts';
 import { type CoveragePlan, coverageShifts, planCoverage } from './coverage-plan.ts';
+import { CHATS_DESTINATION } from './desktop-control.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
 // Every daily occurrence is a native task and is returned with its reservation state.
@@ -70,8 +71,24 @@ export function prepareCoverageStore(
         WHERE window_id = ? AND window_revision = ? AND native_task_id IS NOT NULL
         ORDER BY occurrence
     `);
+    const pendingWindow = database.prepare(`
+        SELECT id FROM coverage_windows AS window WHERE ends_at > ?
+            AND EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND native_task_id IS NULL
+                    AND (attempted_at IS NOT NULL OR (? AND window.project_id = ? AND starts_at > ?))
+            )
+        ORDER BY starts_at, revision DESC LIMIT 1
+    `);
     const overlap = database.prepare(`
-        SELECT id FROM coverage_windows WHERE starts_at < ? AND ends_at > ? LIMIT 1
+        SELECT id FROM coverage_windows AS window WHERE starts_at < ? AND ends_at > ?
+            AND (project_id = ? OR EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND attempted_at IS NOT NULL
+            ))
+        LIMIT 1
     `);
     const insertWindow = database.prepare(`
         INSERT INTO coverage_windows (
@@ -118,6 +135,11 @@ export function prepareCoverageStore(
 
     return {
         getCoverage,
+        pendingCoverage(allowWrites: boolean) {
+            const time = now();
+            const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
+            return pending ? getCoverage(pending.id as string) : null;
+        },
         coverageDisplay(): CoverageDisplay {
             const revision = readRevision.get()?.coverage_revision as number;
             const saved = displayWindow.get(now());
@@ -159,7 +181,7 @@ export function prepareCoverageStore(
                     return getCoverage(id);
                 }
                 const window = planCoverage(input, now());
-                if (overlap.get(window.ends_at, window.starts_at))
+                if (overlap.get(window.ends_at, window.starts_at, target.projectId))
                     throw new TaskBoardError(
                         'A coverage window is already reserved for this time.',
                         409,

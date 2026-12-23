@@ -372,6 +372,8 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     return {
         ...coverage,
         coverageDisplay: () => transact(database, 'BEGIN', coverage.coverageDisplay),
+        pendingCoverage: (allowWrites: boolean) =>
+            transact(database, 'BEGIN', () => coverage.pendingCoverage(allowWrites)),
         onCallSnapshot(input: Record<string, unknown> = {}) {
             return transact(database, 'BEGIN', () => reports.snapshot(input));
         },

@@ -37,12 +37,36 @@ test('coverage retries reconcile only their reserved shift and leave later shift
         ends_on: '2027-01-02',
         ends_at_time: '17:00',
     };
-    const target = { projectId: 'isolated-project', model: 'sample/model', prompt: 'hi' };
+    const target = { projectId: 'openchamber:chats', model: 'sample/model', prompt: 'hi' };
+    const chats = join(root, 'chats');
+    const chatsStorageId = `path_${Buffer.from(chats.replaceAll('\\', '/')).toString('base64url')}`;
     const config = join(directory, 'coverage-launcher.json');
     writeFileSync(config, JSON.stringify(target));
 
     let board = openTaskBoard(path, { now: () => new Date(now) });
-    let service = createBoardServer(board, 'dashboard', directory, 'reporter');
+    const legacy = board.reserveCoverage('60e4175a-9c4b-4fce-9817-4e802650a15b', input, {
+        projectId: 'path_legacy',
+        model: target.model,
+        promptDigest: 'a'.repeat(64),
+    });
+    const preview = createBoardServer(board, 'dashboard', directory, 'reporter');
+    const previewOrigin = `http://127.0.0.1:${await listen(preview)}`;
+    try {
+        const setup = await fetch(`${previewOrigin}/coverage/pending`, { headers });
+        assert.deepEqual(await setup.json(), { window: null, can_schedule: false });
+        const rejected = await fetch(`${previewOrigin}/coverage`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(input),
+        });
+        assert.equal(rejected.status, 503);
+        assert.equal((await fetch(`${previewOrigin}/coverage/${id}`, { headers })).status, 404);
+    } finally {
+        await close(preview);
+    }
+    let service = createBoardServer(board, 'dashboard', directory, 'reporter', {
+        allowCoverageWrites: true,
+    });
     let origin = `http://127.0.0.1:${await listen(service)}`;
     let hideReadback = true;
     let rejectCreate = true;
@@ -57,8 +81,25 @@ test('coverage retries reconcile only their reserved shift and leave later shift
             response.end(JSON.stringify({ status: health.status, body: await health.text() }));
             return;
         }
+        if (
+            request.method === 'GET' &&
+            request.url === `/api/projects/${chatsStorageId}/identity`
+        ) {
+            response.end(
+                JSON.stringify({ projectId: chatsStorageId, identity: null, sharedWith: [] }),
+            );
+            return;
+        }
         assert.equal(request.url, '/api/openchamber/control');
         const { action, input: native } = JSON.parse(Buffer.concat(chunks).toString());
+        if (action === 'projects.list') {
+            response.end(
+                JSON.stringify({
+                    projects: [{ id: target.projectId, path: chats, label: 'Chats' }],
+                }),
+            );
+            return;
+        }
         actions.push(action);
         assert.equal(native.projectId, target.projectId);
         if (action === 'schedule.create') {
@@ -110,8 +151,22 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     function arm(occurrence = 1) {
         return fetch(`${origin}/coverage/${id}/shifts/${occurrence}`, { method: 'POST', headers });
     }
+    async function pending() {
+        const result = await fetch(`${origin}/coverage/pending`, { headers });
+        assert.equal(result.status, 200);
+        return (await result.json()).window;
+    }
+    assert.equal(await pending(), null);
+    assert.equal(
+        (await (await fetch(`${origin}/coverage/pending`, { headers })).json()).can_schedule,
+        true,
+    );
+    const legacyLookup = await fetch(`${origin}/coverage/${legacy.id}`, { headers });
+    assert.equal(legacyLookup.status, 200);
+    assert.equal((await legacyLookup.json()).can_schedule, false);
     assert.equal((await save('Bearer reporter')).status, 403);
     assert.equal((await save()).status, 200);
+    assert.equal((await pending()).id, id);
     assert.deepEqual(actions, []);
     assert.equal((await arm()).status, 404);
     assert.equal(board.getCoverage(id).shifts[0].attempted_at, null);
@@ -136,6 +191,10 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     origin = `http://127.0.0.1:${await listen(service)}`;
     hideReadback = false;
     unlinkSync(config);
+    const stored = await pending();
+    assert.equal(stored.id, id);
+    assert.ok(stored.shifts[0].attempted_at);
+    assert.equal(stored.shifts[0].native_task_id, null);
     const due = unconfirmed.shifts[0].starts_at;
     Object.assign(firstTask ?? {}, {
         enabled: false,
@@ -148,6 +207,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     assert.equal(saved.shifts[0].last_scheduled_for, due);
     assert.equal(saved.shifts[0].next_run_at, null);
     assert.equal((await arm()).status, 200);
+    assert.equal(await pending(), null);
     assert.deepEqual(actions, [
         'schedule.create',
         'schedule.create',

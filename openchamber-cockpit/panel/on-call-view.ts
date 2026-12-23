@@ -29,6 +29,7 @@ export function connectOnCallView(
     getReports: (bucket: ReportBucket, limit: number, cursor?: string) => Promise<OnCallSnapshot>,
     readReport: (key: string) => Promise<OnCallReport>,
     showReport: (report: OnCallReport, returnFocus: () => void) => void,
+    showCoverageControl: (covered: boolean) => Promise<void>,
 ) {
     const nav = getElement('coverage-nav', HTMLElement);
     const tabs = getElement('coverage-tabs', HTMLElement);
@@ -272,7 +273,7 @@ export function connectOnCallView(
         { root: reports },
     );
 
-    async function refreshCoverage() {
+    async function refreshCoverage(activate = false) {
         const requested = ++coverageRequest;
         try {
             const result = await getCoverage();
@@ -295,6 +296,7 @@ export function connectOnCallView(
             const returnFocus = !coverage && (nav.contains(focused) || onCall.contains(focused));
             nav.hidden = !next;
             tasks.setAttribute('role', next ? 'tabpanel' : 'region');
+            void showCoverageControl(Boolean(next));
             if (!coverage) {
                 showView(false);
                 if (returnFocus) taskHeading.focus();
@@ -302,8 +304,10 @@ export function connectOnCallView(
             }
             const hours = coverage.mode === 'continuous' ? '24/7' : '09:00–17:00';
             summary.textContent = `${dateTime.format(coverage.starts_at)} → ${dateTime.format(coverage.ends_at)} · ${hours} · time zone: ${coverage.timezone}`;
-            if (autoSelect) showView(true);
-            else if (!onCall.hidden) {
+            if (autoSelect || activate) {
+                showView(true);
+                if (activate) onCallTab.focus();
+            } else if (!onCall.hidden) {
                 renderClock();
                 await refreshReports();
             }

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+    CHATS_DESTINATION,
     coverageLauncherTarget,
     launcherPromptDigest,
     NativeLauncherRejectedError,
@@ -11,6 +12,14 @@ import type { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
 type Board = ReturnType<typeof openTaskBoard>;
+
+function requireMachineOnlyWrites(allowed: boolean) {
+    if (!allowed)
+        throw new TaskBoardError(
+            'Desktop cannot yet guarantee that these schedules stay on this machine.',
+            503,
+        );
+}
 
 async function configuredLauncher(directory: string) {
     try {
@@ -23,17 +32,18 @@ async function configuredLauncher(directory: string) {
     }
 }
 
-export function coverageSnapshot({
-    prompt_digest: _digest,
-    ...window
-}: ReturnType<Board['getCoverage']>) {
-    return window;
+export function coverageSnapshot(
+    { prompt_digest: _digest, ...window }: ReturnType<Board['getCoverage']>,
+    allowWrites: boolean,
+) {
+    return { ...window, can_schedule: allowWrites && window.project_id === CHATS_DESTINATION };
 }
 
 export async function reserveCoverage(
     board: Board,
     directory: string,
     input: Record<string, unknown>,
+    allowWrites: boolean,
 ) {
     if (typeof input.id !== 'string')
         throw new TaskBoardError('A valid coverage reservation ID is required.');
@@ -49,9 +59,10 @@ export async function reserveCoverage(
         };
     } catch (error) {
         if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
+        requireMachineOnlyWrites(allowWrites);
         target = await configuredLauncher(directory);
     }
-    return coverageSnapshot(board.reserveCoverage(input.id, input, target));
+    return coverageSnapshot(board.reserveCoverage(input.id, input, target), allowWrites);
 }
 
 export async function armCoverageShift(
@@ -60,6 +71,7 @@ export async function armCoverageShift(
     instanceId: string,
     id: string,
     occurrence: number,
+    allowWrites: boolean,
 ) {
     const window = board.getCoverage(id);
     const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
@@ -81,6 +93,7 @@ export async function armCoverageShift(
             );
             board.confirmCoverageLauncher(shift.id, receipt);
         } else {
+            requireMachineOnlyWrites(allowWrites);
             const target = await configuredLauncher(directory);
             if (
                 target.projectId !== launcher.projectId ||
@@ -118,5 +131,5 @@ export async function armCoverageShift(
             }
         }
     }
-    return coverageSnapshot(board.getCoverage(id));
+    return coverageSnapshot(board.getCoverage(id), allowWrites);
 }
