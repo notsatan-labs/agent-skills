@@ -12,6 +12,7 @@ export function connectReportViewer(
     openUrl: (url: string) => Promise<void>,
     changeComment: (key: string, input: Record<string, unknown>) => Promise<TicketComments>,
     readReport: (key: string) => Promise<OnCallReport>,
+    onChanged: () => void,
 ) {
     const dialog = getElement('report-dialog', HTMLDialogElement);
     const heading = getElement('report-heading', HTMLElement);
@@ -20,10 +21,17 @@ export function connectReportViewer(
     const sources = getElement('report-sources', HTMLUListElement);
     const links = getElement('report-links', HTMLUListElement);
     const error = getElement('report-error', HTMLElement);
-    const comments = connectCommentEditor(changeComment, readReport, undefined, 'report-');
+    const comments = connectCommentEditor(changeComment, readReport, onChanged, 'report-');
+    let restoreFocus: (() => void) | undefined;
     getElement('close-report', HTMLButtonElement).addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => {
+        if (dialog.open) return;
+        restoreFocus?.();
+        restoreFocus = undefined;
+    });
 
-    return (report: OnCallReport) => {
+    return (report: OnCallReport, returnFocus?: () => void) => {
+        restoreFocus = returnFocus;
         heading.textContent = `${report.key} · ${report.title}`;
         comments.set(report.key, report);
         summary.textContent = [

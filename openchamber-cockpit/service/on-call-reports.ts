@@ -62,6 +62,7 @@ export function reportCard(row: Record<string, SQLOutputValue>): OnCallCard {
         priority_rank: row.priority_rank as PriorityRank | null,
         resolved: row.resolved === 1,
         approval_needed: row.approval_needed === 1,
+        activity_at: row.activity_at as number,
     };
 }
 
@@ -88,6 +89,7 @@ export function prepareOnCallReports(database: DatabaseSync) {
     const columns = `
         tickets.id, tickets.title, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
         place.sort_rank, tickets.resolved_at IS NOT NULL AS resolved,
+        coalesce(tickets.observed_at, tickets.created_at) AS activity_at,
         EXISTS (SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL) AS approval_needed
     `;
     const read = database.prepare(`
@@ -107,6 +109,10 @@ export function prepareOnCallReports(database: DatabaseSync) {
     const nextRank = database.prepare(`
         SELECT coalesce(max(sort_rank), 0) + 1 AS rank FROM ticket_placements
         WHERE board = 'on_call' AND on_call_bucket = ?
+    `);
+    const count = database.prepare(`
+        SELECT count(*) AS total FROM ticket_placements
+        WHERE board = 'on_call' AND on_call_bucket = ? AND archived_at IS NULL
     `);
     const insert = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, sort_rank, priority_rank, on_call_bucket, report_status)
@@ -141,6 +147,7 @@ export function prepareOnCallReports(database: DatabaseSync) {
                 revision: version,
                 bucket,
                 tickets: rows.slice(0, limit).map(reportCard),
+                total: count.get(bucket)?.total as number,
                 next_cursor:
                     rows.length > limit
                         ? `${version}:${bucket}:${last.sort_rank}:${last.id}`

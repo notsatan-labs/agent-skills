@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { CoverageDisplay, CoverageDisplayWindow } from '../contracts.ts';
 import { type CoveragePlan, coverageShifts, planCoverage } from './coverage-plan.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
@@ -54,6 +55,21 @@ export function prepareCoverageStore(
             acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for
         FROM coverage_shifts WHERE window_id = ? AND window_revision = ? ORDER BY occurrence
     `);
+    const displayWindow = database.prepare(`
+        SELECT id, revision, mode, timezone, starts_at, ends_at
+        FROM coverage_windows AS window WHERE ends_at > ?
+            AND EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND native_task_id IS NOT NULL
+            )
+        ORDER BY starts_at, revision DESC LIMIT 1
+    `);
+    const displayShifts = database.prepare(`
+        SELECT starts_at, ends_at FROM coverage_shifts
+        WHERE window_id = ? AND window_revision = ? AND native_task_id IS NOT NULL
+        ORDER BY occurrence
+    `);
     const overlap = database.prepare(`
         SELECT id FROM coverage_windows WHERE starts_at < ? AND ends_at > ? LIMIT 1
     `);
@@ -90,6 +106,7 @@ export function prepareCoverageStore(
     const bumpRevision = database.prepare(
         'UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1',
     );
+    const readRevision = database.prepare('SELECT coverage_revision FROM app_state WHERE id = 1');
 
     function getCoverage(id: string) {
         const row = readWindow.get(id);
@@ -101,6 +118,22 @@ export function prepareCoverageStore(
 
     return {
         getCoverage,
+        coverageDisplay(): CoverageDisplay {
+            const revision = readRevision.get()?.coverage_revision as number;
+            const saved = displayWindow.get(now());
+            if (!saved) return { revision, window: null };
+            const { revision: windowRevision, ...window } = saved;
+            const shifts = displayShifts
+                .all(window.id, windowRevision)
+                .map(({ starts_at, ends_at }) => ({
+                    starts_at: starts_at as number,
+                    ends_at: ends_at as number,
+                }));
+            return {
+                revision,
+                window: { ...(window as Omit<CoverageDisplayWindow, 'shifts'>), shifts },
+            };
+        },
         reserveCoverage(id: string, input: Record<string, unknown>, target: LauncherTarget) {
             if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
                 throw new TaskBoardError('A valid coverage reservation ID is required.');

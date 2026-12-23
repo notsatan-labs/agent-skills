@@ -150,13 +150,29 @@ export interface OnCallCard {
     priority_rank: PriorityRank | null;
     resolved: boolean;
     approval_needed: boolean;
+    activity_at: number;
 }
 
 export interface OnCallSnapshot {
     revision: number;
     bucket: ReportBucket;
     tickets: OnCallCard[];
+    total: number;
     next_cursor: string | null;
+}
+
+export interface CoverageDisplayWindow {
+    id: string;
+    mode: 'business_hours' | 'continuous';
+    timezone: string;
+    starts_at: number;
+    ends_at: number;
+    shifts: { starts_at: number; ends_at: number }[];
+}
+
+export interface CoverageDisplay {
+    revision: number;
+    window: CoverageDisplayWindow | null;
 }
 
 export interface OnCallReport extends OnCallCard, TicketComments {

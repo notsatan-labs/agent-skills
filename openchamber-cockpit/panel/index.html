@@ -9,39 +9,81 @@
 </head>
 <body>
     <main>
-        <header id="board-header" class="board-header">
-            <div>
-                <p class="eyebrow">Work in progress</p>
-                <h1>Task board</h1>
-                <div class="board-summary">
-                    <p class="summary" id="summary" role="status">Connecting…</p>
-                    <button class="text-control" type="button" id="configure-sprint" disabled>Set sprint</button>
+        <nav id="coverage-nav" class="coverage-nav" aria-label="Cockpit boards" hidden>
+            <div id="coverage-tabs" role="tablist" aria-label="Board">
+                <button id="on-call-tab" type="button" role="tab" aria-controls="on-call-view" aria-selected="false" tabindex="-1">On-Call</button>
+                <button id="task-tab" type="button" role="tab" aria-controls="task-view" aria-selected="true">Task board</button>
+            </div>
+            <button id="refresh-on-call" type="button" hidden>
+                <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
+            </button>
+        </nav>
+        <section id="task-view" aria-labelledby="task-heading">
+            <header id="board-header" class="board-header">
+                <div>
+                    <p class="eyebrow">Work in progress</p>
+                    <h1 id="task-heading" tabindex="-1">Task board</h1>
+                    <div class="board-summary">
+                        <p class="summary" id="summary" role="status">Connecting…</p>
+                        <button class="text-control" type="button" id="configure-sprint" disabled>Set sprint</button>
+                    </div>
+                </div>
+                <div class="actions">
+                    <select id="sprint-filter" aria-label="Filter by sprint" disabled>
+                        <option value="">All work</option>
+                    </select>
+                    <div class="find-ticket">
+                        <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
+                        <button type="button" id="find-ticket" aria-label="Find ticket" title="Find ticket" disabled>
+                            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
+                                <circle cx="10.5" cy="10.5" r="5.5"></circle>
+                                <path d="m15 15 4.5 4.5"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <button class="primary" type="button" id="new-ticket" disabled>+ New item</button>
+                    <button type="button" id="discard-draft" hidden>Discard draft</button>
+                    <button type="button" id="refresh" disabled><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh</button>
+                </div>
+            </header>
+            <p class="error" id="board-error" role="alert" hidden></p>
+            <div id="board" class="board" aria-label="Task lanes"></div>
+            <details id="ticket-archive" class="archive" hidden>
+                <summary id="archive-summary">Archive</summary>
+                <div id="archive-tickets" class="archive-tickets"></div>
+            </details>
+        </section>
+        <section id="on-call-view" role="tabpanel" aria-labelledby="on-call-tab" hidden>
+            <header class="coverage-heading">
+                <h1>On-Call</h1>
+                <p id="coverage-summary" class="summary"></p>
+            </header>
+            <p id="on-call-error" class="error" role="alert" hidden></p>
+            <div class="on-call-grid">
+                <div id="coverage-ring" class="coverage-ring" role="img">
+                    <svg viewBox="0 0 382 382" aria-hidden="true">
+                        <circle class="coverage-track" cx="191" cy="191" r="175.5" stroke-width="31"></circle>
+                        <circle id="coverage-elapsed" cx="191" cy="191" r="175.5" stroke-width="31" pathLength="1" transform="rotate(-90 191 191)" stroke-linecap="round"></circle>
+                    </svg>
+                    <div class="coverage-clock" aria-hidden="true">
+                        <span id="coverage-clock-label" hidden></span>
+                        <strong id="coverage-clock-value"></strong>
+                    </div>
+                </div>
+                <div id="on-call-reports" class="on-call-reports" role="region" aria-label="On-Call reports" tabindex="0">
+                    <section class="report-bucket" data-bucket="attention" aria-labelledby="attention-heading">
+                        <header><h2 id="attention-heading">Needs your attention</h2><span id="attention-count"></span></header>
+                        <ul id="attention-reports" class="on-call-rows"></ul>
+                        <span class="report-page-end" id="attention-page-end" aria-hidden="true" hidden></span>
+                    </section>
+                    <section class="report-bucket" data-bucket="backlog" aria-labelledby="backlog-heading">
+                        <header><h2 id="backlog-heading">Reports Backlog</h2><span id="backlog-count"></span></header>
+                        <ul id="backlog-reports" class="on-call-rows"></ul>
+                        <span class="report-page-end" id="backlog-page-end" aria-hidden="true" hidden></span>
+                    </section>
                 </div>
             </div>
-            <div class="actions">
-                <select id="sprint-filter" aria-label="Filter by sprint" disabled>
-                    <option value="">All work</option>
-                </select>
-                <div class="find-ticket">
-                    <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
-                    <button type="button" id="find-ticket" aria-label="Find ticket" title="Find ticket" disabled>
-                        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round">
-                            <circle cx="10.5" cy="10.5" r="5.5"></circle>
-                            <path d="m15 15 4.5 4.5"></path>
-                        </svg>
-                    </button>
-                </div>
-                <button class="primary" type="button" id="new-ticket" disabled>+ New item</button>
-                <button type="button" id="discard-draft" hidden>Discard draft</button>
-                <button type="button" id="refresh" disabled><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh</button>
-            </div>
-        </header>
-        <p class="error" id="board-error" role="alert" hidden></p>
-        <div id="board" class="board" aria-label="Task lanes"></div>
-        <details id="ticket-archive" class="archive" hidden>
-            <summary id="archive-summary">Archive</summary>
-            <div id="archive-tickets" class="archive-tickets"></div>
-        </details>
+        </section>
     </main>
 
     <dialog id="ticket-dialog" aria-labelledby="ticket-heading">

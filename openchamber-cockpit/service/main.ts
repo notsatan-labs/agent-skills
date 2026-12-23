@@ -179,6 +179,8 @@ export function createBoardServer(
                           )
                         : await reserveCoverage(board, directory, await readTicket(request)),
                 );
+            } else if (request.method === 'GET' && path === '/coverage/current') {
+                respond(response, 200, board.coverageDisplay());
             } else if (request.method === 'GET' && coverage) {
                 respond(response, 200, coverageSnapshot(board.getCoverage(coverage[1])));
             } else if (request.method === 'GET' && path === '/on-call-board') {

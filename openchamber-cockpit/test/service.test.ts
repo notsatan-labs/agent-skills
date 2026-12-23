@@ -7,7 +7,7 @@ import { openTaskBoard } from '../service/task-board.ts';
 
 test('the loopback service authenticates and commits only valid tickets', async (t) => {
     const board = openTaskBoard(':memory:');
-    const server = createBoardServer(board, 'test-token');
+    const server = createBoardServer(board, 'test-token', undefined, 'reporting-token');
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(async () => {
@@ -26,6 +26,18 @@ test('the loopback service authenticates and commits only valid tickets', async 
     );
     assert.equal((await fetch(`${origin}/health`, { headers })).status, 200);
     assert.equal((await fetch(`${origin}//`, { headers })).status, 400);
+    assert.equal((await fetch(`${origin}/coverage/current`)).status, 401);
+    assert.equal(
+        (
+            await fetch(`${origin}/coverage/current`, {
+                headers: { authorization: 'Bearer reporting-token' },
+            })
+        ).status,
+        403,
+    );
+    const coverage = await fetch(`${origin}/coverage/current`, { headers });
+    assert.equal(coverage.status, 200);
+    assert.deepEqual(await coverage.json(), { revision: 0, window: null });
 
     const empty = await (await fetch(`${origin}/task-board`, { headers })).json();
     const create = (ticket: { title: string }) =>
@@ -147,8 +159,11 @@ test('the loopback service authenticates and commits only valid tickets', async 
     const savedReport = await report.json();
     assert.equal(savedReport.key, 'CPK:3');
     const backlog = await fetch(`${origin}/on-call-board?bucket=backlog&limit=1`, { headers });
+    const page = await backlog.json();
+    assert.equal(page.total, 1);
+    assert.equal(page.tickets[0].activity_at, savedReport.created_at);
     assert.deepEqual(
-        (await backlog.json()).tickets.map(({ key }: { key: string }) => key),
+        page.tickets.map(({ key }: { key: string }) => key),
         [savedReport.key],
     );
     assert.equal((await fetch(`${origin}/tickets/${savedReport.key}`, { headers })).status, 404);

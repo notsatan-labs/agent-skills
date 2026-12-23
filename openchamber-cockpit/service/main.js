@@ -558,6 +558,21 @@ function prepareCoverageStore(database, write, now) {
             acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for
         FROM coverage_shifts WHERE window_id = ? AND window_revision = ? ORDER BY occurrence
     `);
+  const displayWindow = database.prepare(`
+        SELECT id, revision, mode, timezone, starts_at, ends_at
+        FROM coverage_windows AS window WHERE ends_at > ?
+            AND EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND native_task_id IS NOT NULL
+            )
+        ORDER BY starts_at, revision DESC LIMIT 1
+    `);
+  const displayShifts = database.prepare(`
+        SELECT starts_at, ends_at FROM coverage_shifts
+        WHERE window_id = ? AND window_revision = ? AND native_task_id IS NOT NULL
+        ORDER BY occurrence
+    `);
   const overlap = database.prepare(`
         SELECT id FROM coverage_windows WHERE starts_at < ? AND ends_at > ? LIMIT 1
     `);
@@ -594,6 +609,7 @@ function prepareCoverageStore(database, write, now) {
   const bumpRevision = database.prepare(
     "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
   );
+  const readRevision = database.prepare("SELECT coverage_revision FROM app_state WHERE id = 1");
   function getCoverage(id) {
     const row = readWindow.get(id);
     if (!row) throw new TaskBoardError("Coverage window not found.", 404);
@@ -603,6 +619,20 @@ function prepareCoverageStore(database, write, now) {
   }
   return {
     getCoverage,
+    coverageDisplay() {
+      const revision = readRevision.get()?.coverage_revision;
+      const saved = displayWindow.get(now());
+      if (!saved) return { revision, window: null };
+      const { revision: windowRevision, ...window } = saved;
+      const shifts = displayShifts.all(window.id, windowRevision).map(({ starts_at, ends_at }) => ({
+        starts_at,
+        ends_at
+      }));
+      return {
+        revision,
+        window: { ...window, shifts }
+      };
+    },
     reserveCoverage(id, input, target) {
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
         throw new TaskBoardError("A valid coverage reservation ID is required.");
@@ -753,7 +783,8 @@ function reportCard(row) {
     report_status: row.report_status,
     priority_rank: row.priority_rank,
     resolved: row.resolved === 1,
-    approval_needed: row.approval_needed === 1
+    approval_needed: row.approval_needed === 1,
+    activity_at: row.activity_at
   };
 }
 function pageStart(cursor, revision, bucket) {
@@ -777,6 +808,7 @@ function prepareOnCallReports(database) {
   const columns = `
         tickets.id, tickets.title, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
         place.sort_rank, tickets.resolved_at IS NOT NULL AS resolved,
+        coalesce(tickets.observed_at, tickets.created_at) AS activity_at,
         EXISTS (SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL) AS approval_needed
     `;
   const read = database.prepare(`
@@ -796,6 +828,10 @@ function prepareOnCallReports(database) {
   const nextRank = database.prepare(`
         SELECT coalesce(max(sort_rank), 0) + 1 AS rank FROM ticket_placements
         WHERE board = 'on_call' AND on_call_bucket = ?
+    `);
+  const count = database.prepare(`
+        SELECT count(*) AS total FROM ticket_placements
+        WHERE board = 'on_call' AND on_call_bucket = ? AND archived_at IS NULL
     `);
   const insert = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, sort_rank, priority_rank, on_call_bucket, report_status)
@@ -825,6 +861,7 @@ function prepareOnCallReports(database) {
         revision: version,
         bucket,
         tickets: rows.slice(0, limit).map(reportCard),
+        total: count.get(bucket)?.total,
         next_cursor: rows.length > limit ? `${version}:${bucket}:${last.sort_rank}:${last.id}` : null
       };
     },
@@ -1745,6 +1782,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   }
   return {
     ...coverage,
+    coverageDisplay: () => transact(database, "BEGIN", coverage.coverageDisplay),
     onCallSnapshot(input = {}) {
       return transact(database, "BEGIN", () => reports.snapshot(input));
     },
@@ -2173,6 +2211,8 @@ function createBoardServer(board, token, directory, reportingToken) {
             Number(coverageShift[2])
           ) : await reserveCoverage(board, directory, await readTicket(request2))
         );
+      } else if (request2.method === "GET" && path === "/coverage/current") {
+        respond(response, 200, board.coverageDisplay());
       } else if (request2.method === "GET" && coverage) {
         respond(response, 200, coverageSnapshot(board.getCoverage(coverage[1])));
       } else if (request2.method === "GET" && path === "/on-call-board") {

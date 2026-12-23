@@ -2,8 +2,10 @@ import { connectHost, HostRequestError } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import {
     type BoardCard,
+    type CoverageDisplay,
     type CreatedTicket,
     type OnCallReport,
+    type OnCallSnapshot,
     PRIORITY_LABELS,
     type Sprint,
     type TaskBoardSnapshot,
@@ -16,6 +18,7 @@ import {
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
+import { connectOnCallView } from './on-call-view.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectReportViewer } from './report-viewer.ts';
 import { connectSourceEditor } from './source-editor.ts';
@@ -95,6 +98,18 @@ const showReport = connectReportViewer(
     (url) => host.openUrl(url),
     (key, input) => request<TicketComments>('POST', `${reportPath(key)}/comments`, input),
     (key) => request<OnCallReport>('GET', reportPath(key)),
+    () => void onCallView.refreshReports(),
+);
+const onCallView = connectOnCallView(
+    () => request<CoverageDisplay>('GET', '/coverage/current'),
+    (bucket, limit, cursor) =>
+        request<OnCallSnapshot>('GET', '/on-call-board', undefined, {
+            bucket,
+            limit: String(limit),
+            ...(cursor ? { cursor } : {}),
+        }),
+    (key) => request<OnCallReport>('GET', reportPath(key)),
+    showReport,
 );
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
@@ -746,6 +761,7 @@ host.onReady((context) => {
     if (!connected) {
         connected = true;
         void refreshBoard();
+        void onCallView.refreshCoverage();
     }
 });
 const showSprintForm = connectSprintForm(async (sprint, draft) => {
@@ -790,7 +806,10 @@ clearSprint.addEventListener('click', () => {
     sprintSelect.focus();
 });
 document.addEventListener('visibilitychange', () => {
-    if (connected && document.visibilityState === 'visible') void refreshBoard();
+    if (connected && document.visibilityState === 'visible') {
+        void refreshBoard();
+        void onCallView.refreshCoverage();
+    }
 });
 window.setInterval(() => {
     if (
@@ -800,9 +819,13 @@ window.setInterval(() => {
         !renamingLane
     ) {
         void refreshBoard();
+        void onCallView.refreshCoverage();
     }
 }, 60_000);
-refreshButton.addEventListener('click', () => void refreshBoard());
+refreshButton.addEventListener('click', () => {
+    void refreshBoard();
+    void onCallView.refreshCoverage();
+});
 newButton.addEventListener('click', async () => {
     if (!snapshot) return;
     const opening = ++detailRequest;
