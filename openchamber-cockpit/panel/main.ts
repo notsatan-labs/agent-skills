@@ -9,8 +9,10 @@ import {
     type TaskLane,
     type TaskTicket,
     type TicketLinkInput,
+    type TicketSession,
     type TicketSource,
 } from '../contracts.ts';
+import { connectChatEditor } from './chat-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectSourceEditor } from './source-editor.ts';
@@ -66,8 +68,9 @@ const sourceEditor = connectSourceEditor((url) => {
     });
 });
 const relationshipEditor = connectRelationshipEditor((key) => {
-    if (canOpenRelationship()) void openTicket(key, true);
+    if (canLeaveTicket()) void openTicket(key, true);
 });
+const chatEditor = connectChatEditor(host, canLeaveTicket, sourceEditor.addCaptured);
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
     priority.add(new Option(label, rank));
@@ -84,6 +87,7 @@ interface TicketDraft {
     priority_rank: number | null;
     sources: TicketSource[];
     links: TicketLinkInput[];
+    sessions: TicketSession[];
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -405,6 +409,7 @@ function readDraft(): TicketDraft {
         priority_rank: priority.value ? Number(priority.value) : null,
         sources: sourceEditor.values(),
         links: relationshipEditor.values(),
+        sessions: chatEditor.values(),
     };
     const selection = sprintSelect.value;
     if (editedTicket && selection === originalSprintValue) return draft;
@@ -420,10 +425,16 @@ function ticketPath(key: string) {
 }
 
 function draftSignature() {
-    return JSON.stringify([readDraft(), resolved.value, archived.checked]);
+    const { sessions, ...draft } = readDraft();
+    return JSON.stringify([
+        draft,
+        sessions.map(({ session_ref }) => session_ref),
+        resolved.value,
+        archived.checked,
+    ]);
 }
 
-function canOpenRelationship() {
+function canLeaveTicket() {
     if (cancelButton.disabled) return false;
     if (
         originalDraft === draftSignature() &&
@@ -446,6 +457,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     notesSection.open = !ticket;
     sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
     relationshipEditor.set(ticket?.links ?? draft?.links ?? [], ticket?.key);
+    chatEditor.set(ticket?.sessions ?? draft?.sessions ?? []);
     priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
     laneSelect.replaceChildren(
@@ -496,6 +508,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
                 priority_rank: 'priority',
                 sources: 'linked work',
                 links: 'relationships',
+                sessions: 'linked chats',
             };
             const fields = event.changed_fields.map((field) => labels[field] ?? field).join(', ');
             entry.textContent = `${event.kind === 'created' ? 'Created' : `Updated ${fields}`} · ${when}`;
@@ -522,7 +535,7 @@ async function openTicket(key: string, fromRelationship = false) {
         const ticket = await request<TaskTicket>('GET', ticketPath(key));
         if (
             currentRequest === detailRequest &&
-            (fromRelationship ? dialog.open && canOpenRelationship() : !dialog.open)
+            (fromRelationship ? dialog.open && canLeaveTicket() : !dialog.open)
         ) {
             populateEditor(ticket);
             if (!dialog.open) dialog.showModal();
@@ -536,6 +549,7 @@ async function openTicket(key: string, fromRelationship = false) {
 }
 
 host.onReady((context) => {
+    chatEditor.setDirectory(context.directory);
     applyHostReady(context, document.documentElement);
     // The host supplies its chat text size; the board uses its own scale.
     document.documentElement.style.removeProperty('font-size');
@@ -544,6 +558,7 @@ host.onReady((context) => {
         void refreshBoard();
     }
 });
+host.onDirectory((directory) => chatEditor.setDirectory(directory));
 const showSprintForm = connectSprintForm(async (sprint, draft) => {
     if (!sprint) await request<Sprint>('POST', '/sprints', draft);
     else

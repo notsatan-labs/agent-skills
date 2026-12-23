@@ -14,6 +14,9 @@
     "apiVersion": 1,
     "contributes": {
       "attach": false,
+      "capabilities": [
+        "sessions"
+      ],
       "page": true,
       "panel": {
         "entry": "panel/index.html",

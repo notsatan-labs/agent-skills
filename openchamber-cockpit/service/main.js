@@ -382,7 +382,70 @@ function prepareTicketLinks(database) {
   };
 }
 
+// service/ticket-sessions.ts
+function parseSessions(input) {
+  if (!Array.isArray(input)) throw new TaskBoardError("Linked chats must be a list.");
+  const sessions = /* @__PURE__ */ new Map();
+  for (const value of input) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new TaskBoardError("Each linked chat needs a chat reference.");
+    }
+    const { session_ref: ref, availability } = value;
+    if (typeof ref !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(ref)) {
+      throw new TaskBoardError("Invalid chat reference.");
+    }
+    if (availability !== "available" && availability !== "unavailable" && availability !== "deleted") {
+      throw new TaskBoardError("Invalid chat availability.");
+    }
+    sessions.set(ref, availability);
+  }
+  return sessions;
+}
+function prepareTicketSessions(database) {
+  const read = database.prepare(`
+        SELECT session_ref, availability FROM ticket_sessions
+        WHERE ticket_id = ? ORDER BY created_at, session_ref
+    `);
+  const remove = database.prepare(
+    "DELETE FROM ticket_sessions WHERE ticket_id = ? AND session_ref = ?"
+  );
+  const save = database.prepare(`
+        INSERT INTO ticket_sessions (ticket_id, session_ref, availability) VALUES (?, ?, ?)
+        ON CONFLICT (ticket_id, session_ref) DO UPDATE SET availability = excluded.availability
+        WHERE availability <> excluded.availability
+    `);
+  return {
+    forTicket: (id) => read.all(id).map(({ session_ref, availability }) => ({
+      session_ref,
+      availability
+    })),
+    replace(id, input) {
+      const sessions = parseSessions(input);
+      let changed = false;
+      for (const { session_ref } of read.all(id)) {
+        if (!sessions.has(session_ref)) {
+          remove.run(id, session_ref);
+          changed = true;
+        }
+      }
+      for (const [ref, availability] of sessions) {
+        if (save.run(id, ref, availability).changes > 0) changed = true;
+      }
+      return changed;
+    }
+  };
+}
+
 // source-url.ts
+function knownPath({ hostname, pathname }, kind) {
+  const jiraIssue = kind === "jira" && /\/browse\/[A-Z][A-Z0-9_]*-\d+\/?$/i.test(pathname);
+  const pullRequest = kind === "pr" && (hostname === "github.com" && /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pathname) || /\/-\/merge_requests\/\d+\/?$/.test(pathname) || hostname === "bitbucket.org" && /^\/[^/]+\/[^/]+\/pull-requests\/\d+\/?$/.test(pathname));
+  if (jiraIssue || pullRequest) return pathname.replace(/\/$/, "");
+  if (kind === "confluence") {
+    return pathname.match(/^(.*\/wiki\/spaces\/[^/]+\/pages\/\d+)(?:\/[^/]*)?\/?$/)?.[1] ?? null;
+  }
+  return null;
+}
 function normalizeSourceUrl(value, kind) {
   const text = typeof value === "string" ? value.trim() : "";
   if (!/^https?:\/\//i.test(text) || text.length > 2048 || text.includes("\\")) return null;
@@ -392,12 +455,9 @@ function normalizeSourceUrl(value, kind) {
   }
   const url = URL.parse(text);
   if (!url || url.username || url.password) return null;
-  const { hostname, pathname } = url;
-  const jiraIssue = kind === "jira" && /\/browse\/[A-Z][A-Z0-9_]*-\d+\/?$/i.test(pathname);
-  const pullRequest = kind === "pr" && (hostname === "github.com" && /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pathname) || /\/-\/merge_requests\/\d+\/?$/.test(pathname) || hostname === "bitbucket.org" && /^\/[^/]+\/[^/]+\/pull-requests\/\d+\/?$/.test(pathname));
-  const wikiPage = kind === "confluence" && pathname.match(/^(.*\/wiki\/spaces\/[^/]+\/pages\/\d+)(?:\/[^/]*)?\/?$/);
-  if (jiraIssue || pullRequest || wikiPage) {
-    url.pathname = wikiPage ? wikiPage[1] : pathname.replace(/\/$/, "");
+  const pathname = knownPath(url, kind);
+  if (pathname) {
+    url.pathname = pathname;
     url.search = url.search.slice(1).split("&").filter((part) => !part.startsWith("utm_")).join("&");
   }
   return url.href.length <= 2048 ? url.href : null;
@@ -483,7 +543,8 @@ var MIGRATIONS = [
   "tags.sql",
   "priority.sql",
   "ticket-sources.sql",
-  "ticket-links.sql"
+  "ticket-links.sql",
+  "ticket-sessions.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -553,6 +614,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const tags = prepareTagStore(database);
   const sources = prepareTicketSources(database);
   const links = prepareTicketLinks(database);
+  const sessions = prepareTicketSessions(database);
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
@@ -646,6 +708,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       sprints: sprints.forTicket(id),
       sources: sources.forTicket(id),
       links: links.forTicket(id),
+      sessions: sessions.forTicket(id),
       activity: readActivity.all(id).map((event) => ({
         id: event.id,
         kind: event.kind,
@@ -716,7 +779,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       tags: requestedTags,
       priority_rank = null,
       sources: requestedSources,
-      links: requestedLinks
+      links: requestedLinks,
+      sessions: requestedSessions
     }) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
@@ -731,6 +795,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (requestedTags !== void 0) tags.replace(id, requestedTags);
         if (requestedSources !== void 0) sources.replace(id, requestedSources);
         if (requestedLinks !== void 0) replaceLinks(id, requestedLinks);
+        if (requestedSessions !== void 0) sessions.replace(id, requestedSessions);
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -786,6 +851,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         }
         if (changes.links !== void 0 && replaceLinks(id, changes.links))
           fields.push("links");
+        if (changes.sessions !== void 0 && sessions.replace(id, changes.sessions)) {
+          fields.push("sessions");
+        }
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);

@@ -43,6 +43,11 @@ export interface TicketLink extends TicketLinkInput {
     title: string;
 }
 
+export interface TicketSession {
+    session_ref: string;
+    availability: 'available' | 'unavailable' | 'deleted';
+}
+
 export interface TaskCard {
     key: string;
     title: string;
@@ -103,6 +108,7 @@ export interface TaskTicket extends TaskCard {
     sprints: Sprint[];
     sources: TicketSource[];
     links: TicketLink[];
+    sessions: TicketSession[];
     activity: TicketActivity[];
 }
 

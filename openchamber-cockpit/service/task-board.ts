@@ -14,6 +14,7 @@ import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
 import { prepareTicketLinks } from './ticket-links.ts';
+import { prepareTicketSessions } from './ticket-sessions.ts';
 import { prepareTicketSources } from './ticket-sources.ts';
 
 const MIGRATIONS = [
@@ -24,6 +25,7 @@ const MIGRATIONS = [
     'priority.sql',
     'ticket-sources.sql',
     'ticket-links.sql',
+    'ticket-sessions.sql',
 ];
 
 function transact<T>(
@@ -114,6 +116,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const tags = prepareTagStore(database);
     const sources = prepareTicketSources(database);
     const links = prepareTicketLinks(database);
+    const sessions = prepareTicketSessions(database);
     const readRevision = database.prepare(
         'SELECT task_board_revision AS revision FROM app_state WHERE id = 1',
     );
@@ -210,6 +213,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             sprints: sprints.forTicket(id),
             sources: sources.forTicket(id),
             links: links.forTicket(id),
+            sessions: sessions.forTicket(id),
             activity: readActivity.all(id).map((event) => ({
                 id: event.id as number,
                 kind: event.kind as TicketActivity['kind'],
@@ -298,6 +302,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             priority_rank = null,
             sources: requestedSources,
             links: requestedLinks,
+            sessions: requestedSessions,
         }: Record<string, unknown>): CreatedTicket {
             const name = ticketTitle(title);
             const notes = ticketNotes(body_md);
@@ -312,6 +317,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 if (requestedTags !== undefined) tags.replace(id, requestedTags);
                 if (requestedSources !== undefined) sources.replace(id, requestedSources);
                 if (requestedLinks !== undefined) replaceLinks(id, requestedLinks);
+                if (requestedSessions !== undefined) sessions.replace(id, requestedSessions);
                 insertEvent.run(id, 'created', '[]');
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
@@ -392,6 +398,9 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 }
                 if (changes.links !== undefined && replaceLinks(id, changes.links))
                     fields.push('links');
+                if (changes.sessions !== undefined && sessions.replace(id, changes.sessions)) {
+                    fields.push('sessions');
+                }
                 if (fields.length === 0) return detail(id, previous);
                 const rank =
                     laneId === previous.lane_id

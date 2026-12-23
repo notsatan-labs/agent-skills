@@ -149,6 +149,18 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
             render();
         },
         values: () => [...sources],
+        addCaptured(values: TicketSource[]) {
+            const existing = new Set(sources.map(({ url }) => url));
+            const additional = values.filter(({ url }) => {
+                if (existing.has(url)) return false;
+                existing.add(url);
+                return true;
+            });
+            const accepted = additional.slice(0, MAX_TICKET_SOURCES - sources.length);
+            sources.push(...accepted);
+            render();
+            return additional.length - accepted.length;
+        },
         hasPending,
         applyPending,
     };
