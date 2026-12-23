@@ -115,18 +115,9 @@
                             </div>
                             <div id="tag-chips" class="tag-chips"></div>
                         </div>
-                        <section class="relationships" aria-labelledby="linked-chats-heading">
+                        <section id="linked-chats" class="relationships" aria-labelledby="linked-chats-heading" hidden>
                             <h3 id="linked-chats-heading">Linked chats</h3>
-                            <ul id="ticket-sessions" class="ticket-links" hidden></ul>
-                            <details id="chat-picker">
-                                <summary>Link chat</summary>
-                                <div class="source-entry">
-                                    <label>Project <select id="chat-project"></select></label>
-                                    <label>Chat <select id="chat-choice"></select></label>
-                                    <button type="button" id="refresh-chats" hidden>Refresh chats</button>
-                                    <button type="button" id="link-chat" disabled>Add chat</button>
-                                </div>
-                            </details>
+                            <ul id="ticket-sessions" class="ticket-links"></ul>
                             <p id="chat-status" class="error" role="status" hidden></p>
                         </section>
                         <section id="ticket-relationships" class="relationships" aria-labelledby="relationships-heading" hidden>

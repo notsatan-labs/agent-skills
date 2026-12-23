@@ -39,15 +39,21 @@ export function createBoardServer(
     board: ReturnType<typeof openTaskBoard>,
     token: string,
     directory?: string,
+    reportingToken?: string,
 ) {
     if (!token) {
         throw new Error('A service bearer token is required.');
     }
+    if (reportingToken === token) throw new Error('Reporting must use a separate bearer token.');
     const expected = Buffer.from(`Bearer ${token}`);
+    const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : undefined;
 
     return createServer({ requestTimeout: 15_000 }, async (request, response) => {
         const provided = Buffer.from(request.headers.authorization ?? '');
-        if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+        const matches = (bearer: Buffer) =>
+            provided.length === bearer.length && timingSafeEqual(provided, bearer);
+        const agent = reporting !== undefined && matches(reporting);
+        if (!agent && !matches(expected)) {
             respond(response, 401, { error: 'Unauthorized' });
             return;
         }
@@ -59,12 +65,19 @@ export function createBoardServer(
             }
             const url = new URL(target, 'http://127.0.0.1');
             const path = url.pathname;
+            if (path.startsWith('/agent/') !== agent) {
+                respond(response, 403, { error: 'This credential cannot use that route.' });
+                return;
+            }
             const ticket = /^\/tickets\/([^/]+)$/.exec(path);
             const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
             const report = /^\/on-call\/reports\/([^/]+)$/.exec(path);
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
-            if (request.method === 'GET' && path === '/health') {
+            if (request.method === 'POST' && path === '/agent/attach-chat') {
+                const { cpk, session_ref } = await readTicket(request);
+                respond(response, 200, board.attachAgentChat(cpk, session_ref));
+            } else if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true });
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');

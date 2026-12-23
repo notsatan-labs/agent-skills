@@ -11,10 +11,9 @@ import {
     type TaskTicket,
     type TicketComments,
     type TicketLinkInput,
-    type TicketSession,
     type TicketSource,
 } from '../contracts.ts';
-import { connectChatEditor } from './chat-editor.ts';
+import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectExportDialog } from './export-dialog.ts';
@@ -79,7 +78,7 @@ const sourceEditor = connectSourceEditor((url) => {
 const relationshipEditor = connectRelationshipEditor((key) => {
     if (canLeaveTicket()) void openTicket(key, true);
 });
-const chatEditor = connectChatEditor(host, canLeaveTicket, sourceEditor.addCaptured);
+const showChats = connectChatViewer(host, canLeaveTicket);
 const commentEditor = connectCommentEditor(
     (key, input) => request<TicketComments>('POST', `${ticketPath(key)}/comments`, input),
     (key) => request<TicketComments>('GET', ticketPath(key)),
@@ -106,7 +105,6 @@ interface TicketDraft {
     priority_rank: number | null;
     sources: TicketSource[];
     links?: TicketLinkInput[];
-    sessions: TicketSession[];
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -424,7 +422,6 @@ function readDraft(): TicketDraft {
         tags: tagEditor.values(),
         priority_rank: priority.value ? Number(priority.value) : null,
         sources: sourceEditor.values(),
-        sessions: chatEditor.values(),
     };
     if (editedTicket) {
         draft.lane_id = laneSelect.value;
@@ -444,13 +441,7 @@ function ticketPath(key: string) {
 }
 
 function draftSignature() {
-    const { sessions, ...draft } = readDraft();
-    return JSON.stringify([
-        draft,
-        sessions.map(({ session_ref }) => session_ref),
-        resolved.value,
-        archived.checked,
-    ]);
+    return JSON.stringify([readDraft(), resolved.value, archived.checked]);
 }
 
 function canLeaveTicket() {
@@ -478,7 +469,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
     relationships.hidden = !ticket;
     relationshipEditor.set(ticket?.links ?? [], ticket?.key);
-    chatEditor.set(ticket?.sessions ?? draft?.sessions ?? []);
+    showChats(ticket?.sessions ?? []);
     commentEditor.set(ticket?.key, ticket);
     priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
@@ -590,7 +581,6 @@ async function openTicket(key: string, fromRelationship = false) {
 }
 
 host.onReady((context) => {
-    chatEditor.setDirectory(context.directory);
     applyHostReady(context, document.documentElement);
     // The host supplies its chat text size; the board uses its own scale.
     document.documentElement.style.removeProperty('font-size');
@@ -599,7 +589,6 @@ host.onReady((context) => {
         void refreshBoard();
     }
 });
-host.onDirectory((directory) => chatEditor.setDirectory(directory));
 const showSprintForm = connectSprintForm(async (sprint, draft) => {
     if (!sprint) await request<Sprint>('POST', '/sprints', draft);
     else

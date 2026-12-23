@@ -708,55 +708,26 @@ function prepareTicketLinks(database) {
 }
 
 // service/ticket-sessions.ts
-function parseSessions(input) {
-  if (!Array.isArray(input)) throw new TaskBoardError("Linked chats must be a list.");
-  const sessions = /* @__PURE__ */ new Map();
-  for (const value of input) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new TaskBoardError("Each linked chat needs a chat reference.");
-    }
-    const { session_ref: ref, availability } = value;
-    if (typeof ref !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(ref)) {
-      throw new TaskBoardError("Invalid chat reference.");
-    }
-    if (availability !== "available" && availability !== "unavailable" && availability !== "deleted") {
-      throw new TaskBoardError("Invalid chat availability.");
-    }
-    sessions.set(ref, availability);
-  }
-  return sessions;
-}
 function prepareTicketSessions(database) {
   const read = database.prepare(`
         SELECT session_ref, availability FROM ticket_sessions
         WHERE ticket_id = ? ORDER BY created_at, session_ref
     `);
-  const remove = database.prepare(
-    "DELETE FROM ticket_sessions WHERE ticket_id = ? AND session_ref = ?"
-  );
-  const save = database.prepare(`
-        INSERT INTO ticket_sessions (ticket_id, session_ref, availability) VALUES (?, ?, ?)
-        ON CONFLICT (ticket_id, session_ref) DO UPDATE SET availability = excluded.availability
-        WHERE availability <> excluded.availability
+  const attach = database.prepare(`
+        INSERT INTO ticket_sessions (ticket_id, session_ref, availability) VALUES (?, ?, 'available')
+        ON CONFLICT (ticket_id, session_ref) DO UPDATE SET availability = 'available'
+        WHERE availability <> 'available'
     `);
   return {
     forTicket: (id) => read.all(id).map(({ session_ref, availability }) => ({
       session_ref,
       availability
     })),
-    replace(id, input) {
-      const sessions = parseSessions(input);
-      let changed = false;
-      for (const { session_ref } of read.all(id)) {
-        if (!sessions.has(session_ref)) {
-          remove.run(id, session_ref);
-          changed = true;
-        }
+    attach(id, ref) {
+      if (typeof ref !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(ref)) {
+        throw new TaskBoardError("Invalid chat reference.");
       }
-      for (const [ref, availability] of sessions) {
-        if (save.run(id, ref, availability).changes > 0) changed = true;
-      }
-      return changed;
+      return attach.run(id, ref).changes > 0;
     }
   };
 }
@@ -1004,6 +975,10 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const insertEvent = database.prepare(`
         INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, 'human', ?)
     `);
+  const recordChatAttachment = database.prepare(`
+        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields)
+        VALUES (?, 'edited', ?, '["sessions"]')
+    `);
   const bumpRevision = database.prepare(
     "UPDATE app_state SET task_board_revision = task_board_revision + 1 WHERE id = 1"
   );
@@ -1041,8 +1016,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const attachmentWrites = Object.entries({
     tags: tags.replace,
     sources: sources.replace,
-    links: replaceLinks,
-    sessions: sessions.replace
+    links: replaceLinks
   });
   function replaceAttachments(id, input) {
     const changed = [];
@@ -1247,8 +1221,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
         replaceAttachments(id, {
           tags: input.tags,
-          sources: input.sources,
-          sessions: input.sessions
+          sources: input.sources
         });
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
@@ -1258,6 +1231,19 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     getTicket(key) {
       const id = ticketId(key);
       return transact(database, "BEGIN", () => detail(id));
+    },
+    attachAgentChat(key, ref) {
+      const id = parseTicketId(key);
+      if (id === null) throw new TaskBoardError("Enter a ticket key such as CPK:42.");
+      return transact(database, "BEGIN IMMEDIATE", () => {
+        if (!readTicket2.get(id)) reports.require(id);
+        const attached = sessions.attach(id, ref);
+        if (attached) {
+          bumpDetail.run(id);
+          recordChatAttachment.run(id, ref);
+        }
+        return { key: `CPK:${id}`, attached };
+      });
     },
     exportData(key) {
       return transact(database, "BEGIN", () => {
@@ -1406,14 +1392,18 @@ async function readTicket(request) {
   }
   return data;
 }
-function createBoardServer(board, token, directory) {
+function createBoardServer(board, token, directory, reportingToken) {
   if (!token) {
     throw new Error("A service bearer token is required.");
   }
+  if (reportingToken === token) throw new Error("Reporting must use a separate bearer token.");
   const expected = Buffer.from(`Bearer ${token}`);
+  const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : void 0;
   return createServer({ requestTimeout: 15e3 }, async (request, response) => {
     const provided = Buffer.from(request.headers.authorization ?? "");
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    const matches = (bearer) => provided.length === bearer.length && timingSafeEqual(provided, bearer);
+    const agent = reporting !== void 0 && matches(reporting);
+    if (!agent && !matches(expected)) {
       respond(response, 401, { error: "Unauthorized" });
       return;
     }
@@ -1424,12 +1414,19 @@ function createBoardServer(board, token, directory) {
       }
       const url = new URL(target, "http://127.0.0.1");
       const path = url.pathname;
+      if (path.startsWith("/agent/") !== agent) {
+        respond(response, 403, { error: "This credential cannot use that route." });
+        return;
+      }
       const ticket = /^\/tickets\/([^/]+)$/.exec(path);
       const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
       const report = /^\/on-call\/reports\/([^/]+)$/.exec(path);
       const lane = /^\/lanes\/([^/]+)$/.exec(path);
       const sprint = /^\/sprints\/(\d+)$/.exec(path);
-      if (request.method === "GET" && path === "/health") {
+      if (request.method === "POST" && path === "/agent/attach-chat") {
+        const { cpk, session_ref } = await readTicket(request);
+        respond(response, 200, board.attachAgentChat(cpk, session_ref));
+      } else if (request.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true });
       } else if (request.method === "GET" && path === "/on-call-board") {
         const limit = url.searchParams.get("limit");

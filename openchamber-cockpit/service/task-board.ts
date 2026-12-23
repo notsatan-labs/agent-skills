@@ -186,6 +186,10 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const insertEvent = database.prepare(`
         INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, 'human', ?)
     `);
+    const recordChatAttachment = database.prepare(`
+        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields)
+        VALUES (?, 'edited', ?, '["sessions"]')
+    `);
     const bumpRevision = database.prepare(
         'UPDATE app_state SET task_board_revision = task_board_revision + 1 WHERE id = 1',
     );
@@ -226,7 +230,6 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         tags: tags.replace,
         sources: sources.replace,
         links: replaceLinks,
-        sessions: sessions.replace,
     });
     function replaceAttachments(id: number, input: Record<string, unknown>) {
         const changed: string[] = [];
@@ -472,7 +475,6 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 replaceAttachments(id, {
                     tags: input.tags,
                     sources: input.sources,
-                    sessions: input.sessions,
                 });
                 insertEvent.run(id, 'created', '[]');
                 bumpRevision.run();
@@ -482,6 +484,19 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         getTicket(key: string): TaskTicket {
             const id = ticketId(key);
             return transact(database, 'BEGIN', () => detail(id));
+        },
+        attachAgentChat(key: unknown, ref: unknown) {
+            const id = parseTicketId(key);
+            if (id === null) throw new TaskBoardError('Enter a ticket key such as CPK:42.');
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                if (!readTicket.get(id)) reports.require(id);
+                const attached = sessions.attach(id, ref);
+                if (attached) {
+                    bumpDetail.run(id);
+                    recordChatAttachment.run(id, ref as string);
+                }
+                return { key: `CPK:${id}`, attached };
+            });
         },
         exportData(key?: string): BoardExport {
             return transact(database, 'BEGIN', () => {

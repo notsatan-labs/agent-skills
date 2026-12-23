@@ -17,17 +17,6 @@ function knownPath({ hostname, pathname }: URL, kind: TicketSource['kind']): str
     return null;
 }
 
-export function sourceKindForChat(
-    value: string,
-    type: 'issue' | 'change',
-): TicketSource['kind'] | null {
-    const url = URL.parse(value);
-    if (!url) return null;
-    if (type === 'change') return knownPath(url, 'pr') ? 'pr' : null;
-    if (knownPath(url, 'jira')) return 'jira';
-    return knownPath(url, 'confluence') ? 'confluence' : null;
-}
-
 export function normalizeSourceUrl(value: unknown, kind: TicketSource['kind']): string | null {
     const text = typeof value === 'string' ? value.trim() : '';
     if (!/^https?:\/\//i.test(text) || text.length > 2048 || text.includes('\\')) return null;
