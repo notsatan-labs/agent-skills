@@ -41,6 +41,8 @@ const anotherSprintButton = getElement('create-another-sprint', HTMLButtonElemen
 const sprintFilter = getElement('sprint-filter', HTMLSelectElement);
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
+const coverageRefreshButton = getElement('refresh-on-call', HTMLButtonElement);
+const taskView = getElement('task-view', HTMLElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
 const discardButton = getElement('discard-draft', HTMLButtonElement);
 const findKey = getElement('find-key', HTMLInputElement);
@@ -184,7 +186,6 @@ const onCallView = connectOnCallView(
     (key) => request<OnCallReport>('GET', reportPath(key)),
     showReport,
     updateCoverageControls,
-    () => void refreshBoard(),
 );
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
@@ -924,10 +925,49 @@ window.setInterval(() => {
         void onCallView.refreshCoverage();
     }
 }, 60_000);
-refreshButton.addEventListener('click', () => {
-    void refreshBoard();
-    void onCallView.refreshCoverage();
+const refreshControls = [refreshButton, coverageRefreshButton];
+const refreshOutlines = new ResizeObserver((entries) => {
+    for (const {
+        target,
+        contentRect: { width, height },
+    } of entries) {
+        const inset = 1.25;
+        if (width <= inset * 2 || height <= inset * 2) continue;
+        const right = width - inset;
+        const bottom = height - inset;
+        const radius = Math.min(5, width / 2 - inset, height / 2 - inset);
+        const corner = `A ${radius} ${radius} 0 0 0`;
+        target.querySelector('path')?.setAttribute(
+            'd',
+            `M ${width / 2} ${bottom} H ${right - radius}
+             ${corner} ${right} ${bottom - radius} V ${inset + radius}
+             ${corner} ${right - radius} ${inset} H ${inset + radius}
+             ${corner} ${inset} ${inset + radius} V ${bottom - radius}
+             ${corner} ${inset + radius} ${bottom} Z`,
+        );
+    }
 });
+let manualRefreshPending = false;
+async function refreshManually() {
+    if (manualRefreshPending) return;
+    manualRefreshPending = true;
+    for (const button of refreshControls) button.setAttribute('aria-disabled', 'true');
+    try {
+        await Promise.all([
+            new Promise<void>((resolve) => window.setTimeout(resolve, 3000)),
+            taskView.hidden ? undefined : refreshBoard(),
+            onCallView.refreshCoverage(),
+        ]);
+    } finally {
+        for (const button of refreshControls) button.removeAttribute('aria-disabled');
+        manualRefreshPending = false;
+    }
+}
+for (const button of refreshControls) {
+    const outline = button.querySelector('.refresh-outline');
+    if (outline) refreshOutlines.observe(outline);
+    button.addEventListener('click', () => void refreshManually());
+}
 newButton.addEventListener('click', async () => {
     if (!snapshot) return;
     const opening = ++detailRequest;

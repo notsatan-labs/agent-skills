@@ -15,8 +15,9 @@
                 <button id="task-tab" type="button" role="tab" aria-controls="task-view" aria-selected="true">Task Board</button>
             </div>
             <div class="actions">
-                <button id="refresh-on-call" type="button" hidden>
+                <button id="refresh-on-call" class="refresh-trigger" type="button" hidden>
                     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
+                    <svg class="refresh-outline" aria-hidden="true"><path pathLength="1"></path></svg>
                 </button>
                 <button id="resume-coverage" type="button" aria-haspopup="dialog" hidden>Finish setup</button>
                 <button id="coverage-settings" type="button" aria-haspopup="dialog" aria-expanded="false" hidden>Coverage settings <span class="coverage-caret" aria-hidden="true">▾</span></button>
@@ -48,7 +49,10 @@
                     </div>
                     <button class="primary" type="button" id="new-ticket" disabled>+ New item</button>
                     <button type="button" id="discard-draft" hidden>Discard draft</button>
-                    <button type="button" id="refresh" disabled><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh</button>
+                    <button type="button" id="refresh" class="refresh-trigger" disabled>
+                        <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
+                        <svg class="refresh-outline" aria-hidden="true"><path pathLength="1"></path></svg>
+                    </button>
                     <button class="primary" type="button" id="set-coverage" aria-haspopup="dialog" hidden>+ Set coverage <span aria-hidden="true">▾</span></button>
                     <div id="recover-cancellation" class="actions" hidden></div>
                 </div>

@@ -33,7 +33,6 @@ export function connectOnCallView(
     readReport: (key: string) => Promise<OnCallReport>,
     showReport: (report: OnCallReport, returnFocus: () => void) => void,
     updateCoverageControls: (coverage: CoverageDisplayWindow | null) => Promise<void>,
-    refreshTasks: () => void,
 ) {
     const nav = getElement('coverage-nav', HTMLElement);
     const tabs = getElement('coverage-tabs', HTMLElement);
@@ -343,10 +342,6 @@ export function connectOnCallView(
         const selectOnCall = event.key === 'Home' || (event.key !== 'End' && onCall.hidden);
         showView(selectOnCall);
         (selectOnCall ? onCallTab : taskTab).focus();
-    });
-    refresh.addEventListener('click', () => {
-        if (onCall.hidden) refreshTasks();
-        void refreshCoverage();
     });
     window.setInterval(renderClock, 15_000);
 
