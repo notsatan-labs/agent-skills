@@ -41,6 +41,7 @@
                 <button class="primary" type="button" id="new-ticket" disabled>+ New ticket</button>
                 <button type="button" id="discard-draft" hidden>Discard draft</button>
                 <button type="button" id="refresh" disabled>Refresh</button>
+                <button type="button" id="export-board" aria-label="Export Task board" disabled>Export</button>
             </div>
         </header>
         <p class="error" id="board-error" role="alert" hidden></p>
@@ -145,12 +146,35 @@
             </details>
             <p class="error" id="ticket-error" role="alert" hidden></p>
             <footer class="actions">
+                <button type="button" id="export-ticket" aria-label="Export saved ticket" hidden>Export</button>
                 <button type="button" id="cancel-ticket">Cancel</button>
                 <button type="button" id="check-board" hidden>Check board</button>
                 <button type="button" id="reload-ticket" hidden>Load latest</button>
                 <button type="button" class="primary" id="save-ticket">Create ticket</button>
             </footer>
         </form>
+    </dialog>
+
+    <dialog id="export-dialog" aria-labelledby="export-heading">
+        <div class="source-entry">
+            <h2 id="export-heading">Export Task board</h2>
+            <label>Format
+                <select id="export-format">
+                    <option value="json">JSON</option>
+                    <option value="markdown">Markdown</option>
+                </select>
+            </label>
+            <p>Exports the saved data. Pending comments are excluded.</p>
+            <div id="export-result" hidden>
+                <p>Saved to <code id="export-path"></code></p>
+                <button type="button" id="copy-export-path">Copy path</button>
+            </div>
+            <p id="export-error" class="error" role="alert" hidden></p>
+            <div class="actions">
+                <button type="button" id="close-export">Close</button>
+                <button type="button" id="save-export" class="primary">Save export</button>
+            </div>
+        </div>
     </dialog>
 
     <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading">

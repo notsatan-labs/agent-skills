@@ -11,6 +11,7 @@ import type {
     TicketComments,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
+import type { BoardExport } from './board-export.ts';
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
@@ -264,6 +265,10 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return value;
     }
 
+    function allLanes() {
+        return readLanes.all().map(({ id, name }) => ({ id: id as string, name: name as string }));
+    }
+
     return {
         snapshot({
             sprint_id,
@@ -305,10 +310,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                         : open.filter((card) => card.sprint_ids.includes(summarySprint)).length;
                 return {
                     revision: requiredRow(readRevision.get()).revision as number,
-                    lanes: readLanes.all().map(({ id, name }) => ({
-                        id: id as string,
-                        name: name as string,
-                    })),
+                    lanes: allLanes(),
                     tickets: cards.filter(visible),
                     archived: readArchived
                         .all()
@@ -360,6 +362,26 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         getTicket(key: string): TaskTicket {
             const id = ticketId(key);
             return transact(database, 'BEGIN', () => detail(id));
+        },
+        exportData(key?: string): BoardExport {
+            return transact(database, 'BEGIN', () => {
+                const lanes = allLanes();
+                if (key !== undefined) {
+                    const ticket = detail(ticketId(key));
+                    return {
+                        lanes: lanes.filter(({ id }) => id === ticket.lane_id),
+                        sprints: ticket.sprints,
+                        tickets: [ticket],
+                    };
+                }
+                return {
+                    lanes,
+                    sprints: sprints.all(),
+                    tickets: [...readTickets.all(), ...readArchived.all()].map(({ id }) =>
+                        detail(id as number),
+                    ),
+                };
+            });
         },
         commentAction(key: string, input: Record<string, unknown>): TicketComments {
             const id = ticketId(key);

@@ -1,7 +1,114 @@
 // service/main.ts
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join as join2 } from "node:path";
+
+// service/board-export.ts
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
+import { join } from "node:path";
+
+// service/task-board-error.ts
+var TaskBoardError = class extends Error {
+  status;
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+};
+
+// service/board-export.ts
+function publishedTicket(ticket) {
+  const { comments, approval_needed: _approval, ...fields } = ticket;
+  return {
+    ...fields,
+    comments: comments.filter(({ body_md }) => body_md !== null).map(({ pending_body_md: _draft, pending_token: _token, ...comment }) => comment)
+  };
+}
+function oneLine(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+function markdown(data, title) {
+  const lanes = new Map(data.lanes.map(({ id, name }) => [id, name]));
+  const lines = [`# ${title}`, ""];
+  for (const ticket of data.tickets.map(publishedTicket)) {
+    lines.push(
+      `## ${ticket.key} \xB7 ${oneLine(ticket.title)}`,
+      "",
+      `- Lane: ${oneLine(lanes.get(ticket.lane_id) ?? ticket.lane_id)}`,
+      `- Status: ${ticket.resolved ? "Resolved" : "Open"}${ticket.archived ? " \xB7 Archived" : ""}`
+    );
+    if (ticket.tags.length)
+      lines.push(`- Tags: ${ticket.tags.map(({ name }) => oneLine(name)).join(", ")}`);
+    if (ticket.sprints.length)
+      lines.push(`- Sprints: ${ticket.sprints.map(({ name }) => oneLine(name)).join(", ")}`);
+    if (ticket.body_md) lines.push("", ticket.body_md);
+    if (ticket.sources.length) {
+      lines.push("", "### Linked work", "");
+      for (const source of ticket.sources) {
+        lines.push(`- ${source.title ? `${oneLine(source.title)}: ` : ""}<${source.url}>`);
+      }
+    }
+    if (ticket.comments.length) {
+      lines.push("", "### Comments", "");
+      for (const comment of ticket.comments) {
+        lines.push(
+          `**${comment.author === "human" ? "You" : "Agent"}**`,
+          "",
+          comment.body_md ?? "",
+          ""
+        );
+      }
+    }
+    lines.push("");
+  }
+  if (data.tickets.length === 0) lines.push("No tickets.", "");
+  return lines.join("\n");
+}
+async function saveBoardExport(directory, input, read) {
+  const { format, key } = input;
+  if (format !== "json" && format !== "markdown") {
+    throw new TaskBoardError("Choose JSON or Markdown.");
+  }
+  if (key !== void 0 && typeof key !== "string") {
+    throw new TaskBoardError("Enter a ticket key such as CPK:42.");
+  }
+  const data = read(key);
+  const created = (/* @__PURE__ */ new Date()).toISOString();
+  const slug = key === void 0 ? "task-board" : data.tickets[0].key.replace(":", "-");
+  const content = format === "json" ? `${JSON.stringify(
+    {
+      version: 1,
+      scope: key === void 0 ? "task" : "ticket",
+      exported_at: created,
+      ...data,
+      tickets: data.tickets.map(publishedTicket)
+    },
+    null,
+    2
+  )}
+` : markdown(data, key === void 0 ? "Task board" : "Ticket export");
+  const exports = join(directory, "exports");
+  await mkdir(exports, { recursive: true, mode: 448 });
+  if (!(await lstat(exports)).isDirectory())
+    throw new Error("The export folder must be a directory.");
+  const extension = format === "json" ? "json" : "md";
+  const path = join(exports, `${slug}-${created.slice(0, 10)}-${randomUUID()}.${extension}`);
+  const temporary = `${path}.partial`;
+  const file = await open(temporary, "wx", 384);
+  try {
+    await file.writeFile(content, "utf8");
+    await file.close();
+    await rename(temporary, path);
+  } catch (error) {
+    await file.close().catch(() => {
+    });
+    await unlink(temporary).catch(() => {
+    });
+    throw error;
+  }
+  return { path };
+}
 
 // service/task-board.ts
 import { readFileSync } from "node:fs";
@@ -14,15 +121,6 @@ function parseTicketId(value) {
   const id = Number(match?.[1]);
   return Number.isSafeInteger(id) ? id : null;
 }
-
-// service/task-board-error.ts
-var TaskBoardError = class extends Error {
-  status;
-  constructor(message, status = 400) {
-    super(message);
-    this.status = status;
-  }
-};
 
 // service/sprint-store.ts
 var DAY = 864e5;
@@ -265,7 +363,7 @@ function prepareTagStore(database) {
 }
 
 // service/ticket-comments.ts
-import { randomUUID } from "node:crypto";
+import { randomUUID as randomUUID2 } from "node:crypto";
 function commentBody(value) {
   if (typeof value !== "string" || !value.trim() || value.length > 8e3 || value.includes("\0")) {
     throw new TaskBoardError("Enter a comment of 1 to 8,000 characters.");
@@ -332,7 +430,7 @@ function prepareTicketComments(database) {
       const body = commentBody(input.body_md);
       const id = input.comment_id;
       if (id === void 0) {
-        return changedDraft(insertDraft.get(ticket, author, body, randomUUID()));
+        return changedDraft(insertDraft.get(ticket, author, body, randomUUID2()));
       }
       const previous = requireComment(ticket, id);
       if (previous.author !== author) {
@@ -344,7 +442,7 @@ function prepareTicketComments(database) {
       if (previous.pending_body_md === body || previous.pending_body_md === null && previous.body_md === body) {
         return { changed: false, comment: previous };
       }
-      return changedDraft(replaceDraft.get(body, randomUUID(), previous.id));
+      return changedDraft(replaceDraft.get(body, randomUUID2(), previous.id));
     },
     humanAction(ticket, input) {
       if (input.action === "post") {
@@ -873,6 +971,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     }
     return value;
   }
+  function allLanes() {
+    return readLanes.all().map(({ id, name }) => ({ id, name }));
+  }
   return {
     snapshot({
       sprint_id,
@@ -899,14 +1000,11 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const cards = readTickets.all().map(boardCard).filter(matchesFilters);
         const visible = (card) => selected === null || card.sprint_ids.includes(selected);
         const summarySprint = selected ?? defaultSprint;
-        const open = cards.filter((card) => !card.resolved);
-        const inSprint = summarySprint === null ? 0 : open.filter((card) => card.sprint_ids.includes(summarySprint)).length;
+        const open2 = cards.filter((card) => !card.resolved);
+        const inSprint = summarySprint === null ? 0 : open2.filter((card) => card.sprint_ids.includes(summarySprint)).length;
         return {
           revision: requiredRow(readRevision.get()).revision,
-          lanes: readLanes.all().map(({ id, name }) => ({
-            id,
-            name
-          })),
+          lanes: allLanes(),
           tickets: cards.filter(visible),
           archived: readArchived.all().map(boardCard).filter(matchesFilters).filter(visible),
           tags: boardTags.labels,
@@ -917,7 +1015,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
           active_sprints: active,
           selected_sprint_id: selected,
           open_in_sprint: inSprint,
-          open_outside_sprint: open.length - inSprint
+          open_outside_sprint: open2.length - inSprint
         };
       });
     },
@@ -954,6 +1052,26 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     getTicket(key) {
       const id = ticketId(key);
       return transact(database, "BEGIN", () => detail(id));
+    },
+    exportData(key) {
+      return transact(database, "BEGIN", () => {
+        const lanes = allLanes();
+        if (key !== void 0) {
+          const ticket = detail(ticketId(key));
+          return {
+            lanes: lanes.filter(({ id }) => id === ticket.lane_id),
+            sprints: ticket.sprints,
+            tickets: [ticket]
+          };
+        }
+        return {
+          lanes,
+          sprints: sprints.all(),
+          tickets: [...readTickets.all(), ...readArchived.all()].map(
+            ({ id }) => detail(id)
+          )
+        };
+      });
     },
     commentAction(key, input) {
       const id = ticketId(key);
@@ -1091,7 +1209,7 @@ async function readTicket(request) {
   }
   return data;
 }
-function createBoardServer(board, token) {
+function createBoardServer(board, token, directory) {
   if (!token) {
     throw new Error("A service bearer token is required.");
   }
@@ -1130,6 +1248,14 @@ function createBoardServer(board, token) {
         );
       } else if (request.method === "POST" && path === "/tickets") {
         respond(response, 201, board.createTicket(await readTicket(request)));
+      } else if (request.method === "POST" && path === "/exports") {
+        if (!directory || !isAbsolute(directory))
+          throw new TaskBoardError("Exports are available in Desktop.");
+        respond(
+          response,
+          201,
+          await saveBoardExport(directory, await readTicket(request), board.exportData)
+        );
       } else if (request.method === "POST" && comments) {
         respond(
           response,
@@ -1178,8 +1304,8 @@ if (import.meta.main) {
     throw new Error("Start this extension from OpenChamber Desktop.");
   }
   process.umask(63);
-  const board = openTaskBoard(join(directory, "cockpit.sqlite"));
-  const server = createBoardServer(board, token);
+  const board = openTaskBoard(join2(directory, "cockpit.sqlite"));
+  const server = createBoardServer(board, token, directory);
   server.once("close", () => board.close());
   server.listen(port, "127.0.0.1");
   process.once("SIGTERM", () => server.close());

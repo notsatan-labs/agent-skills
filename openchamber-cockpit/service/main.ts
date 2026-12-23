@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
+import { saveBoardExport } from './board-export.ts';
 import { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
@@ -34,7 +35,11 @@ async function readTicket(request: IncomingMessage): Promise<Record<string, unkn
     return data as Record<string, unknown>;
 }
 
-export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token: string) {
+export function createBoardServer(
+    board: ReturnType<typeof openTaskBoard>,
+    token: string,
+    directory?: string,
+) {
     if (!token) {
         throw new Error('A service bearer token is required.');
     }
@@ -75,6 +80,14 @@ export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token
                 );
             } else if (request.method === 'POST' && path === '/tickets') {
                 respond(response, 201, board.createTicket(await readTicket(request)));
+            } else if (request.method === 'POST' && path === '/exports') {
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Exports are available in Desktop.');
+                respond(
+                    response,
+                    201,
+                    await saveBoardExport(directory, await readTicket(request), board.exportData),
+                );
             } else if (request.method === 'POST' && comments) {
                 respond(
                     response,
@@ -134,7 +147,7 @@ if (import.meta.main) {
 
     process.umask(0o077);
     const board = openTaskBoard(join(directory, 'cockpit.sqlite'));
-    const server = createBoardServer(board, token);
+    const server = createBoardServer(board, token, directory);
     server.once('close', () => board.close());
     server.listen(port, '127.0.0.1');
     process.once('SIGTERM', () => server.close());

@@ -16,6 +16,7 @@ import {
 import { connectChatEditor } from './chat-editor.ts';
 import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
+import { connectExportDialog } from './export-dialog.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectSourceEditor } from './source-editor.ts';
 import { connectSprintForm } from './sprint-form.ts';
@@ -32,6 +33,7 @@ const priorityFilter = getElement('priority-filter', HTMLSelectElement);
 const boardFilters = { sprint_id: sprintFilter, tag_id: tagFilter, priority_rank: priorityFilter };
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
+const exportBoardButton = getElement('export-board', HTMLButtonElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
 const discardButton = getElement('discard-draft', HTMLButtonElement);
 const findKey = getElement('find-key', HTMLInputElement);
@@ -63,6 +65,7 @@ const saveButton = getElement('save-ticket', HTMLButtonElement);
 const cancelButton = getElement('cancel-ticket', HTMLButtonElement);
 const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
+const exportTicketButton = getElement('export-ticket', HTMLButtonElement);
 const tagEditor = connectTagEditor();
 const sourceEditor = connectSourceEditor((url) => {
     void host.openUrl(url).catch((error) => {
@@ -77,6 +80,10 @@ const commentEditor = connectCommentEditor(
     (key, input) => request<TicketComments>('POST', `${ticketPath(key)}/comments`, input),
     (key) => request<TicketComments>('GET', ticketPath(key)),
     () => void refreshBoard(),
+);
+const showExportDialog = connectExportDialog(
+    (format, key) => request<{ path: string }>('POST', '/exports', { format, key }),
+    (path) => host.writeClipboard(path),
 );
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
@@ -380,6 +387,7 @@ async function refreshBoard(focus?: BoardFocus) {
         }
         newButton.disabled = false;
         findButton.disabled = false;
+        exportBoardButton.disabled = false;
         if (
             focus &&
             !dialog.open &&
@@ -530,6 +538,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     reloadButton.hidden = true;
     saveButton.textContent = ticket ? 'Save changes' : 'Create ticket';
     saveButton.disabled = false;
+    exportTicketButton.hidden = !ticket;
     originalDraft = ticket ? draftSignature() : undefined;
 }
 
@@ -609,6 +618,8 @@ window.setInterval(() => {
     }
 }, 60_000);
 refreshButton.addEventListener('click', () => void refreshBoard());
+exportBoardButton.addEventListener('click', () => showExportDialog());
+exportTicketButton.addEventListener('click', () => showExportDialog(editedTicket?.key));
 newButton.addEventListener('click', async () => {
     if (!snapshot) return;
     const opening = ++detailRequest;

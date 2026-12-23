@@ -202,6 +202,7 @@ form footer { justify-content: flex-end; }
 .ticket-sources li, .ticket-links li { display: flex; align-items: start; gap: 5px; padding-block: 4px; }
 .source-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .source-open, .related-ticket { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+#export-path { overflow-wrap: anywhere; }
 .related-ticket { flex: 1; min-width: 0; }
 .relationships { display: grid; gap: 5px; min-width: 0; }
 .source-meta { color: var(--oc-muted, #adab9d); font-size: .82rem; }
