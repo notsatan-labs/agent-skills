@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createBoardServer } from '../service/main.ts';
+import { openTaskBoard } from '../service/task-board.ts';
+
+async function listen(server: Server) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return (server.address() as AddressInfo).port;
+}
+
+function close(server: Server) {
+    return new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+test('coverage retries reconcile only their reserved shift and leave later shifts independent', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'coverage-launch-'));
+    const directory = join(root, 'guest-data', 'cockpit');
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, 'cockpit.sqlite');
+    const headers = { authorization: 'Bearer dashboard', 'content-type': 'application/json' };
+    const id = '75ec63bb-9f48-4cfa-a5ec-477d0d7b6b21';
+    let now = Date.parse('2027-01-01T08:00:00Z');
+    t.mock.method(Date, 'now', () => now);
+    const input = {
+        id,
+        mode: 'business_hours',
+        starts_on: '2027-01-01',
+        starts_at_time: '09:00',
+        timezone: 'UTC',
+        ends_on: '2027-01-02',
+        ends_at_time: '17:00',
+    };
+    const target = { projectId: 'isolated-project', model: 'sample/model', prompt: 'hi' };
+    const config = join(directory, 'coverage-launcher.json');
+    writeFileSync(config, JSON.stringify(target));
+
+    let board = openTaskBoard(path, { now: () => new Date(now) });
+    let service = createBoardServer(board, 'dashboard', directory, 'reporter');
+    let origin = `http://127.0.0.1:${await listen(service)}`;
+    let hideReadback = true;
+    let rejectCreate = true;
+    let firstTask: object | undefined;
+    let secondTask: object | undefined;
+    const actions: string[] = [];
+    const desktop = createServer(async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        if (request.url === '/api/guests/cockpit/service/request') {
+            const health = await fetch(`${origin}/health`, { headers });
+            response.end(JSON.stringify({ status: health.status, body: await health.text() }));
+            return;
+        }
+        assert.equal(request.url, '/api/openchamber/control');
+        const { action, input: native } = JSON.parse(Buffer.concat(chunks).toString());
+        actions.push(action);
+        assert.equal(native.projectId, target.projectId);
+        if (action === 'schedule.create') {
+            assert.equal(native.prompt, target.prompt);
+            assert.equal(native.model, target.model);
+            const occurrence = Number(native.name.split(':').at(-1));
+            const saved = board.getCoverage(id).shifts[occurrence - 1];
+            assert.ok(saved.attempted_at);
+            if (rejectCreate) {
+                response.writeHead(404);
+                response.end(JSON.stringify({ error: 'Project not found' }));
+                return;
+            }
+            const task = {
+                id: `fixture-native-task-${occurrence}`,
+                name: native.name,
+                enabled: true,
+                schedule: { kind: 'once', date: native.once, time: native.time, timezone: 'UTC' },
+                execution: { prompt: native.prompt, providerID: 'sample', modelID: 'model' },
+                state: { nextRunAt: saved.starts_at },
+            };
+            if (occurrence === 1) {
+                firstTask = task;
+                request.socket.destroy();
+            } else {
+                secondTask = task;
+                response.end(JSON.stringify({ task, created: true }));
+            }
+            return;
+        }
+        assert.equal(action, 'schedule.list');
+        const tasks = [secondTask, hideReadback ? undefined : firstTask].filter(Boolean);
+        response.end(JSON.stringify({ tasks }));
+    });
+    const port = await listen(desktop);
+    writeFileSync(join(root, 'settings.json'), JSON.stringify({ desktopLocalPort: port }));
+    t.after(async () => {
+        await Promise.all([close(service), close(desktop)]);
+        board.close();
+        rmSync(root, { recursive: true, force: true });
+    });
+    function save(authorization = headers.authorization) {
+        return fetch(`${origin}/coverage`, {
+            method: 'POST',
+            headers: { ...headers, authorization },
+            body: JSON.stringify(input),
+        });
+    }
+    function arm(occurrence = 1) {
+        return fetch(`${origin}/coverage/${id}/shifts/${occurrence}`, { method: 'POST', headers });
+    }
+    assert.equal((await save('Bearer reporter')).status, 403);
+    assert.equal((await save()).status, 200);
+    assert.deepEqual(actions, []);
+    assert.equal((await arm()).status, 404);
+    assert.equal(board.getCoverage(id).shifts[0].attempted_at, null);
+    assert.ok(board.getCoverage(id).shifts[0].rejected_at);
+    rejectCreate = false;
+    assert.equal((await arm()).status, 503);
+    const unconfirmed = await (await fetch(`${origin}/coverage/${id}`, { headers })).json();
+    assert.equal(unconfirmed.shifts[0].native_task_id, null);
+    assert.deepEqual(actions, ['schedule.create', 'schedule.create', 'schedule.list']);
+    writeFileSync(config, JSON.stringify({ ...target, prompt: 'different instructions' }));
+    assert.equal((await arm(2)).status, 409);
+    assert.deepEqual(actions, ['schedule.create', 'schedule.create', 'schedule.list']);
+    writeFileSync(config, JSON.stringify(target));
+    assert.equal((await arm(2)).status, 200);
+    assert.equal(board.getCoverage(id).shifts[1].native_task_id, 'fixture-native-task-2');
+
+    await close(service);
+    board.close();
+    now = Date.parse('2027-01-02T01:00:00Z');
+    board = openTaskBoard(path, { now: () => new Date(now) });
+    service = createBoardServer(board, 'dashboard', directory, 'reporter');
+    origin = `http://127.0.0.1:${await listen(service)}`;
+    hideReadback = false;
+    unlinkSync(config);
+    const due = unconfirmed.shifts[0].starts_at;
+    Object.assign(firstTask ?? {}, {
+        enabled: false,
+        state: { lastScheduledFor: due, lastRunAt: due + 1000 },
+    });
+    const recovered = await arm();
+    assert.equal(recovered.status, 200);
+    const saved = await recovered.json();
+    assert.equal(saved.shifts[0].native_task_id, 'fixture-native-task-1');
+    assert.equal(saved.shifts[0].last_scheduled_for, due);
+    assert.equal(saved.shifts[0].next_run_at, null);
+    assert.equal((await arm()).status, 200);
+    assert.deepEqual(actions, [
+        'schedule.create',
+        'schedule.create',
+        'schedule.list',
+        'schedule.create',
+        'schedule.list',
+        'schedule.list',
+    ]);
+});

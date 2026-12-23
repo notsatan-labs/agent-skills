@@ -13,6 +13,7 @@ import type {
     TicketComments,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
+import { prepareCoverageStore } from './coverage-store.ts';
 import {
     parseReportObservation,
     prepareOnCallReports,
@@ -40,6 +41,7 @@ const MIGRATIONS = [
     'ticket-comments.sql',
     'on-call-reports.sql',
     'report-observation.sql',
+    'coverage.sql',
 ];
 
 type CommentBoard = 'task' | 'on_call';
@@ -143,6 +145,11 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const sessions = prepareTicketSessions(database);
     const comments = prepareTicketComments(database);
     const reports = prepareOnCallReports(database);
+    const coverage = prepareCoverageStore(
+        database,
+        (operation) => transact(database, 'BEGIN IMMEDIATE', operation),
+        () => now().getTime(),
+    );
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -363,6 +370,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     }
 
     return {
+        ...coverage,
         onCallSnapshot(input: Record<string, unknown> = {}) {
             return transact(database, 'BEGIN', () => reports.snapshot(input));
         },

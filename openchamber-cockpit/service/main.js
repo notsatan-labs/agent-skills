@@ -1,7 +1,18 @@
 // service/main.ts
 import { randomBytes, randomUUID as randomUUID3, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute, join as join3 } from "node:path";
+import { isAbsolute, join as join4 } from "node:path";
+
+// service/coverage-launch.ts
+import { readFile as readFile2 } from "node:fs/promises";
+import { join as join2 } from "node:path";
+
+// service/desktop-control.ts
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Agent, request } from "node:http";
+import { createConnection } from "node:net";
+import { dirname, join } from "node:path";
 
 // service/task-board-error.ts
 var TaskBoardError = class extends Error {
@@ -11,6 +22,353 @@ var TaskBoardError = class extends Error {
     this.status = status;
   }
 };
+
+// service/desktop-control.ts
+var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler.";
+var LAUNCHER_UNCONFIRMED = "Could not confirm the native coverage launcher.";
+var MAX_RESPONSE_BYTES = 128e3;
+var MAX_SCHEDULE_LIST_BYTES = 4 * 1024 * 1024;
+var LAUNCHER_LEAD_TIME_MS = 15e3;
+var DesktopResponseError = class extends Error {
+  status;
+  detail;
+  constructor(status, detail) {
+    super("Desktop did not accept the request.");
+    this.status = status;
+    this.detail = detail;
+  }
+};
+var NativeLauncherRejectedError = class extends TaskBoardError {
+};
+function record(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value;
+  }
+}
+function object(value) {
+  const result = record(value);
+  if (result) return result;
+  throw new Error("Expected a JSON object.");
+}
+async function getDesktopPort(directory) {
+  const settings = join(dirname(dirname(directory)), "settings.json");
+  const override = await readFile(join(directory, "desktop-control.json"), "utf8").catch(
+    (error) => {
+      if (error.code !== "ENOENT") throw error;
+      return void 0;
+    }
+  );
+  const port = override === void 0 ? object(JSON.parse(await readFile(settings, "utf8"))).desktopLocalPort : object(JSON.parse(override)).port;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new TaskBoardError("The Desktop port must be a whole number from 1 to 65535.", 503);
+  }
+  return port;
+}
+function desktopPost(agent, port, path, input, timeout = 2500, responseLimit = MAX_RESPONSE_BYTES) {
+  const body = JSON.stringify(input);
+  return new Promise((resolve, reject) => {
+    const call = request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: "POST",
+        agent,
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body)
+        },
+        signal: AbortSignal.timeout(timeout)
+      },
+      async (response) => {
+        response.on("error", reject);
+        try {
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of response) {
+            size += chunk.length;
+            if (size > responseLimit)
+              throw new Error("The Desktop response is too large.");
+            chunks.push(chunk);
+          }
+          const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (response.statusCode !== 200)
+            throw new DesktopResponseError(response.statusCode, record(data)?.error);
+          resolve(object(data));
+        } catch (error) {
+          reject(error);
+        }
+      }
+    );
+    call.once("error", reject);
+    call.end(body);
+  });
+}
+async function verifiedControl(directory, instanceId, action, input, onWrite) {
+  let writeAttempted = false;
+  async function check(port) {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const socket = createConnection({ host: "127.0.0.1", port });
+    let assigned = false;
+    agent.createConnection = (_options, callback) => {
+      if (!assigned) {
+        assigned = true;
+        return socket;
+      }
+      queueMicrotask(() => callback?.(new Error("The verified connection closed."), socket));
+      return void 0;
+    };
+    try {
+      const probe = await desktopPost(agent, port, "/api/guests/cockpit/service/request", {
+        method: "GET",
+        path: "/health"
+      });
+      if (probe.status !== 200 || typeof probe.body !== "string" || object(JSON.parse(probe.body)).instance_id !== instanceId) {
+        throw new TaskBoardError(
+          "This port does not identify the Desktop running the extension.",
+          503
+        );
+      }
+      if (action === "schedule.create") {
+        writeAttempted = true;
+        onWrite?.();
+      }
+      return await desktopPost(
+        agent,
+        port,
+        "/api/openchamber/control",
+        { action, input },
+        action === "schedule.status" ? 2500 : 8e3,
+        action === "schedule.list" ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES
+      );
+    } finally {
+      agent.destroy();
+    }
+  }
+  try {
+    const port = await getDesktopPort(directory);
+    try {
+      return await check(port);
+    } catch (error) {
+      if (writeAttempted) throw error;
+      const current = await getDesktopPort(directory);
+      if (current === port) throw error;
+      return await check(current);
+    }
+  } catch (error) {
+    if (error instanceof TaskBoardError) throw error;
+    if (action === "schedule.create" && writeAttempted && error instanceof DesktopResponseError) {
+      const { status, detail } = error;
+      if (status === 404 && detail === "Project not found")
+        throw new NativeLauncherRejectedError(
+          "Desktop could not find the launcher project.",
+          404
+        );
+      if (status === 400 && typeof detail === "string" && detail.startsWith("unknown model: "))
+        throw new NativeLauncherRejectedError(
+          "Desktop does not recognize the launcher model.",
+          400
+        );
+    }
+    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
+  }
+}
+async function desktopSchedulerStatus(directory, instanceId) {
+  const data = await verifiedControl(directory, instanceId, "schedule.status", {});
+  const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
+  if (!counts.every(
+    (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+  )) {
+    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
+  }
+  return { available: true };
+}
+function launcherPromptDigest(prompt) {
+  return createHash("sha256").update(prompt).digest("hex");
+}
+function exactText(value, limit) {
+  return typeof value === "string" && value.length > 0 && value.length <= limit && value.trim() === value && !value.includes("\0");
+}
+function validateLauncherStart(startsAt) {
+  if (!Number.isSafeInteger(startsAt) || startsAt <= Date.now() + LAUNCHER_LEAD_TIME_MS || startsAt % 6e4 !== 0 || startsAt >= 2534023008e5) {
+    throw new TaskBoardError("Choose a whole-minute launcher start more than 15 seconds away.");
+  }
+}
+function coverageLauncherTarget(input) {
+  const { projectId, model, prompt } = record(input) ?? {};
+  if (!exactText(projectId, 1024) || !exactText(prompt, 2e4))
+    throw new TaskBoardError("The coverage launcher needs a valid project and prompt.");
+  if (!exactText(model, 1024) || !/^[^/\s]+\/\S+$/.test(model))
+    throw new TaskBoardError("Choose a native model for the coverage launcher.");
+  return { projectId, model, prompt };
+}
+function oneTimeFields(startsAt) {
+  const when = new Date(startsAt).toISOString();
+  return { once: when.slice(0, 10), time: when.slice(11, 16), timezone: "UTC" };
+}
+async function scheduleCoverageLauncher(directory, instanceId, launcher, persistence) {
+  const { projectId, model, prompt } = coverageLauncherTarget(launcher);
+  const { name, startsAt } = launcher;
+  if (!exactText(name, 80)) throw new TaskBoardError("The coverage launcher needs a valid name.");
+  validateLauncherStart(startsAt);
+  let attempted = false;
+  let writtenId;
+  try {
+    const created = await verifiedControl(
+      directory,
+      instanceId,
+      "schedule.create",
+      {
+        projectId,
+        name,
+        model,
+        prompt,
+        ...oneTimeFields(startsAt),
+        permissionAutoAccept: false
+      },
+      () => {
+        validateLauncherStart(startsAt);
+        persistence?.claim();
+        attempted = true;
+      }
+    );
+    const id = record(created.task)?.id;
+    writtenId = typeof id === "string" && id ? id : null;
+  } catch (error) {
+    if (!attempted || error instanceof TaskBoardError && error.status !== 503) throw error;
+  }
+  if (writtenId !== void 0) persistence?.acknowledge(writtenId);
+  return readCoverageLauncher(
+    directory,
+    instanceId,
+    {
+      ...launcher,
+      promptDigest: launcherPromptDigest(prompt)
+    },
+    writtenId
+  );
+}
+async function readCoverageLauncher(directory, instanceId, {
+  projectId,
+  name,
+  model,
+  promptDigest,
+  startsAt
+}, writtenId) {
+  const modelSplit = model.indexOf("/");
+  const { once, time, timezone } = oneTimeFields(startsAt);
+  try {
+    const result = await verifiedControl(directory, instanceId, "schedule.list", { projectId });
+    if (!Array.isArray(result.tasks)) throw new Error("Native schedule list is missing.");
+    const matches = result.tasks.map(record).filter((task2) => task2?.name === name);
+    const task = matches.length === 1 ? matches[0] : void 0;
+    const schedule = record(task?.schedule);
+    const execution = record(task?.execution);
+    const state = record(task?.state);
+    if (typeof task?.id === "string" && task.id && (writtenId === void 0 || task.id === writtenId) && !task.targetSessionId && !task.runInWorktree && !task.loopFile && schedule?.kind === "once" && schedule.date === once && schedule.time === time && schedule.timezone === timezone && typeof execution?.prompt === "string" && launcherPromptDigest(execution.prompt) === promptDigest && !execution.check && !execution.checkOnChange && !execution.permissionAutoAccept && !execution.useDefaults && !execution.agent && !execution.variant && !execution.goalEnabled && execution.providerID === model.slice(0, modelSplit) && execution.modelID === model.slice(modelSplit + 1)) {
+      if (task.enabled === true && state?.nextRunAt === startsAt)
+        return { taskId: task.id, nextRunAt: startsAt };
+      if (startsAt <= Date.now() && state?.lastScheduledFor === startsAt && typeof state.lastRunAt === "number" && Number.isFinite(state.lastRunAt)) {
+        return { taskId: task.id, nextRunAt: null, lastScheduledFor: startsAt };
+      }
+    }
+  } catch {
+  }
+  throw new TaskBoardError(LAUNCHER_UNCONFIRMED, 503);
+}
+
+// service/coverage-launch.ts
+async function configuredLauncher(directory) {
+  try {
+    const raw = await readFile2(join2(directory, "coverage-launcher.json"), "utf8");
+    const target = coverageLauncherTarget(JSON.parse(raw));
+    return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
+  } catch (error) {
+    if (error instanceof TaskBoardError) throw error;
+    throw new TaskBoardError("The native coverage launcher is not configured.", 503);
+  }
+}
+function coverageSnapshot({
+  prompt_digest: _digest,
+  ...window
+}) {
+  return window;
+}
+async function reserveCoverage(board, directory, input) {
+  if (typeof input.id !== "string")
+    throw new TaskBoardError("A valid coverage reservation ID is required.");
+  if (input.repeat !== void 0 && input.repeat !== false)
+    throw new TaskBoardError("Repeating coverage is not available yet.");
+  let target;
+  try {
+    const saved = board.getCoverage(input.id);
+    target = {
+      projectId: saved.project_id,
+      model: saved.model,
+      promptDigest: saved.prompt_digest
+    };
+  } catch (error) {
+    if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
+    target = await configuredLauncher(directory);
+  }
+  return coverageSnapshot(board.reserveCoverage(input.id, input, target));
+}
+async function armCoverageShift(board, directory, instanceId, id, occurrence) {
+  const window = board.getCoverage(id);
+  const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
+  if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
+  if (!shift.native_task_id) {
+    const launcher = {
+      projectId: window.project_id,
+      model: window.model,
+      promptDigest: window.prompt_digest,
+      name: `On-Call launcher \xB7 ${window.id}:${window.revision}:${shift.occurrence}`,
+      startsAt: shift.starts_at
+    };
+    if (shift.attempted_at !== null) {
+      const receipt = await readCoverageLauncher(
+        directory,
+        instanceId,
+        launcher,
+        shift.acknowledged ? shift.acknowledged_task_id : void 0
+      );
+      board.confirmCoverageLauncher(shift.id, receipt);
+    } else {
+      const target = await configuredLauncher(directory);
+      if (target.projectId !== launcher.projectId || target.model !== launcher.model || target.promptDigest !== launcher.promptDigest) {
+        throw new TaskBoardError(
+          "The configured launcher changed after this coverage was reserved.",
+          409
+        );
+      }
+      try {
+        const receipt = await scheduleCoverageLauncher(
+          directory,
+          instanceId,
+          { ...launcher, prompt: target.prompt },
+          {
+            claim() {
+              if (!board.claimCoverageLauncher(shift.id))
+                throw new TaskBoardError(
+                  "This native launcher is already being confirmed.",
+                  409
+                );
+            },
+            acknowledge(taskId) {
+              board.noteCoverageAcknowledgment(shift.id, taskId);
+            }
+          }
+        );
+        board.confirmCoverageLauncher(shift.id, receipt);
+      } catch (error) {
+        if (error instanceof NativeLauncherRejectedError)
+          board.rejectCoverageLauncher(shift.id);
+        throw error;
+      }
+    }
+  }
+  return coverageSnapshot(board.getCoverage(id));
+}
 
 // service/coverage-plan.ts
 var DAY = 864e5;
@@ -71,7 +429,7 @@ function minuteOnDay(clock, day, time) {
       "This coverage time is skipped or repeated in the saved timezone."
     );
   }
-  return { day, instant: matches[0] };
+  return { day, time, instant: matches[0] };
 }
 function* coverageShifts(plan) {
   if (plan.mode === "continuous") {
@@ -95,10 +453,13 @@ function planCoverage(input, now) {
   if (input.starts_now !== void 0 && typeof input.starts_now !== "boolean") {
     throw new TaskBoardError("Start now must be true or false.");
   }
+  if (input.repeat !== void 0 && input.repeat !== false) {
+    throw new TaskBoardError("Repeating coverage is not available yet.");
+  }
   const clock = coverageClock(input.timezone);
   const end = minuteOnDay(clock, input.ends_on, input.ends_at_time);
   const nextMinute = Math.ceil((now + MINUTE) / MINUTE) * MINUTE;
-  const start = input.starts_now ? { day: wallClock(clock, nextMinute).day, instant: nextMinute } : minuteOnDay(clock, input.starts_on, input.starts_at_time);
+  const start = input.starts_now ? { ...wallClock(clock, nextMinute), instant: nextMinute } : minuteOnDay(clock, input.starts_on, input.starts_at_time);
   if (start.instant <= now || start.instant >= end.instant || start.day > end.day) {
     throw new TaskBoardError("Coverage must start in the future and end after it starts.");
   }
@@ -107,6 +468,8 @@ function planCoverage(input, now) {
     timezone: clock.resolvedOptions().timeZone,
     starts_on: start.day,
     ends_on: end.day,
+    starts_at_time: start.time,
+    ends_at_time: end.time,
     starts_at: start.instant,
     ends_at: end.instant
   };
@@ -116,128 +479,6 @@ function planCoverage(input, now) {
     throw new TaskBoardError("Start now needs to begin within the chosen On-Call hours.");
   }
   return { ...plan, first_shift: first.value };
-}
-
-// service/desktop-control.ts
-import { readFile } from "node:fs/promises";
-import { Agent, request } from "node:http";
-import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
-var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler.";
-var MAX_RESPONSE_BYTES = 128e3;
-function object(value) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value;
-  }
-  throw new Error("Expected a JSON object.");
-}
-async function getDesktopPort(directory) {
-  const settings = join(dirname(dirname(directory)), "settings.json");
-  const override = await readFile(join(directory, "desktop-control.json"), "utf8").catch(
-    (error) => {
-      if (error.code !== "ENOENT") throw error;
-      return void 0;
-    }
-  );
-  const port = override === void 0 ? object(JSON.parse(await readFile(settings, "utf8"))).desktopLocalPort : object(JSON.parse(override)).port;
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new TaskBoardError("The Desktop port must be a whole number from 1 to 65535.", 503);
-  }
-  return port;
-}
-function desktopPost(agent, port, path, input) {
-  const body = JSON.stringify(input);
-  return new Promise((resolve, reject) => {
-    const call = request(
-      {
-        hostname: "127.0.0.1",
-        port,
-        path,
-        method: "POST",
-        agent,
-        headers: {
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(body)
-        },
-        signal: AbortSignal.timeout(2500)
-      },
-      async (response) => {
-        response.on("error", reject);
-        try {
-          if (response.statusCode !== 200) {
-            response.resume();
-            throw new Error("Desktop did not accept the request.");
-          }
-          const chunks = [];
-          let size = 0;
-          for await (const chunk of response) {
-            size += chunk.length;
-            if (size > MAX_RESPONSE_BYTES)
-              throw new Error("The Desktop response is too large.");
-            chunks.push(chunk);
-          }
-          resolve(object(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
-        } catch (error) {
-          reject(error);
-        }
-      }
-    );
-    call.once("error", reject);
-    call.end(body);
-  });
-}
-async function desktopSchedulerStatus(directory, instanceId) {
-  async function check(port) {
-    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    const socket = createConnection({ host: "127.0.0.1", port });
-    let assigned = false;
-    agent.createConnection = (_options, callback) => {
-      if (!assigned) {
-        assigned = true;
-        return socket;
-      }
-      queueMicrotask(() => callback?.(new Error("The verified connection closed."), socket));
-      return void 0;
-    };
-    try {
-      const probe = await desktopPost(agent, port, "/api/guests/cockpit/service/request", {
-        method: "GET",
-        path: "/health"
-      });
-      if (probe.status !== 200 || typeof probe.body !== "string" || object(JSON.parse(probe.body)).instance_id !== instanceId) {
-        throw new TaskBoardError(
-          "This port does not identify the Desktop running the extension.",
-          503
-        );
-      }
-      const data = await desktopPost(agent, port, "/api/openchamber/control", {
-        action: "schedule.status",
-        input: {}
-      });
-      const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
-      if (!counts.every(
-        (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0
-      )) {
-        throw new Error("The native scheduler status could not be read.");
-      }
-      return { available: true };
-    } finally {
-      agent.destroy();
-    }
-  }
-  try {
-    const port = await getDesktopPort(directory);
-    try {
-      return await check(port);
-    } catch (error) {
-      const current = await getDesktopPort(directory);
-      if (current === port) throw error;
-      return await check(current);
-    }
-  } catch (error) {
-    if (error instanceof TaskBoardError) throw error;
-    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
-  }
 }
 
 // service/reporting-address.ts
@@ -252,10 +493,10 @@ import {
   rmSync,
   writeFileSync
 } from "node:fs";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 var MAX_ADDRESS_BYTES = 256;
 function reportingFile(directory) {
-  return join2(directory, "reporting.json");
+  return join3(directory, "reporting.json");
 }
 function publishReportingAddress(file, port, token) {
   const temporary = `${file}.${randomUUID()}`;
@@ -302,6 +543,175 @@ function parseTicketId(value) {
   const match = /^CPK[:-]([1-9]\d*)$/i.exec(value.trim());
   const id = Number(match?.[1]);
   return Number.isSafeInteger(id) ? id : null;
+}
+
+// service/coverage-store.ts
+var MAX_DAILY_SHIFTS = 366;
+function prepareCoverageStore(database, write, now) {
+  const readWindow = database.prepare(`
+        SELECT id, revision, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time,
+            starts_at, ends_at, project_id, model, prompt_digest, request_fields
+        FROM coverage_windows WHERE id = ? ORDER BY revision DESC LIMIT 1
+    `);
+  const readShifts = database.prepare(`
+        SELECT id, occurrence, starts_at, ends_at, attempted_at, rejected_at, acknowledged,
+            acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for
+        FROM coverage_shifts WHERE window_id = ? AND window_revision = ? ORDER BY occurrence
+    `);
+  const overlap = database.prepare(`
+        SELECT id FROM coverage_windows WHERE starts_at < ? AND ends_at > ? LIMIT 1
+    `);
+  const insertWindow = database.prepare(`
+        INSERT INTO coverage_windows (
+            id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+  const insertShift = database.prepare(`
+        INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at)
+        VALUES (?, 1, ?, ?, ?)
+    `);
+  const markAttempted = database.prepare(`
+        UPDATE coverage_shifts SET attempted_at = ? WHERE id = ? AND attempted_at IS NULL
+    `);
+  const markRejected = database.prepare(`
+        UPDATE coverage_shifts SET attempted_at = NULL, rejected_at = ?
+        WHERE id = ? AND attempted_at IS NOT NULL AND acknowledged = 0 AND native_task_id IS NULL
+    `);
+  const saveAcknowledgment = database.prepare(`
+        UPDATE coverage_shifts SET acknowledged = 1, acknowledged_task_id = ?
+        WHERE id = ? AND attempted_at IS NOT NULL AND acknowledged = 0
+            AND (native_task_id IS NULL OR native_task_id = ?)
+    `);
+  const markConfirmed = database.prepare(`
+        UPDATE coverage_shifts SET native_task_id = ?, next_run_at = ?, last_scheduled_for = ?
+        WHERE id = ? AND starts_at = ? AND attempted_at IS NOT NULL AND native_task_id IS NULL
+            AND (acknowledged = 0 OR acknowledged_task_id = ?)
+    `);
+  const readReceipt = database.prepare(
+    "SELECT native_task_id, next_run_at, last_scheduled_for FROM coverage_shifts WHERE id = ?"
+  );
+  const bumpRevision = database.prepare(
+    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
+  );
+  function getCoverage(id) {
+    const row = readWindow.get(id);
+    if (!row) throw new TaskBoardError("Coverage window not found.", 404);
+    const { request_fields: _request, ...window } = row;
+    const shifts = readShifts.all(id, window.revision);
+    return { ...window, shifts };
+  }
+  return {
+    getCoverage,
+    reserveCoverage(id, input, target) {
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
+        throw new TaskBoardError("A valid coverage reservation ID is required.");
+      const requestFields = JSON.stringify([
+        input.mode,
+        input.timezone,
+        input.ends_on,
+        input.ends_at_time,
+        input.starts_now ?? false,
+        ...input.starts_now === true ? [] : [input.starts_on, input.starts_at_time],
+        target.projectId,
+        target.model,
+        target.promptDigest
+      ]);
+      return write(() => {
+        const priorWindow = readWindow.get(id);
+        if (priorWindow) {
+          if (priorWindow.request_fields !== requestFields)
+            throw new TaskBoardError(
+              "This coverage reservation already has different settings.",
+              409
+            );
+          return getCoverage(id);
+        }
+        const window = planCoverage(input, now());
+        if (overlap.get(window.ends_at, window.starts_at))
+          throw new TaskBoardError(
+            "A coverage window is already reserved for this time.",
+            409
+          );
+        insertWindow.run(
+          id,
+          requestFields,
+          window.mode,
+          window.timezone,
+          window.starts_on,
+          window.starts_at_time,
+          window.ends_on,
+          window.ends_at_time,
+          window.starts_at,
+          window.ends_at,
+          target.projectId,
+          target.model,
+          target.promptDigest
+        );
+        let occurrence = 0;
+        for (const shift of coverageShifts(window)) {
+          if (occurrence === MAX_DAILY_SHIFTS)
+            throw new TaskBoardError(
+              "Reserve at most 366 daily coverage shifts at a time."
+            );
+          insertShift.run(id, ++occurrence, shift.starts_at, shift.ends_at);
+        }
+        bumpRevision.run();
+        return getCoverage(id);
+      });
+    },
+    claimCoverageLauncher(shiftId) {
+      return write(() => {
+        const claimed = markAttempted.run(now(), shiftId).changes === 1;
+        if (claimed) bumpRevision.run();
+        return claimed;
+      });
+    },
+    rejectCoverageLauncher(shiftId) {
+      write(() => {
+        if (markRejected.run(now(), shiftId).changes === 1) bumpRevision.run();
+      });
+    },
+    noteCoverageAcknowledgment(shiftId, taskId) {
+      write(() => {
+        if (saveAcknowledgment.run(taskId, shiftId, taskId).changes !== 1)
+          throw new TaskBoardError(
+            "The native acknowledgment does not match the saved shift.",
+            409
+          );
+        bumpRevision.run();
+      });
+    },
+    confirmCoverageLauncher(shiftId, { taskId, nextRunAt, lastScheduledFor = null }) {
+      const scheduledFor = nextRunAt ?? lastScheduledFor;
+      if (!taskId || scheduledFor === null || !Number.isSafeInteger(scheduledFor))
+        throw new TaskBoardError(
+          "The native launcher has no confirmed scheduled time.",
+          409
+        );
+      return write(() => {
+        const confirmed = markConfirmed.run(
+          taskId,
+          nextRunAt,
+          lastScheduledFor,
+          shiftId,
+          scheduledFor,
+          taskId
+        ).changes === 1;
+        if (confirmed) {
+          bumpRevision.run();
+          return true;
+        }
+        const saved = readReceipt.get(shiftId);
+        if (saved?.native_task_id === taskId && saved.next_run_at === nextRunAt && saved.last_scheduled_for === lastScheduledFor)
+          return false;
+        throw new TaskBoardError(
+          "The native launcher does not match the saved shift.",
+          409
+        );
+      });
+    }
+  };
 }
 
 // service/on-call-reports.ts
@@ -1052,7 +1462,8 @@ var MIGRATIONS = [
   "ticket-sessions.sql",
   "ticket-comments.sql",
   "on-call-reports.sql",
-  "report-observation.sql"
+  "report-observation.sql",
+  "coverage.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -1133,6 +1544,11 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const sessions = prepareTicketSessions(database);
   const comments = prepareTicketComments(database);
   const reports = prepareOnCallReports(database);
+  const coverage = prepareCoverageStore(
+    database,
+    (operation) => transact(database, "BEGIN IMMEDIATE", operation),
+    () => now().getTime()
+  );
   const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -1328,6 +1744,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     return readLanes.all().map(({ id, name }) => ({ id, name }));
   }
   return {
+    ...coverage,
     onCallSnapshot(input = {}) {
       return transact(database, "BEGIN", () => reports.snapshot(input));
     },
@@ -1693,6 +2110,8 @@ function createBoardServer(board, token, directory, reportingToken) {
       const agentTicket = /^\/agent\/tickets\/([^/]+)$/.exec(path);
       const lane = /^\/lanes\/([^/]+)$/.exec(path);
       const sprint = /^\/sprints\/(\d+)$/.exec(path);
+      const coverage = /^\/coverage\/([0-9a-f-]{36})$/.exec(path);
+      const coverageShift = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)$/.exec(path);
       if (request2.method === "POST" && path === "/agent/attach-chat") {
         const caller = reportingSession(request2);
         const { cpk } = await readTicket(request2);
@@ -1740,6 +2159,22 @@ function createBoardServer(board, token, directory, reportingToken) {
         respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
       } else if (request2.method === "POST" && path === "/coverage/preview") {
         respond(response, 200, planCoverage(await readTicket(request2), Date.now()));
+      } else if (request2.method === "POST" && (path === "/coverage" || coverageShift)) {
+        if (!directory || !isAbsolute(directory))
+          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        respond(
+          response,
+          200,
+          coverageShift ? await armCoverageShift(
+            board,
+            directory,
+            instanceId,
+            coverageShift[1],
+            Number(coverageShift[2])
+          ) : await reserveCoverage(board, directory, await readTicket(request2))
+        );
+      } else if (request2.method === "GET" && coverage) {
+        respond(response, 200, coverageSnapshot(board.getCoverage(coverage[1])));
       } else if (request2.method === "GET" && path === "/on-call-board") {
         const limit = url.searchParams.get("limit");
         respond(
@@ -1827,7 +2262,7 @@ function createBoardServer(board, token, directory, reportingToken) {
   });
 }
 function startBoardService(directory, port, token) {
-  const board = openTaskBoard(join3(directory, "cockpit.sqlite"));
+  const board = openTaskBoard(join4(directory, "cockpit.sqlite"));
   const reportingToken = randomBytes(32).toString("hex");
   const file = reportingFile(directory);
   const server = createBoardServer(board, token, directory, reportingToken);

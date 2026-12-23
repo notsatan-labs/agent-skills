@@ -1,0 +1,122 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+    coverageLauncherTarget,
+    launcherPromptDigest,
+    NativeLauncherRejectedError,
+    readCoverageLauncher,
+    scheduleCoverageLauncher,
+} from './desktop-control.ts';
+import type { openTaskBoard } from './task-board.ts';
+import { TaskBoardError } from './task-board-error.ts';
+
+type Board = ReturnType<typeof openTaskBoard>;
+
+async function configuredLauncher(directory: string) {
+    try {
+        const raw = await readFile(join(directory, 'coverage-launcher.json'), 'utf8');
+        const target = coverageLauncherTarget(JSON.parse(raw));
+        return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
+    } catch (error) {
+        if (error instanceof TaskBoardError) throw error;
+        throw new TaskBoardError('The native coverage launcher is not configured.', 503);
+    }
+}
+
+export function coverageSnapshot({
+    prompt_digest: _digest,
+    ...window
+}: ReturnType<Board['getCoverage']>) {
+    return window;
+}
+
+export async function reserveCoverage(
+    board: Board,
+    directory: string,
+    input: Record<string, unknown>,
+) {
+    if (typeof input.id !== 'string')
+        throw new TaskBoardError('A valid coverage reservation ID is required.');
+    if (input.repeat !== undefined && input.repeat !== false)
+        throw new TaskBoardError('Repeating coverage is not available yet.');
+    let target: Parameters<Board['reserveCoverage']>[2];
+    try {
+        const saved = board.getCoverage(input.id);
+        target = {
+            projectId: saved.project_id,
+            model: saved.model,
+            promptDigest: saved.prompt_digest,
+        };
+    } catch (error) {
+        if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
+        target = await configuredLauncher(directory);
+    }
+    return coverageSnapshot(board.reserveCoverage(input.id, input, target));
+}
+
+export async function armCoverageShift(
+    board: Board,
+    directory: string,
+    instanceId: string,
+    id: string,
+    occurrence: number,
+) {
+    const window = board.getCoverage(id);
+    const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
+    if (!shift) throw new TaskBoardError('Coverage shift not found.', 404);
+    if (!shift.native_task_id) {
+        const launcher = {
+            projectId: window.project_id,
+            model: window.model,
+            promptDigest: window.prompt_digest,
+            name: `On-Call launcher · ${window.id}:${window.revision}:${shift.occurrence}`,
+            startsAt: shift.starts_at,
+        };
+        if (shift.attempted_at !== null) {
+            const receipt = await readCoverageLauncher(
+                directory,
+                instanceId,
+                launcher,
+                shift.acknowledged ? shift.acknowledged_task_id : undefined,
+            );
+            board.confirmCoverageLauncher(shift.id, receipt);
+        } else {
+            const target = await configuredLauncher(directory);
+            if (
+                target.projectId !== launcher.projectId ||
+                target.model !== launcher.model ||
+                target.promptDigest !== launcher.promptDigest
+            ) {
+                throw new TaskBoardError(
+                    'The configured launcher changed after this coverage was reserved.',
+                    409,
+                );
+            }
+            try {
+                const receipt = await scheduleCoverageLauncher(
+                    directory,
+                    instanceId,
+                    { ...launcher, prompt: target.prompt },
+                    {
+                        claim() {
+                            if (!board.claimCoverageLauncher(shift.id))
+                                throw new TaskBoardError(
+                                    'This native launcher is already being confirmed.',
+                                    409,
+                                );
+                        },
+                        acknowledge(taskId) {
+                            board.noteCoverageAcknowledgment(shift.id, taskId);
+                        },
+                    },
+                );
+                board.confirmCoverageLauncher(shift.id, receipt);
+            } catch (error) {
+                if (error instanceof NativeLauncherRejectedError)
+                    board.rejectCoverageLauncher(shift.id);
+                throw error;
+            }
+        }
+    }
+    return coverageSnapshot(board.getCoverage(id));
+}

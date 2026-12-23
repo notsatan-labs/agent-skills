@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
+import { armCoverageShift, coverageSnapshot, reserveCoverage } from './coverage-launch.ts';
 import { planCoverage } from './coverage-plan.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
 import {
@@ -113,6 +114,8 @@ export function createBoardServer(
             const agentTicket = /^\/agent\/tickets\/([^/]+)$/.exec(path);
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
+            const coverage = /^\/coverage\/([0-9a-f-]{36})$/.exec(path);
+            const coverageShift = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)$/.exec(path);
             if (request.method === 'POST' && path === '/agent/attach-chat') {
                 const caller = reportingSession(request);
                 const { cpk } = await readTicket(request);
@@ -160,6 +163,24 @@ export function createBoardServer(
                 respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
             } else if (request.method === 'POST' && path === '/coverage/preview') {
                 respond(response, 200, planCoverage(await readTicket(request), Date.now()));
+            } else if (request.method === 'POST' && (path === '/coverage' || coverageShift)) {
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                respond(
+                    response,
+                    200,
+                    coverageShift
+                        ? await armCoverageShift(
+                              board,
+                              directory,
+                              instanceId,
+                              coverageShift[1],
+                              Number(coverageShift[2]),
+                          )
+                        : await reserveCoverage(board, directory, await readTicket(request)),
+                );
+            } else if (request.method === 'GET' && coverage) {
+                respond(response, 200, coverageSnapshot(board.getCoverage(coverage[1])));
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');
                 respond(

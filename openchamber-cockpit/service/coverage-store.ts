@@ -1,0 +1,221 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { type CoveragePlan, coverageShifts, planCoverage } from './coverage-plan.ts';
+import { TaskBoardError } from './task-board-error.ts';
+
+// Every daily occurrence is a native task and is returned with its reservation state.
+const MAX_DAILY_SHIFTS = 366;
+
+interface LauncherTarget {
+    projectId: string;
+    model: string;
+    promptDigest: string;
+}
+
+interface CoverageReceipt {
+    taskId: string;
+    nextRunAt: number | null;
+    lastScheduledFor?: number | null;
+}
+
+interface SavedCoverageWindow extends CoveragePlan {
+    id: string;
+    revision: number;
+    project_id: string;
+    model: string;
+    prompt_digest: string;
+}
+
+interface SavedCoverageShift {
+    id: number;
+    occurrence: number;
+    starts_at: number;
+    ends_at: number;
+    attempted_at: number | null;
+    rejected_at: number | null;
+    acknowledged: 0 | 1;
+    acknowledged_task_id: string | null;
+    native_task_id: string | null;
+    next_run_at: number | null;
+    last_scheduled_for: number | null;
+}
+
+export function prepareCoverageStore(
+    database: DatabaseSync,
+    write: <T>(operation: () => T) => T,
+    now: () => number,
+) {
+    const readWindow = database.prepare(`
+        SELECT id, revision, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time,
+            starts_at, ends_at, project_id, model, prompt_digest, request_fields
+        FROM coverage_windows WHERE id = ? ORDER BY revision DESC LIMIT 1
+    `);
+    const readShifts = database.prepare(`
+        SELECT id, occurrence, starts_at, ends_at, attempted_at, rejected_at, acknowledged,
+            acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for
+        FROM coverage_shifts WHERE window_id = ? AND window_revision = ? ORDER BY occurrence
+    `);
+    const overlap = database.prepare(`
+        SELECT id FROM coverage_windows WHERE starts_at < ? AND ends_at > ? LIMIT 1
+    `);
+    const insertWindow = database.prepare(`
+        INSERT INTO coverage_windows (
+            id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertShift = database.prepare(`
+        INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at)
+        VALUES (?, 1, ?, ?, ?)
+    `);
+    const markAttempted = database.prepare(`
+        UPDATE coverage_shifts SET attempted_at = ? WHERE id = ? AND attempted_at IS NULL
+    `);
+    const markRejected = database.prepare(`
+        UPDATE coverage_shifts SET attempted_at = NULL, rejected_at = ?
+        WHERE id = ? AND attempted_at IS NOT NULL AND acknowledged = 0 AND native_task_id IS NULL
+    `);
+    const saveAcknowledgment = database.prepare(`
+        UPDATE coverage_shifts SET acknowledged = 1, acknowledged_task_id = ?
+        WHERE id = ? AND attempted_at IS NOT NULL AND acknowledged = 0
+            AND (native_task_id IS NULL OR native_task_id = ?)
+    `);
+    const markConfirmed = database.prepare(`
+        UPDATE coverage_shifts SET native_task_id = ?, next_run_at = ?, last_scheduled_for = ?
+        WHERE id = ? AND starts_at = ? AND attempted_at IS NOT NULL AND native_task_id IS NULL
+            AND (acknowledged = 0 OR acknowledged_task_id = ?)
+    `);
+    const readReceipt = database.prepare(
+        'SELECT native_task_id, next_run_at, last_scheduled_for FROM coverage_shifts WHERE id = ?',
+    );
+    const bumpRevision = database.prepare(
+        'UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1',
+    );
+
+    function getCoverage(id: string) {
+        const row = readWindow.get(id);
+        if (!row) throw new TaskBoardError('Coverage window not found.', 404);
+        const { request_fields: _request, ...window } = row;
+        const shifts = readShifts.all(id, window.revision) as unknown as SavedCoverageShift[];
+        return { ...(window as unknown as SavedCoverageWindow), shifts };
+    }
+
+    return {
+        getCoverage,
+        reserveCoverage(id: string, input: Record<string, unknown>, target: LauncherTarget) {
+            if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
+                throw new TaskBoardError('A valid coverage reservation ID is required.');
+            const requestFields = JSON.stringify([
+                input.mode,
+                input.timezone,
+                input.ends_on,
+                input.ends_at_time,
+                input.starts_now ?? false,
+                ...(input.starts_now === true ? [] : [input.starts_on, input.starts_at_time]),
+                target.projectId,
+                target.model,
+                target.promptDigest,
+            ]);
+            return write(() => {
+                const priorWindow = readWindow.get(id);
+                if (priorWindow) {
+                    if (priorWindow.request_fields !== requestFields)
+                        throw new TaskBoardError(
+                            'This coverage reservation already has different settings.',
+                            409,
+                        );
+                    return getCoverage(id);
+                }
+                const window = planCoverage(input, now());
+                if (overlap.get(window.ends_at, window.starts_at))
+                    throw new TaskBoardError(
+                        'A coverage window is already reserved for this time.',
+                        409,
+                    );
+                insertWindow.run(
+                    id,
+                    requestFields,
+                    window.mode,
+                    window.timezone,
+                    window.starts_on,
+                    window.starts_at_time,
+                    window.ends_on,
+                    window.ends_at_time,
+                    window.starts_at,
+                    window.ends_at,
+                    target.projectId,
+                    target.model,
+                    target.promptDigest,
+                );
+                let occurrence = 0;
+                for (const shift of coverageShifts(window)) {
+                    if (occurrence === MAX_DAILY_SHIFTS)
+                        throw new TaskBoardError(
+                            'Reserve at most 366 daily coverage shifts at a time.',
+                        );
+                    insertShift.run(id, ++occurrence, shift.starts_at, shift.ends_at);
+                }
+                bumpRevision.run();
+                return getCoverage(id);
+            });
+        },
+        claimCoverageLauncher(shiftId: number) {
+            return write(() => {
+                const claimed = markAttempted.run(now(), shiftId).changes === 1;
+                if (claimed) bumpRevision.run();
+                return claimed;
+            });
+        },
+        rejectCoverageLauncher(shiftId: number) {
+            write(() => {
+                if (markRejected.run(now(), shiftId).changes === 1) bumpRevision.run();
+            });
+        },
+        noteCoverageAcknowledgment(shiftId: number, taskId: string | null) {
+            write(() => {
+                if (saveAcknowledgment.run(taskId, shiftId, taskId).changes !== 1)
+                    throw new TaskBoardError(
+                        'The native acknowledgment does not match the saved shift.',
+                        409,
+                    );
+                bumpRevision.run();
+            });
+        },
+        confirmCoverageLauncher(
+            shiftId: number,
+            { taskId, nextRunAt, lastScheduledFor = null }: CoverageReceipt,
+        ) {
+            const scheduledFor = nextRunAt ?? lastScheduledFor;
+            if (!taskId || scheduledFor === null || !Number.isSafeInteger(scheduledFor))
+                throw new TaskBoardError(
+                    'The native launcher has no confirmed scheduled time.',
+                    409,
+                );
+            return write(() => {
+                const confirmed =
+                    markConfirmed.run(
+                        taskId,
+                        nextRunAt,
+                        lastScheduledFor,
+                        shiftId,
+                        scheduledFor,
+                        taskId,
+                    ).changes === 1;
+                if (confirmed) {
+                    bumpRevision.run();
+                    return true;
+                }
+                const saved = readReceipt.get(shiftId);
+                if (
+                    saved?.native_task_id === taskId &&
+                    saved.next_run_at === nextRunAt &&
+                    saved.last_scheduled_for === lastScheduledFor
+                )
+                    return false;
+                throw new TaskBoardError(
+                    'The native launcher does not match the saved shift.',
+                    409,
+                );
+            });
+        },
+    };
+}

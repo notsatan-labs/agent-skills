@@ -3,11 +3,13 @@ import { TaskBoardError } from './task-board-error.ts';
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 
-interface CoveragePlan {
+export interface CoveragePlan {
     mode: 'business_hours' | 'continuous';
     timezone: string;
     starts_on: string;
     ends_on: string;
+    starts_at_time: string;
+    ends_at_time: string;
     starts_at: number;
     ends_at: number;
 }
@@ -84,7 +86,7 @@ function minuteOnDay(clock: Intl.DateTimeFormat, day: unknown, time: unknown) {
             'This coverage time is skipped or repeated in the saved timezone.',
         );
     }
-    return { day, instant: matches[0] };
+    return { day, time, instant: matches[0] };
 }
 
 export function* coverageShifts(plan: CoveragePlan): Generator<CoverageShift> {
@@ -113,11 +115,14 @@ export function planCoverage(
     if (input.starts_now !== undefined && typeof input.starts_now !== 'boolean') {
         throw new TaskBoardError('Start now must be true or false.');
     }
+    if (input.repeat !== undefined && input.repeat !== false) {
+        throw new TaskBoardError('Repeating coverage is not available yet.');
+    }
     const clock = coverageClock(input.timezone);
     const end = minuteOnDay(clock, input.ends_on, input.ends_at_time);
     const nextMinute = Math.ceil((now + MINUTE) / MINUTE) * MINUTE;
     const start = input.starts_now
-        ? { day: wallClock(clock, nextMinute).day, instant: nextMinute }
+        ? { ...wallClock(clock, nextMinute), instant: nextMinute }
         : minuteOnDay(clock, input.starts_on, input.starts_at_time);
     if (start.instant <= now || start.instant >= end.instant || start.day > end.day) {
         throw new TaskBoardError('Coverage must start in the future and end after it starts.');
@@ -127,6 +132,8 @@ export function planCoverage(
         timezone: clock.resolvedOptions().timeZone,
         starts_on: start.day,
         ends_on: end.day,
+        starts_at_time: start.time,
+        ends_at_time: end.time,
         starts_at: start.instant,
         ends_at: end.instant,
     };

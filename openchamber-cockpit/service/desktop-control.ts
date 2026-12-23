@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Agent, request } from 'node:http';
 import { createConnection } from 'node:net';
@@ -5,12 +6,34 @@ import { dirname, join } from 'node:path';
 import { TaskBoardError } from './task-board-error.ts';
 
 const SCHEDULER_UNAVAILABLE = 'Could not reach the OpenChamber Desktop scheduler.';
+const LAUNCHER_UNCONFIRMED = 'Could not confirm the native coverage launcher.';
 const MAX_RESPONSE_BYTES = 128_000;
+const MAX_SCHEDULE_LIST_BYTES = 4 * 1024 * 1024;
+// Desktop ignores one-time tasks within five seconds of startup. Leave time for its save and sync.
+const LAUNCHER_LEAD_TIME_MS = 15_000;
 
-function object(value: unknown): Record<string, unknown> {
+class DesktopResponseError extends Error {
+    readonly status: number | undefined;
+    readonly detail: unknown;
+
+    constructor(status: number | undefined, detail: unknown) {
+        super('Desktop did not accept the request.');
+        this.status = status;
+        this.detail = detail;
+    }
+}
+
+export class NativeLauncherRejectedError extends TaskBoardError {}
+
+function record(value: unknown): Record<string, unknown> | undefined {
     if (value && typeof value === 'object' && !Array.isArray(value)) {
         return value as Record<string, unknown>;
     }
+}
+
+function object(value: unknown): Record<string, unknown> {
+    const result = record(value);
+    if (result) return result;
     throw new Error('Expected a JSON object.');
 }
 
@@ -32,7 +55,14 @@ async function getDesktopPort(directory: string): Promise<number> {
     return port;
 }
 
-function desktopPost(agent: Agent, port: number, path: string, input: object) {
+function desktopPost(
+    agent: Agent,
+    port: number,
+    path: string,
+    input: object,
+    timeout = 2500,
+    responseLimit = MAX_RESPONSE_BYTES,
+) {
     const body = JSON.stringify(input);
     return new Promise<Record<string, unknown>>((resolve, reject) => {
         const call = request(
@@ -46,24 +76,23 @@ function desktopPost(agent: Agent, port: number, path: string, input: object) {
                     'content-type': 'application/json',
                     'content-length': Buffer.byteLength(body),
                 },
-                signal: AbortSignal.timeout(2500),
+                signal: AbortSignal.timeout(timeout),
             },
             async (response) => {
                 response.on('error', reject);
                 try {
-                    if (response.statusCode !== 200) {
-                        response.resume();
-                        throw new Error('Desktop did not accept the request.');
-                    }
                     const chunks: Buffer[] = [];
                     let size = 0;
                     for await (const chunk of response) {
                         size += chunk.length;
-                        if (size > MAX_RESPONSE_BYTES)
+                        if (size > responseLimit)
                             throw new Error('The Desktop response is too large.');
                         chunks.push(chunk);
                     }
-                    resolve(object(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
+                    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                    if (response.statusCode !== 200)
+                        throw new DesktopResponseError(response.statusCode, record(data)?.error);
+                    resolve(object(data));
                 } catch (error) {
                     reject(error);
                 }
@@ -74,7 +103,14 @@ function desktopPost(agent: Agent, port: number, path: string, input: object) {
     });
 }
 
-export async function desktopSchedulerStatus(directory: string, instanceId: string) {
+async function verifiedControl(
+    directory: string,
+    instanceId: string,
+    action: 'schedule.status' | 'schedule.create' | 'schedule.list',
+    input: object,
+    onWrite?: () => void,
+) {
+    let writeAttempted = false;
     async function check(port: number) {
         const agent = new Agent({ keepAlive: true, maxSockets: 1 });
         const socket = createConnection({ host: '127.0.0.1', port });
@@ -103,20 +139,18 @@ export async function desktopSchedulerStatus(directory: string, instanceId: stri
                     503,
                 );
             }
-            const data = await desktopPost(agent, port, '/api/openchamber/control', {
-                action: 'schedule.status',
-                input: {},
-            });
-            const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
-            if (
-                !counts.every(
-                    (count) =>
-                        typeof count === 'number' && Number.isSafeInteger(count) && count >= 0,
-                )
-            ) {
-                throw new Error('The native scheduler status could not be read.');
+            if (action === 'schedule.create') {
+                writeAttempted = true;
+                onWrite?.();
             }
-            return { available: true };
+            return await desktopPost(
+                agent,
+                port,
+                '/api/openchamber/control',
+                { action, input },
+                action === 'schedule.status' ? 2500 : 8000,
+                action === 'schedule.list' ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES,
+            );
         } finally {
             agent.destroy();
         }
@@ -127,12 +161,212 @@ export async function desktopSchedulerStatus(directory: string, instanceId: stri
         try {
             return await check(port);
         } catch (error) {
+            if (writeAttempted) throw error;
             const current = await getDesktopPort(directory);
             if (current === port) throw error;
             return await check(current);
         }
     } catch (error) {
         if (error instanceof TaskBoardError) throw error;
+        if (
+            action === 'schedule.create' &&
+            writeAttempted &&
+            error instanceof DesktopResponseError
+        ) {
+            const { status, detail } = error;
+            // In 2.11.2 these are validated before scheduling state is persisted.
+            if (status === 404 && detail === 'Project not found')
+                throw new NativeLauncherRejectedError(
+                    'Desktop could not find the launcher project.',
+                    404,
+                );
+            if (
+                status === 400 &&
+                typeof detail === 'string' &&
+                detail.startsWith('unknown model: ')
+            )
+                throw new NativeLauncherRejectedError(
+                    'Desktop does not recognize the launcher model.',
+                    400,
+                );
+        }
         throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
     }
+}
+
+export async function desktopSchedulerStatus(directory: string, instanceId: string) {
+    const data = await verifiedControl(directory, instanceId, 'schedule.status', {});
+    const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
+    if (
+        !counts.every(
+            (count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0,
+        )
+    ) {
+        throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
+    }
+    return { available: true };
+}
+
+export interface CoverageLauncherTarget {
+    projectId: string;
+    model: string;
+    prompt: string;
+}
+
+interface CoverageLauncher extends CoverageLauncherTarget {
+    name: string;
+    startsAt: number;
+}
+
+export function launcherPromptDigest(prompt: string) {
+    return createHash('sha256').update(prompt).digest('hex');
+}
+
+function exactText(value: unknown, limit: number): value is string {
+    return (
+        typeof value === 'string' &&
+        value.length > 0 &&
+        value.length <= limit &&
+        value.trim() === value &&
+        !value.includes('\0')
+    );
+}
+
+function validateLauncherStart(startsAt: number) {
+    if (
+        !Number.isSafeInteger(startsAt) ||
+        startsAt <= Date.now() + LAUNCHER_LEAD_TIME_MS ||
+        startsAt % 60_000 !== 0 ||
+        startsAt >= 253_402_300_800_000
+    ) {
+        throw new TaskBoardError('Choose a whole-minute launcher start more than 15 seconds away.');
+    }
+}
+
+export function coverageLauncherTarget(input: unknown): CoverageLauncherTarget {
+    const { projectId, model, prompt } = record(input) ?? {};
+    if (!exactText(projectId, 1024) || !exactText(prompt, 20_000))
+        throw new TaskBoardError('The coverage launcher needs a valid project and prompt.');
+    if (!exactText(model, 1024) || !/^[^/\s]+\/\S+$/.test(model))
+        throw new TaskBoardError('Choose a native model for the coverage launcher.');
+    return { projectId, model, prompt };
+}
+
+function oneTimeFields(startsAt: number) {
+    const when = new Date(startsAt).toISOString();
+    return { once: when.slice(0, 10), time: when.slice(11, 16), timezone: 'UTC' };
+}
+
+export async function scheduleCoverageLauncher(
+    directory: string,
+    instanceId: string,
+    launcher: CoverageLauncher,
+    persistence?: { claim: () => void; acknowledge: (taskId: string | null) => void },
+) {
+    const { projectId, model, prompt } = coverageLauncherTarget(launcher);
+    const { name, startsAt } = launcher;
+    if (!exactText(name, 80)) throw new TaskBoardError('The coverage launcher needs a valid name.');
+    validateLauncherStart(startsAt);
+
+    let attempted = false;
+    // undefined is a lost acknowledgment; null is a reply that failed to identify the task.
+    let writtenId: string | null | undefined;
+    try {
+        const created = await verifiedControl(
+            directory,
+            instanceId,
+            'schedule.create',
+            {
+                projectId,
+                name,
+                model,
+                prompt,
+                ...oneTimeFields(startsAt),
+                permissionAutoAccept: false,
+            },
+            () => {
+                validateLauncherStart(startsAt);
+                persistence?.claim();
+                attempted = true;
+            },
+        );
+        const id = record(created.task)?.id;
+        writtenId = typeof id === 'string' && id ? id : null;
+    } catch (error) {
+        if (!attempted || (error instanceof TaskBoardError && error.status !== 503)) throw error;
+        // The native write may have landed. Confirm by readback instead of sending it again.
+    }
+
+    if (writtenId !== undefined) persistence?.acknowledge(writtenId);
+    return readCoverageLauncher(
+        directory,
+        instanceId,
+        {
+            ...launcher,
+            promptDigest: launcherPromptDigest(prompt),
+        },
+        writtenId,
+    );
+}
+
+export async function readCoverageLauncher(
+    directory: string,
+    instanceId: string,
+    {
+        projectId,
+        name,
+        model,
+        promptDigest,
+        startsAt,
+    }: Omit<CoverageLauncher, 'prompt'> & { promptDigest: string },
+    writtenId?: string | null,
+) {
+    const modelSplit = model.indexOf('/');
+    const { once, time, timezone } = oneTimeFields(startsAt);
+    try {
+        const result = await verifiedControl(directory, instanceId, 'schedule.list', { projectId });
+        if (!Array.isArray(result.tasks)) throw new Error('Native schedule list is missing.');
+        const matches = result.tasks.map(record).filter((task) => task?.name === name);
+        const task = matches.length === 1 ? matches[0] : undefined;
+        const schedule = record(task?.schedule);
+        const execution = record(task?.execution);
+        const state = record(task?.state);
+        if (
+            typeof task?.id === 'string' &&
+            task.id &&
+            (writtenId === undefined || task.id === writtenId) &&
+            !task.targetSessionId &&
+            !task.runInWorktree &&
+            !task.loopFile &&
+            schedule?.kind === 'once' &&
+            schedule.date === once &&
+            schedule.time === time &&
+            schedule.timezone === timezone &&
+            typeof execution?.prompt === 'string' &&
+            launcherPromptDigest(execution.prompt) === promptDigest &&
+            !execution.check &&
+            !execution.checkOnChange &&
+            !execution.permissionAutoAccept &&
+            !execution.useDefaults &&
+            !execution.agent &&
+            !execution.variant &&
+            !execution.goalEnabled &&
+            execution.providerID === model.slice(0, modelSplit) &&
+            execution.modelID === model.slice(modelSplit + 1)
+        ) {
+            if (task.enabled === true && state?.nextRunAt === startsAt)
+                return { taskId: task.id, nextRunAt: startsAt };
+            if (
+                startsAt <= Date.now() &&
+                state?.lastScheduledFor === startsAt &&
+                typeof state.lastRunAt === 'number' &&
+                Number.isFinite(state.lastRunAt)
+            ) {
+                return { taskId: task.id, nextRunAt: null, lastScheduledFor: startsAt };
+            }
+        }
+    } catch {
+        // Even a second connection failure must not turn readback into another create.
+    }
+    throw new TaskBoardError(LAUNCHER_UNCONFIRMED, 503);
 }

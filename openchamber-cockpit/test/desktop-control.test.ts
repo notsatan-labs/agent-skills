@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type RequestListener, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { scheduleCoverageLauncher } from '../service/desktop-control.ts';
 import { createBoardServer } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
 
@@ -94,4 +95,203 @@ test('coverage verifies Desktop identity, accepts a port override, and rediscove
     closeAfterProbe = true;
     assert.equal((await scheduler()).status, 503);
     assert.equal(actions.length, 5);
+});
+
+test('a one-shot launcher is confirmed by native readback without retrying creation', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'coverage-launcher-'));
+    const directory = join(root, 'guest-data', 'cockpit');
+    mkdirSync(directory, { recursive: true });
+    const launcher = {
+        name: 'On-Call launcher · test-reservation',
+        projectId: 'isolated-fixture',
+        model: 'fixture/model',
+        prompt: 'hi',
+        startsAt: Math.ceil((Date.now() + 180_000) / 60_000) * 60_000,
+    };
+    let outcome:
+        | 'accepted'
+        | 'lost'
+        | 'lost-and-no-readback'
+        | 'wrong-id'
+        | 'wrong-time'
+        | 'missing-id'
+        | 'rejected'
+        | 'unrecognized-client-error'
+        | 'duplicate'
+        | 'unexpected-execution'
+        | 'large-list'
+        | 'too-late-after-probe' = 'accepted';
+    const clock = t.mock.method(Date, 'now', () => launcher.startsAt - 120_000);
+    let probeSocket: unknown;
+    const actions: string[] = [];
+    const settings = join(root, 'settings.json');
+    let readbackPort: number;
+    const handle: RequestListener = async (req, res) => {
+        let text = '';
+        for await (const chunk of req) text += chunk;
+        const message = JSON.parse(text);
+        if (req.url === '/api/guests/cockpit/service/request') {
+            probeSocket = req.socket;
+            if (outcome === 'too-late-after-probe')
+                clock.mock.mockImplementation(() => launcher.startsAt - 3000);
+            res.end(
+                JSON.stringify({ status: 200, body: JSON.stringify({ instance_id: 'fixture' }) }),
+            );
+            return;
+        }
+        assert.equal(req.url, '/api/openchamber/control');
+        assert.equal(req.socket, probeSocket);
+        actions.push(message.action);
+        const date = new Date(launcher.startsAt).toISOString();
+        const task = {
+            id: 'owned-task',
+            name: launcher.name,
+            enabled: true,
+            schedule: {
+                kind: 'once',
+                date: date.slice(0, 10),
+                time: date.slice(11, 16),
+                timezone: 'UTC',
+            },
+            execution: { prompt: launcher.prompt, providerID: 'fixture', modelID: 'model' },
+            state: { nextRunAt: launcher.startsAt + (outcome === 'wrong-time' ? 60_000 : 0) },
+        };
+        if (message.action === 'schedule.create') {
+            assert.deepEqual(message.input, {
+                name: launcher.name,
+                projectId: launcher.projectId,
+                model: launcher.model,
+                prompt: launcher.prompt,
+                once: task.schedule.date,
+                time: task.schedule.time,
+                timezone: 'UTC',
+                permissionAutoAccept: false,
+            });
+            if (outcome === 'lost' || outcome === 'lost-and-no-readback') {
+                writeFileSync(settings, JSON.stringify({ desktopLocalPort: readbackPort }));
+                req.socket.destroy();
+                return;
+            }
+            if (outcome === 'rejected') {
+                res.writeHead(404);
+                res.end(JSON.stringify({ error: 'Project not found' }));
+                return;
+            }
+            if (outcome === 'unrecognized-client-error') {
+                res.writeHead(409);
+                res.end(JSON.stringify({ error: 'Could not finalize the schedule' }));
+                return;
+            }
+            const id =
+                outcome === 'wrong-id'
+                    ? 'different-task'
+                    : outcome === 'missing-id'
+                      ? undefined
+                      : task.id;
+            const written = { ...task, id };
+            res.end(JSON.stringify({ task: written, created: true }));
+            return;
+        }
+        assert.equal(message.action, 'schedule.list');
+        assert.deepEqual(message.input, { projectId: launcher.projectId });
+        if (outcome === 'unrecognized-client-error') {
+            res.end(JSON.stringify({ tasks: [] }));
+            return;
+        }
+        if (outcome === 'lost-and-no-readback') {
+            res.writeHead(503);
+            res.end();
+            return;
+        }
+        if (outcome === 'unexpected-execution')
+            Object.assign(task.execution, { goalEnabled: true });
+        const tasks = [task];
+        if (outcome === 'duplicate') tasks.push({ ...task, id: 'other-owned-task' });
+        if (outcome === 'large-list')
+            tasks.push(
+                ...Array.from({ length: 7 }, (_, i) => ({
+                    ...task,
+                    name: `other task ${i}`,
+                    execution: { ...task.execution, prompt: 'x'.repeat(20_000) },
+                })),
+            );
+        res.end(JSON.stringify({ tasks }));
+    };
+    const desktop = createServer(handle);
+    const replacement = createServer(handle);
+    desktop.listen(0, '127.0.0.1');
+    replacement.listen(0, '127.0.0.1');
+    await Promise.all([once(desktop, 'listening'), once(replacement, 'listening')]);
+    const port = (desktop.address() as AddressInfo).port;
+    readbackPort = (replacement.address() as AddressInfo).port;
+    t.after(async () => {
+        await Promise.all(
+            [desktop, replacement].map(
+                (server) => new Promise<void>((resolve) => server.close(() => resolve())),
+            ),
+        );
+        rmSync(root, { recursive: true, force: true });
+    });
+    for (outcome of [
+        'accepted',
+        'lost',
+        'lost-and-no-readback',
+        'wrong-id',
+        'wrong-time',
+        'missing-id',
+        'rejected',
+        'unrecognized-client-error',
+        'duplicate',
+        'unexpected-execution',
+        'large-list',
+    ] as const) {
+        actions.length = 0;
+        writeFileSync(settings, JSON.stringify({ desktopLocalPort: port }));
+        const result = scheduleCoverageLauncher(directory, 'fixture', launcher);
+        if (outcome === 'accepted' || outcome === 'lost' || outcome === 'large-list') {
+            assert.deepEqual(
+                await result,
+                {
+                    taskId: 'owned-task',
+                    nextRunAt: launcher.startsAt,
+                },
+                outcome,
+            );
+        } else if (outcome === 'rejected') {
+            await assert.rejects(result, { status: 404 });
+        } else {
+            await assert.rejects(result, /could not confirm/i, outcome);
+        }
+        assert.deepEqual(
+            actions,
+            outcome === 'rejected' ? ['schedule.create'] : ['schedule.create', 'schedule.list'],
+            outcome,
+        );
+    }
+    outcome = 'too-late-after-probe';
+    actions.length = 0;
+    await assert.rejects(scheduleCoverageLauncher(directory, 'fixture', launcher), { status: 400 });
+    assert.deepEqual(actions, []);
+
+    clock.mock.mockImplementation(() => launcher.startsAt - 120_000);
+    outcome = 'accepted';
+    for (const invalid of [
+        { projectId: ' ' },
+        { name: ' name ' },
+        { name: 'n'.repeat(81) },
+        { prompt: ' hi ' },
+        { model: 'provider/ model' },
+    ]) {
+        await assert.rejects(
+            scheduleCoverageLauncher(directory, 'fixture', { ...launcher, ...invalid }),
+            { status: 400 },
+        );
+        assert.deepEqual(actions, []);
+    }
+    actions.length = 0;
+    await assert.rejects(
+        scheduleCoverageLauncher(directory, 'different-installation', launcher),
+        /does not identify/,
+    );
+    assert.deepEqual(actions, []);
 });
