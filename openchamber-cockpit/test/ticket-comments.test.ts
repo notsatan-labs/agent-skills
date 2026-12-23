@@ -5,8 +5,8 @@ import { openTaskBoard } from '../service/task-board.ts';
 test('approval publishes only the current draft to its original ticket', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const first = board.createTicket({ title: 'Handoff', lane_id: 'review' });
-    const second = board.createTicket({ title: 'Other ticket', lane_id: 'backlog' });
+    const first = board.createTicket({ title: 'Handoff' });
+    const second = board.createTicket({ title: 'Other ticket' });
     const prior = board.draftComment(first.key, 'ses_fixture', { body_md: 'Draft A' });
     const current = board.draftComment(first.key, 'ses_fixture', {
         comment_id: prior.id,
@@ -52,7 +52,7 @@ test('approval publishes only the current draft to its original ticket', (t) => 
 test('a human edit replaces the published text only if the displayed body still matches', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const { key, row_version } = board.createTicket({ title: 'Handoff', lane_id: 'review' });
+    const { key, row_version } = board.createTicket({ title: 'Handoff' });
     const posted = board.commentAction(key, { action: 'post', body_md: 'My note' });
     assert.equal(posted.comments[0].updated_at, null);
 
@@ -75,7 +75,7 @@ test('a human edit replaces the published text only if the displayed body still 
 test('rewriting a pending edit creates a human-authored comment and preserves published text', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const { key } = board.createTicket({ title: 'Handoff', lane_id: 'review' });
+    const { key } = board.createTicket({ title: 'Handoff' });
     const initial = board.draftComment(key, 'ses_fixture', { body_md: 'Original agent note' });
     board.commentAction(key, {
         action: 'approve',

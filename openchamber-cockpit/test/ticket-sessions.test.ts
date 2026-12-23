@@ -9,7 +9,6 @@ test('unlinking an existing chat preserves its captured sources and ticket field
     const { key } = board.createTicket({
         title: 'Follow up',
         body_md: 'Check the handoff.',
-        lane_id: 'waiting',
         priority_rank: 3,
         sessions: [chat, chat],
         sources: [{ kind: 'jira', url: 'https://tracker.example.test/browse/TEST-23' }],
@@ -37,7 +36,7 @@ test('unlinking an existing chat preserves its captured sources and ticket field
 test('an invalid attachment cannot change the ticket or its board revision', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const { key } = board.createTicket({ title: 'Original', lane_id: 'backlog' });
+    const { key } = board.createTicket({ title: 'Original' });
     const ticket = board.getTicket(key);
     const snapshot = board.snapshot();
     assert.throws(

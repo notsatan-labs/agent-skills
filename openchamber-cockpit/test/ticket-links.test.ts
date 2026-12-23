@@ -5,8 +5,8 @@ import { openTaskBoard } from '../service/task-board.ts';
 test('a relationship reads in both directions and invalidates stale drafts at either end', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const first = board.createTicket({ title: 'Finish preparation', lane_id: 'backlog' });
-    const second = board.createTicket({ title: 'Start rollout', lane_id: 'waiting' });
+    const first = board.createTicket({ title: 'Finish preparation' });
+    const second = board.createTicket({ title: 'Start rollout' });
     const blocker = board.updateTicket(first.key, {
         expected_row_version: first.row_version,
         links: [{ kind: 'blocks', key: second.key.replace(':', '-') }],
@@ -45,7 +45,7 @@ test('a relationship reads in both directions and invalidates stale drafts at ei
 test('an invalid CPK relationship rolls back the entire edit', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const { key } = board.createTicket({ title: 'Existing ticket', lane_id: 'review' });
+    const { key } = board.createTicket({ title: 'Existing ticket' });
     const ticket = board.getTicket(key);
     const snapshot = board.snapshot();
     for (const target of [key, 'CPK:999']) {

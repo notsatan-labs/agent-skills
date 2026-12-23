@@ -9,7 +9,6 @@ test('linked work normalizes known URLs and leaves the board snapshot compact', 
     const source = { kind: 'pr', url, title: 'Review the rollout', context: 'sample/tools' };
     const { key } = board.createTicket({
         title: 'Review rollout',
-        lane_id: 'review',
         sources: [{ ...source, url: `${url}/?utm_source=board` }, source],
     });
     const ticket = board.getTicket(key);
@@ -45,7 +44,7 @@ test('linked work normalizes known URLs and leaves the board snapshot compact', 
 test('an unsafe linked work URL rejects the entire ticket edit', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const { key } = board.createTicket({ title: 'Original', lane_id: 'backlog' });
+    const { key } = board.createTicket({ title: 'Original' });
     const ticket = board.getTicket(key);
     const snapshot = board.snapshot();
 
@@ -71,7 +70,6 @@ test('normalizing a source removes tracking without rewriting meaningful query t
     const url = 'https://tracker.example.test/browse/TEST-23?tag=a%20b&flag&raw=~';
     const { key } = board.createTicket({
         title: 'Keep query text',
-        lane_id: 'waiting',
         sources: [
             { kind: 'jira', url },
             { kind: 'jira', url: `${url}&utm_source=panel` },

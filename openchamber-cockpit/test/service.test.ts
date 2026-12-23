@@ -28,16 +28,16 @@ test('the loopback service authenticates and commits only valid tickets', async 
     assert.equal((await fetch(`${origin}//`, { headers })).status, 400);
 
     const empty = await (await fetch(`${origin}/task-board`, { headers })).json();
-    const create = (ticket: { title: string; lane_id: string }) =>
+    const create = (ticket: { title: string }) =>
         fetch(`${origin}/tickets`, {
             method: 'POST',
             headers,
             body: JSON.stringify(ticket),
         });
-    assert.equal((await create({ title: 'Bad lane', lane_id: 'unknown' })).status, 400);
+    assert.equal((await create({ title: ' ' })).status, 400);
     assert.deepEqual(await (await fetch(`${origin}/task-board`, { headers })).json(), empty);
 
-    const created = await create({ title: 'Connect the panel', lane_id: 'backlog' });
+    const created = await create({ title: 'Connect the panel' });
     assert.equal(created.status, 201);
     assert.deepEqual(await created.json(), { key: 'CPK:1', row_version: 1 });
     const snapshot = await (await fetch(`${origin}/task-board`, { headers })).json();
@@ -123,7 +123,6 @@ test('the loopback service authenticates and commits only valid tickets', async 
         body: JSON.stringify({
             title: '字'.repeat(200),
             body_md: '字'.repeat(8000),
-            lane_id: 'backlog',
             tags: Array.from({ length: 12 }, (_, index) => `${index}字`.padEnd(40, '字')),
             sources: Array.from({ length: 12 }, (_, index) => ({
                 kind: 'jira',

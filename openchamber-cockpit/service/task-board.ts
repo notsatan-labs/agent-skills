@@ -458,12 +458,12 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             });
         },
         createTicket(input: Record<string, unknown>): CreatedTicket {
-            const { title, body_md = '', lane_id, sprint_id, priority_rank = null } = input;
+            const { title, body_md = '', sprint_id, priority_rank = null } = input;
             const name = ticketTitle(title);
             const notes = ticketNotes(body_md);
             const priority = priorityRank(priority_rank);
             return transact(database, 'BEGIN IMMEDIATE', () => {
-                const laneId = lane(lane_id);
+                const laneId = 'backlog';
                 const rank = requiredRow(nextLaneRank.get(laneId)).rank as number;
                 const row = requiredRow(insertTicket.get(name, notes));
                 const id = row.id as number;

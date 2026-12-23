@@ -18,7 +18,7 @@ test('a Task ticket and its creation event survive reopening the database', () =
                 ['Backlog', 'In progress', 'Waiting', 'Review'],
             );
             assert.deepEqual(empty.tickets, []);
-            assert.deepEqual(board.createTicket({ title: 'Check handoff', lane_id: 'waiting' }), {
+            assert.deepEqual(board.createTicket({ title: 'Check handoff' }), {
                 key: 'CPK:1',
                 row_version: 1,
             });
@@ -33,7 +33,7 @@ test('a Task ticket and its creation event survive reopening the database', () =
                 {
                     key: 'CPK:1',
                     title: 'Check handoff',
-                    lane_id: 'waiting',
+                    lane_id: 'backlog',
                     resolved: false,
                     sprint_ids: [],
                     tags: [],
@@ -77,7 +77,7 @@ test('a missing placement aborts the ticket, activity, and revision together', (
         END;
     `);
     const empty = board.snapshot();
-    const input = { title: 'Finish the handoff', lane_id: 'backlog' };
+    const input = { title: 'Finish the handoff' };
     assert.throws(() => board.createTicket(input), /FOREIGN KEY constraint failed/);
     assert.deepEqual(board.snapshot(), empty);
     assert.equal(database.prepare('SELECT count(*) AS count FROM tickets').get()?.count, 0);
@@ -90,7 +90,7 @@ test('a missing placement aborts the ticket, activity, and revision together', (
 test('ticket edits reject stale writes and retain the same CPK across archive and restore', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const { key } = board.createTicket({ title: 'Queue a handoff', lane_id: 'backlog' });
+    const { key } = board.createTicket({ title: 'Queue a handoff' });
     const original = board.getTicket('CPK-1');
     assert.equal(original.key, key);
 
@@ -142,8 +142,8 @@ test('ticket edits reject stale writes and retain the same CPK across archive an
 test('priority filters tickets without reordering the lane', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const first = board.createTicket({ title: 'First', lane_id: 'backlog', priority_rank: 1 });
-    const second = board.createTicket({ title: 'Second', lane_id: 'backlog', priority_rank: 3 });
+    const first = board.createTicket({ title: 'First', priority_rank: 1 });
+    const second = board.createTicket({ title: 'Second', priority_rank: 3 });
     assert.deepEqual(
         board.snapshot({ priority_rank: 3 }).tickets.map(({ key }) => key),
         [second.key],

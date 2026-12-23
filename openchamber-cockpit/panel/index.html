@@ -90,7 +90,9 @@
                         </fieldset>
                     </div>
                     <div class="ticket-details">
-                        <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+                        <div id="ticket-lane-field" hidden>
+                            <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+                        </div>
                         <div class="ticket-sprint" id="ticket-sprint-field" hidden>
                             <label>Sprint <select id="ticket-sprint"></select></label>
                             <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>

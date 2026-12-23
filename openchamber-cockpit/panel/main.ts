@@ -51,6 +51,7 @@ const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
 const notesSection = getElement('ticket-notes-section', HTMLDetailsElement);
 const laneSelect = getElement('ticket-lane', HTMLSelectElement);
+const laneField = getElement('ticket-lane-field', HTMLElement);
 const sprintField = getElement('ticket-sprint-field', HTMLElement);
 const sprintSelect = getElement('ticket-sprint', HTMLSelectElement);
 const clearSprint = getElement('clear-ticket-sprint', HTMLButtonElement);
@@ -98,7 +99,7 @@ for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
 interface TicketDraft {
     title: string;
     body_md: string;
-    lane_id: string;
+    lane_id?: string;
     sprint_id?: number | null;
     remove_sprint_id?: number;
     tags: string[];
@@ -420,13 +421,15 @@ function readDraft(): TicketDraft {
     const draft: TicketDraft = {
         title: title.value,
         body_md: notes.value,
-        lane_id: laneSelect.value,
         tags: tagEditor.values(),
         priority_rank: priority.value ? Number(priority.value) : null,
         sources: sourceEditor.values(),
         sessions: chatEditor.values(),
     };
-    if (editedTicket) draft.links = relationshipEditor.values();
+    if (editedTicket) {
+        draft.lane_id = laneSelect.value;
+        draft.links = relationshipEditor.values();
+    }
     const selection = sprintSelect.value;
     if (editedTicket && selection === originalSprintValue) return draft;
     draft.sprint_id = selection ? Number(selection) : null;
@@ -479,10 +482,13 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     commentEditor.set(ticket?.key, ticket);
     priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
-    laneSelect.replaceChildren(
-        ...(snapshot?.lanes ?? []).map(({ name, id }) => new Option(name, id)),
-    );
-    if (fields) laneSelect.value = fields.lane_id;
+    laneField.hidden = !ticket;
+    if (ticket) {
+        laneSelect.replaceChildren(
+            ...(snapshot?.lanes ?? []).map(({ name, id }) => new Option(name, id)),
+        );
+        laneSelect.value = ticket.lane_id;
+    }
     const available = snapshot?.sprints ?? [];
     sprintSelect.replaceChildren(
         new Option('No sprint', ''),

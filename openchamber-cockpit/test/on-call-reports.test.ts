@@ -5,7 +5,7 @@ import { openTaskBoard } from '../service/task-board.ts';
 test('On-Call reports share CPK IDs and keep their placement through ordinary edits', (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
-    const task = board.createTicket({ title: 'Personal work', lane_id: 'waiting' });
+    const task = board.createTicket({ title: 'Personal work' });
     const created = board.createReport({
         title: 'Watch handoff',
         body_md: 'First observation',

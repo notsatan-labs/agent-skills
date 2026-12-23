@@ -22,7 +22,6 @@ test('exports saved tickets to private files without private approval drafts', a
     assert.ok(address && typeof address !== 'string');
     const { key, row_version } = board.createTicket({
         title: 'Keep this archived item',
-        lane_id: 'review',
         body_md: 'Saved notes',
         sources: [{ kind: 'pr', url: 'https://github.com/sample/tools/pull/42' }],
     });

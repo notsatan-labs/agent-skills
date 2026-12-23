@@ -79,7 +79,6 @@ test('sprints keep distinct memberships and show the live state of past tickets'
         () =>
             board.createTicket({
                 title: 'Invalid sprint',
-                lane_id: 'backlog',
                 sprint_id: 99,
             }),
         /sprint/i,
@@ -87,13 +86,11 @@ test('sprints keep distinct memberships and show the live state of past tickets'
     assert.deepEqual(board.snapshot(), before);
     const personal = board.createTicket({
         title: 'No sprint',
-        lane_id: 'backlog',
         sprint_id: null,
     });
     assert.equal(personal.key, 'CPK:1');
     const ticket = board.createTicket({
         title: 'In sprint',
-        lane_id: 'waiting',
         sprint_id: first.id,
     });
     assert.deepEqual(
