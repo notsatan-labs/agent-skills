@@ -31,15 +31,26 @@ export function connectRelationshipEditor(openTicket: (key: string) => void) {
                 const open = document.createElement('button');
                 open.type = 'button';
                 open.className = 'text-control related-ticket';
-                open.textContent = `${RELATION_LABELS[link.kind]} ${link.key}${link.title ? ` · ${link.title}` : ''}`;
+                const key = document.createElement('span');
+                key.className = 'relationship-key';
+                key.textContent = link.key;
+                open.append(`${RELATION_LABELS[link.kind]} `, key);
+                if (link.title) {
+                    const title = document.createElement('span');
+                    title.className = 'relationship-title';
+                    title.textContent = link.title;
+                    open.append(title);
+                }
                 open.addEventListener('click', () => openTicket(link.key));
                 const remove = document.createElement('button');
                 remove.type = 'button';
-                remove.textContent = 'Remove';
+                remove.className = 'remove-relationship';
+                remove.textContent = '×';
                 remove.setAttribute(
                     'aria-label',
                     `Remove ${RELATION_LABELS[link.kind]} ${link.key}`,
                 );
+                remove.title = remove.getAttribute('aria-label') ?? '';
                 remove.addEventListener('click', () => {
                     links = links.filter((other) => other !== link);
                     input.setCustomValidity('');

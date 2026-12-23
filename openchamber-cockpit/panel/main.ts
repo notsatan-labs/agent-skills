@@ -46,7 +46,10 @@ const notes = getElement('ticket-notes', HTMLTextAreaElement);
 const notesSection = getElement('ticket-notes-section', HTMLDetailsElement);
 const notesPreview = getElement('ticket-notes-preview', HTMLElement);
 const notesCount = getElement('ticket-notes-count', HTMLElement);
-const laneSelect = getElement('ticket-lane', HTMLSelectElement);
+const laneInput = getElement('ticket-lane', HTMLInputElement);
+const statusMenu = getElement('ticket-status-menu', HTMLDetailsElement);
+const statusValue = getElement('ticket-status-value', HTMLElement);
+const statusActions = getElement('ticket-status-actions', HTMLElement);
 const laneField = getElement('ticket-lane-field', HTMLElement);
 const sprintField = getElement('ticket-sprint-field', HTMLElement);
 const sprintSelect = getElement('ticket-sprint', HTMLSelectElement);
@@ -54,12 +57,12 @@ const clearSprint = getElement('clear-ticket-sprint', HTMLButtonElement);
 const sprintMembership = getElement('ticket-sprint-membership', HTMLElement);
 const sprintHeading = getElement('sprint-membership-heading', HTMLElement);
 const sprintLabel = getElement('ticket-sprint-label', HTMLElement);
-const pastSprints = getElement('past-sprints', HTMLElement);
-const ticketStatus = getElement('ticket-status', HTMLElement);
+const sprintDates = getElement('ticket-sprint-dates', HTMLElement);
+const pastSprints = getElement('past-sprints', HTMLUListElement);
 const ticketDetailsHeading = getElement('ticket-details-heading', HTMLElement);
 const relationships = getElement('ticket-relationships', HTMLElement);
 const relationshipFields = getElement('relationship-fields', HTMLDetailsElement);
-const resolved = getElement('ticket-resolved', HTMLSelectElement);
+const resolved = getElement('ticket-resolved', HTMLInputElement);
 const priority = getElement('ticket-priority', HTMLSelectElement);
 const archived = getElement('ticket-archived', HTMLInputElement);
 const archiveField = getElement('ticket-archive-field', HTMLLabelElement);
@@ -459,7 +462,7 @@ function readDraft(): TicketDraft {
         sources: sourceEditor.values(),
     };
     if (editedTicket) {
-        draft.lane_id = laneSelect.value;
+        draft.lane_id = laneInput.value;
         draft.links = relationshipEditor.values();
     }
     const selection = sprintSelect.value;
@@ -504,6 +507,73 @@ function showNotesPreview() {
         editedTicket && firstLine ? `${lines.length} ${lines.length === 1 ? 'line' : 'lines'}` : '';
 }
 
+const sprintDateFormat = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+});
+
+function sprintDateRange(sprint: Sprint) {
+    const start = new Date(`${sprint.starts_on}T00:00:00Z`);
+    const end = new Date(`${sprint.ends_on}T00:00:00Z`);
+    const currentYear = new Date().getFullYear();
+    if (end.getUTCFullYear() < currentYear) {
+        return new Intl.DateTimeFormat(undefined, {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'UTC',
+        }).formatRange(start, end);
+    }
+    if (start.getUTCFullYear() !== end.getUTCFullYear())
+        return `${sprintDateFormat.format(start)} – ${sprintDateFormat.format(end)}`;
+    return sprintDateFormat.formatRange(start, end);
+}
+
+function sprintPhase(sprint: Sprint, today: Date) {
+    const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: sprint.timezone }).format(today);
+    if (localDay < sprint.starts_on) return 'Upcoming';
+    if (localDay > sprint.ends_on) return 'Past';
+    return 'Current';
+}
+
+function renderSprintMembership() {
+    const id = Number(sprintSelect.value);
+    const selected = editedTicket && snapshot?.sprints.find((sprint) => sprint.id === id);
+    const now = new Date();
+    function row(sprint: Sprint, label: string, dateText: string) {
+        const name = document.createElement('span');
+        name.textContent = label;
+        const detail = document.createElement('span');
+        detail.className = 'sprint-row-detail';
+        detail.textContent = dateText;
+        detail.title = `${sprint.starts_on} – ${sprint.ends_on} · ${sprint.timezone}`;
+        return [name, detail];
+    }
+    sprintDates.hidden = !selected;
+    sprintDates.replaceChildren(
+        ...(selected ? row(selected, sprintDateRange(selected), sprintPhase(selected, now)) : []),
+    );
+    const removed = id ? 0 : Number(originalSprintValue);
+    const otherSprints =
+        editedTicket?.sprints.filter((sprint) => sprint.id !== id && sprint.id !== removed) ?? [];
+    pastSprints.hidden = otherSprints.length === 0;
+    pastSprints.replaceChildren(
+        ...otherSprints.map((sprint) => {
+            const item = document.createElement('li');
+            item.className = 'sprint-membership-row';
+            item.append(
+                ...row(
+                    sprint,
+                    `${sprintPhase(sprint, now)}: ${sprint.name}`,
+                    sprintDateRange(sprint),
+                ),
+            );
+            return item;
+        }),
+    );
+}
+
 function canLeaveTicket() {
     if (cancelButton.disabled) return false;
     if (!hasTicketEdits() && !commentEditor.hasPending()) {
@@ -511,6 +581,39 @@ function canLeaveTicket() {
     }
     showError(ticketError, 'Save or cancel your changes before opening the linked ticket.');
     return false;
+}
+
+function renderTicketStatus() {
+    const isResolved = resolved.value === 'resolved';
+    const lanes = snapshot?.lanes ?? [];
+    const lane = lanes.find(({ id }) => id === laneInput.value);
+    statusValue.textContent = `${lane?.name ?? 'Unknown lane'}${isResolved ? ' · Resolved' : ''}`;
+
+    function action(label: string, apply: () => void) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.addEventListener('click', () => {
+            apply();
+            statusMenu.open = false;
+            renderTicketStatus();
+            statusValue.focus();
+            showSaveActions();
+        });
+        return button;
+    }
+    const laneButtons = lanes.map(({ id, name }) => {
+        const button = action(name, () => {
+            laneInput.value = id;
+        });
+        if (id === laneInput.value) button.setAttribute('aria-current', 'true');
+        return button;
+    });
+    const resolution = action(isResolved ? 'Reopen item' : 'Mark resolved', () => {
+        resolved.value = isResolved ? 'open' : 'resolved';
+    });
+    resolution.className = 'ticket-resolution-action';
+    statusActions.replaceChildren(...laneButtons, resolution);
 }
 
 function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
@@ -528,13 +631,13 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     showChats(ticket?.sessions ?? []);
     commentEditor.set(ticket?.key, ticket);
     priority.value = String(fields?.priority_rank ?? '');
-    tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
+    tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? [], Boolean(ticket));
     laneField.hidden = !ticket;
+    resolved.value = ticket?.resolved ? 'resolved' : 'open';
+    statusMenu.open = false;
     if (ticket) {
-        laneSelect.replaceChildren(
-            ...(snapshot?.lanes ?? []).map(({ name, id }) => new Option(name, id)),
-        );
-        laneSelect.value = ticket.lane_id;
+        laneInput.value = ticket.lane_id;
+        renderTicketStatus();
     }
     const available = snapshot?.sprints ?? [];
     sprintSelect.replaceChildren(
@@ -556,17 +659,14 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     sprintMembership.hidden = available.length === 0;
     sprintHeading.hidden = !ticket;
     sprintLabel.textContent = ticket ? 'Current sprint' : 'Sprint';
+    clearSprint.hidden = Boolean(ticket);
     clearSprint.disabled = !sprintSelect.value;
-    const otherSprints = ticket?.sprints.filter(({ id }) => id !== currentSprintId) ?? [];
-    pastSprints.hidden = otherSprints.length === 0;
-    pastSprints.textContent = `Other sprint memberships: ${otherSprints.map(({ name }) => name).join(', ')}`;
+    renderSprintMembership();
     ticketHeading.textContent = ticket?.key ?? 'New ticket';
     dialog.dataset.editing = String(Boolean(ticket));
     ticketDetailsHeading.hidden = !ticket;
     closeTicketButton.hidden = !ticket;
     archiveField.hidden = !ticket;
-    ticketStatus.hidden = !ticket;
-    resolved.value = ticket?.resolved ? 'resolved' : 'open';
     archived.checked = ticket?.archived ?? false;
     archiveLabel.textContent = archived.checked ? 'Restore item' : 'Archive item';
     activity.hidden = !ticket;
@@ -671,8 +771,18 @@ sprintButton.addEventListener('click', () => {
     ++detailRequest;
     showSprintForm(displayedSprint(snapshot), snapshot.sprints.length + 1, sprintButton);
 });
+statusMenu.addEventListener('focusout', (event) => {
+    if (!statusMenu.contains(event.relatedTarget as Node | null)) statusMenu.open = false;
+});
+statusMenu.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !statusMenu.open) return;
+    event.preventDefault();
+    statusMenu.open = false;
+    statusValue.focus();
+});
 sprintSelect.addEventListener('change', () => {
     clearSprint.disabled = !sprintSelect.value;
+    renderSprintMembership();
 });
 clearSprint.addEventListener('click', () => {
     sprintSelect.value = '';
@@ -742,6 +852,7 @@ reloadButton.addEventListener('click', async () => {
     cancelButton.disabled = true;
     reloadButton.disabled = true;
     inputs.disabled = true;
+    statusMenu.inert = true;
     commentEditor.setBusy(true);
     try {
         populateEditor(await request<TaskTicket>('GET', ticketPath(editedTicket.key)));
@@ -752,6 +863,7 @@ reloadButton.addEventListener('click', async () => {
         cancelButton.disabled = false;
         reloadButton.disabled = false;
         inputs.disabled = false;
+        statusMenu.inert = false;
         commentEditor.setBusy(false);
     }
 });
@@ -775,6 +887,7 @@ async function saveTicket() {
     saveButton.disabled = true;
     cancelButton.disabled = true;
     inputs.disabled = true;
+    statusMenu.inert = true;
     commentEditor.setBusy(true);
     try {
         if (editedTicket) {
@@ -806,6 +919,7 @@ async function saveTicket() {
         saveButton.disabled = !checkButton.hidden || !reloadButton.hidden;
         cancelButton.disabled = false;
         inputs.disabled = false;
+        statusMenu.inert = false;
         commentEditor.setBusy(false);
         showSaveActions();
     }

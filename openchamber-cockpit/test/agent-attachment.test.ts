@@ -42,12 +42,17 @@ test('a reporting credential can link its chat without reaching dashboard writes
     const linked = await send(route, 'reporting-fixture', input);
     assert.equal(linked.status, 200);
     assert.deepEqual(await linked.json(), { key: ticket.key, attached: true });
+    const first = board.getTicket(ticket.key).sessions;
+    assert.equal(first.length, 1);
+    assert.equal(first[0].session_ref, 'ses_fixture');
+    assert.equal(first[0].availability, 'available');
+    assert.ok(Number.isSafeInteger(first[0].linked_at) && first[0].linked_at > 0);
     assert.deepEqual(await (await send(route, 'reporting-fixture', input)).json(), {
         key: ticket.key,
         attached: false,
     });
     const after = board.getTicket(ticket.key);
-    assert.deepEqual(after.sessions, [{ session_ref: 'ses_fixture', availability: 'available' }]);
+    assert.deepEqual(after.sessions, first);
     assert.equal(after.body_md, before.body_md);
     assert.equal(after.row_version, before.row_version);
     assert.equal(after.detail_revision, before.detail_revision + 1);

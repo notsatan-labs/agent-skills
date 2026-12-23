@@ -92,9 +92,11 @@ test('the native tool stays with its managed profile after Desktop adopts its wo
         assert.match(result.content, /linked.*CPK:1/i);
         const board = openTaskBoard(join(directory, 'cockpit.sqlite'));
         try {
-            assert.deepEqual(board.getTicket(ticket.key).sessions, [
-                { session_ref: 'ses_invoking_chat', availability: 'available' },
-            ]);
+            const sessions = board.getTicket(ticket.key).sessions;
+            assert.deepEqual(
+                sessions.map(({ session_ref, availability }) => ({ session_ref, availability })),
+                [{ session_ref: 'ses_invoking_chat', availability: 'available' }],
+            );
         } finally {
             board.close();
         }

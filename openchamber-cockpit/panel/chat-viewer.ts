@@ -2,11 +2,14 @@ import type { HostClient } from '@openchamber/sdk';
 import type { TicketSession } from '../contracts.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
+const linkDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+
 export function connectChatViewer(
     host: Pick<HostClient, 'listProjects' | 'listSessions' | 'openSession'>,
     canOpen: () => boolean,
 ) {
     const section = getElement('linked-chats', HTMLElement);
+    const heading = getElement('linked-chats-heading', HTMLElement);
     const list = getElement('ticket-sessions', HTMLUListElement);
     const error = getElement('chat-status', HTMLElement);
     let generation = 0;
@@ -15,9 +18,10 @@ export function connectChatViewer(
         const current = ++generation;
         const buttons = new Map<string, HTMLButtonElement>();
         section.hidden = sessions.length === 0;
+        heading.textContent = sessions.length === 1 ? 'Linked chat' : 'Linked chats';
         showError(error);
         list.replaceChildren(
-            ...sessions.map(({ session_ref: ref, availability }) => {
+            ...sessions.map(({ session_ref: ref, availability, linked_at }) => {
                 const row = document.createElement('li');
                 const open = document.createElement('button');
                 open.type = 'button';
@@ -35,8 +39,17 @@ export function connectChatViewer(
                             );
                     });
                 });
-                buttons.set(ref, open);
+                if (availability !== 'deleted') buttons.set(ref, open);
                 row.append(open);
+                const date = new Date(linked_at);
+                if (Number.isFinite(date.valueOf())) {
+                    const linked = document.createElement('time');
+                    linked.className = 'source-meta';
+                    linked.dateTime = date.toISOString();
+                    linked.title = date.toLocaleString();
+                    linked.textContent = `Linked ${linkDate.format(date)}`;
+                    row.append(linked);
+                }
                 return row;
             }),
         );
@@ -61,6 +74,9 @@ export function connectChatViewer(
                 }
             } catch {
                 // Missing host data cannot establish that a chat was deleted.
+            }
+            if (generation === current) {
+                for (const button of buttons.values()) button.textContent = 'Unavailable';
             }
         }
     };

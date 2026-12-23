@@ -918,7 +918,7 @@ function prepareTicketLinks(database) {
 // service/ticket-sessions.ts
 function prepareTicketSessions(database) {
   const read = database.prepare(`
-        SELECT session_ref, availability FROM ticket_sessions
+        SELECT session_ref, availability, created_at FROM ticket_sessions
         WHERE ticket_id = ? ORDER BY created_at, session_ref
     `);
   const attach = database.prepare(`
@@ -927,9 +927,10 @@ function prepareTicketSessions(database) {
         WHERE availability <> 'available'
     `);
   return {
-    forTicket: (id) => read.all(id).map(({ session_ref, availability }) => ({
+    forTicket: (id) => read.all(id).map(({ session_ref, availability, created_at }) => ({
       session_ref,
-      availability
+      availability,
+      linked_at: created_at
     })),
     attach(id, ref) {
       if (typeof ref !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(ref)) {

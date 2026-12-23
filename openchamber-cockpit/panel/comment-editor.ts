@@ -5,6 +5,31 @@ type CommentDraft =
     | { action: 'edit'; comment_id: number; expected_body_md: string | null }
     | { action: 'rewrite'; comment_id: number; pending_token: string };
 
+const commentTime = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+});
+const earlierCommentTime = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+});
+
+function commentTimestamp(timestamp: number) {
+    const date = new Date(timestamp);
+    const time = document.createElement('time');
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString();
+    const format =
+        date.toDateString() === new Date().toDateString() ? commentTime : earlierCommentTime;
+    time.textContent = format.format(date);
+    return time;
+}
+
 export function connectCommentEditor(
     change: (key: string, input: Record<string, unknown>) => Promise<TicketComments>,
     reload: (key: string) => Promise<TicketComments>,
@@ -87,20 +112,21 @@ export function connectCommentEditor(
         for (const comment of snapshot.comments) {
             const article = document.createElement('article');
             article.className = 'ticket-comment';
-            const author = document.createElement('p');
-            author.className = 'comment-meta';
+            const metadata = document.createElement('p');
+            metadata.className = 'comment-meta';
+            const author = document.createElement('strong');
             author.textContent =
-                comment.author === 'human' ? 'You' : `Agent · ${comment.author.slice(0, 14)}`;
+                comment.author === 'human' ? 'You' : `Agent (${comment.author.slice(0, 14)})`;
             author.title = comment.author;
-            author.textContent += ` · ${new Date(comment.created_at).toLocaleString()}`;
-            if (comment.approved_by) author.textContent += ' · approved by you';
+            metadata.append(author, ' · ', commentTimestamp(comment.created_at));
+            if (comment.approved_by) metadata.append(' · comment approved by you');
             if (comment.updated_at !== null)
-                author.textContent += ` · edited ${new Date(comment.updated_at).toLocaleString()}`;
+                metadata.append(' · edited ', commentTimestamp(comment.updated_at));
             if (comment.body_md !== null) {
                 const posted = document.createElement('p');
                 posted.className = 'comment-text';
                 posted.textContent = comment.body_md;
-                article.append(author, posted);
+                article.append(metadata, posted);
                 if (comment.author === 'human') {
                     article.append(
                         button('Edit comment', () => {
@@ -124,9 +150,12 @@ export function connectCommentEditor(
                 pending.className = 'pending-comment';
                 const heading = document.createElement('h4');
                 heading.textContent = `Pending agent ${comment.body_md === null ? 'comment' : 'edit'} · ${key}`;
-                const metadata = document.createElement('p');
-                metadata.className = 'comment-meta';
-                metadata.textContent = `Agent · ${comment.author.slice(0, 14)} · not posted`;
+                const pendingMeta = document.createElement('p');
+                pendingMeta.className = 'comment-meta';
+                pendingMeta.append(author.cloneNode(true), ' · ');
+                if (comment.body_md === null)
+                    pendingMeta.append(commentTimestamp(comment.created_at), ' · ');
+                pendingMeta.append('not posted');
                 const text = document.createElement('p');
                 text.className = 'comment-text';
                 text.textContent = comment.pending_body_md;
@@ -150,7 +179,7 @@ export function connectCommentEditor(
                     button('Decline', () => void submit({ ...target, action: 'decline' })),
                     approve,
                 );
-                pending.append(heading, metadata, text, controls);
+                pending.append(heading, pendingMeta, text, controls);
                 pendingComments.push(pending);
             }
         }

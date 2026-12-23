@@ -94,23 +94,23 @@
                     <div class="ticket-details">
                         <h3 id="ticket-details-heading" hidden>Details</h3>
                         <div id="ticket-lane-field" hidden>
-                            <label>Status <select id="ticket-lane" name="lane_id"></select></label>
+                            <span id="ticket-status-label">Status</span>
+                            <details id="ticket-status-menu">
+                                <summary id="ticket-status-value" aria-labelledby="ticket-status-label ticket-status-value"></summary>
+                                <div id="ticket-status-actions" class="ticket-status-actions"></div>
+                            </details>
+                            <input id="ticket-lane" name="lane_id" type="hidden">
                         </div>
-                        <div class="ticket-status" id="ticket-status" hidden>
-                            <label>State
-                                <select id="ticket-resolved">
-                                    <option value="open">Open</option>
-                                    <option value="resolved">Resolved</option>
-                                </select>
-                            </label>
-                        </div>
+                        <input id="ticket-resolved" type="hidden">
                         <label>Priority <select id="ticket-priority"><option value="">No priority</option></select></label>
                         <div class="tag-editor">
-                            <div class="tag-entry">
-                                <label>Tags <input id="tag-input" maxlength="40" placeholder="Add a tag" autocomplete="off"></label>
+                            <span class="saved-tag-label" id="saved-tag-label">Tags</span>
+                            <div class="tag-entry" id="tag-entry">
+                                <label><span>Tags</span> <input id="tag-input" maxlength="40" placeholder="Add a tag" autocomplete="off"></label>
                                 <button type="button" id="add-tag" aria-label="Add tag">Add</button>
                             </div>
-                            <div id="tag-chips" class="tag-chips"></div>
+                            <div id="tag-chips" class="tag-chips" role="group" aria-labelledby="saved-tag-label"></div>
+                            <button type="button" id="show-tag-entry" aria-controls="tag-entry" aria-expanded="false" hidden>+ Tag</button>
                         </div>
                         <section class="ticket-sprints" id="ticket-sprint-membership">
                             <h3 id="sprint-membership-heading" hidden>Sprint membership</h3>
@@ -118,10 +118,11 @@
                                 <label><span id="ticket-sprint-label">Sprint</span> <select id="ticket-sprint"></select></label>
                                 <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>
                             </div>
-                            <p class="past-sprints" id="past-sprints" hidden></p>
+                            <p class="sprint-membership-row" id="ticket-sprint-dates" hidden></p>
+                            <ul class="past-sprints" id="past-sprints" hidden></ul>
                         </section>
                         <section id="linked-chats" class="relationships" aria-labelledby="linked-chats-heading" hidden>
-                            <h3 id="linked-chats-heading">Linked chats</h3>
+                            <h3 id="linked-chats-heading">Linked chat</h3>
                             <ul id="ticket-sessions" class="ticket-links"></ul>
                             <p id="chat-status" class="error" role="status" hidden></p>
                         </section>

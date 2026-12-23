@@ -46,6 +46,7 @@ export interface TicketLink extends TicketLinkInput {
 export interface TicketSession {
     session_ref: string;
     availability: 'available' | 'unavailable' | 'deleted';
+    linked_at: number;
 }
 
 export interface TicketComment {
