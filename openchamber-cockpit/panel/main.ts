@@ -3,6 +3,7 @@ import { applyHostReady } from '@openchamber/sdk/ui';
 import {
     type BoardCard,
     type CreatedTicket,
+    type OnCallReport,
     PRIORITY_LABELS,
     type Sprint,
     type TaskBoardSnapshot,
@@ -18,6 +19,7 @@ import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectExportDialog } from './export-dialog.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
+import { connectReportViewer } from './report-viewer.ts';
 import { connectSourceEditor } from './source-editor.ts';
 import { connectSprintForm } from './sprint-form.ts';
 import { connectTagEditor } from './tag-editor.ts';
@@ -85,6 +87,7 @@ const showExportDialog = connectExportDialog(
     (format, key) => request<{ path: string }>('POST', '/exports', { format, key }),
     (path) => host.writeClipboard(path),
 );
+const showReport = connectReportViewer((url) => host.openUrl(url));
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
     priority.add(new Option(label, rank));
@@ -124,6 +127,7 @@ class UnconfirmedCreateError extends Error {
 }
 
 class TicketChangedError extends Error {}
+class ResourceNotFoundError extends Error {}
 
 async function request<T>(
     method: 'GET' | 'POST' | 'PATCH',
@@ -161,6 +165,7 @@ async function request<T>(
                 ? body.error
                 : 'Could not complete the request.';
         if (result.status === 409) throw new TicketChangedError(message);
+        if (result.status === 404) throw new ResourceNotFoundError(message);
         throw new Error(message);
     }
     return body as T;
@@ -551,18 +556,33 @@ async function openTicket(key: string, fromRelationship = false) {
         return;
     }
     try {
-        const ticket = await request<TaskTicket>('GET', ticketPath(key));
+        const ticket = await request<TaskTicket>('GET', ticketPath(key)).catch((error) => {
+            if (!(error instanceof ResourceNotFoundError)) throw error;
+            return request<OnCallReport>(
+                'GET',
+                `/on-call/reports/${encodeURIComponent(key.trim())}`,
+            );
+        });
         if (
             currentRequest === detailRequest &&
             (fromRelationship ? dialog.open && canLeaveTicket() : !dialog.open)
         ) {
+            if ('bucket' in ticket) {
+                showReport(ticket);
+                return;
+            }
             populateEditor(ticket);
             if (!dialog.open) dialog.showModal();
             title.focus();
         }
     } catch (error) {
         if (currentRequest === detailRequest) {
-            showError(errorTarget, errorMessage(error, 'Could not open the ticket.'));
+            showError(
+                errorTarget,
+                error instanceof ResourceNotFoundError
+                    ? 'Ticket not found.'
+                    : errorMessage(error, 'Could not open the ticket.'),
+            );
         }
     }
 }

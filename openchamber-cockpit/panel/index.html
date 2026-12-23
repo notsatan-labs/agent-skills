@@ -177,6 +177,18 @@
         </div>
     </dialog>
 
+    <dialog id="report-dialog" aria-labelledby="report-heading">
+        <div class="source-entry">
+            <h2 id="report-heading">On-Call report</h2>
+            <p id="report-summary" class="source-meta"></p>
+            <p id="report-notes" class="comment-text" hidden></p>
+            <ul id="report-sources" class="ticket-sources" aria-label="Linked work" hidden></ul>
+            <ul id="report-links" class="ticket-links" aria-label="Relationships" hidden></ul>
+            <p id="report-error" class="error" role="alert" hidden></p>
+            <div class="actions"><button type="button" id="close-report">Close</button></div>
+        </div>
+    </dialog>
+
     <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading">
         <form id="sprint-form">
             <h2 id="sprint-heading">Set sprint</h2>

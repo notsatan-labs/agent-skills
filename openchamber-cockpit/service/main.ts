@@ -61,10 +61,32 @@ export function createBoardServer(
             const path = url.pathname;
             const ticket = /^\/tickets\/([^/]+)$/.exec(path);
             const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
+            const report = /^\/on-call\/reports\/([^/]+)$/.exec(path);
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
             if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true });
+            } else if (request.method === 'GET' && path === '/on-call-board') {
+                const limit = url.searchParams.get('limit');
+                respond(
+                    response,
+                    200,
+                    board.onCallSnapshot({
+                        bucket: url.searchParams.get('bucket') ?? undefined,
+                        cursor: url.searchParams.get('cursor') ?? undefined,
+                        limit: limit === null ? undefined : Number(limit),
+                    }),
+                );
+            } else if (request.method === 'POST' && path === '/on-call/reports') {
+                respond(response, 201, board.createReport(await readTicket(request)));
+            } else if (request.method === 'GET' && report) {
+                respond(response, 200, board.getReport(decodeURIComponent(report[1])));
+            } else if (request.method === 'PATCH' && report) {
+                respond(
+                    response,
+                    200,
+                    board.updateReport(decodeURIComponent(report[1]), await readTicket(request)),
+                );
             } else if (request.method === 'GET' && path === '/task-board') {
                 const selected = url.searchParams.get('sprint_id');
                 const tag = url.searchParams.get('tag_id');

@@ -134,4 +134,20 @@ test('the loopback service authenticates and commits only valid tickets', async 
         }),
     });
     assert.equal(fullTicket.status, 201);
+
+    const report = await fetch(`${origin}/on-call/reports`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ title: 'A report', report_status: 'fyi' }),
+    });
+    assert.equal(report.status, 201);
+    const savedReport = await report.json();
+    assert.equal(savedReport.key, 'CPK:3');
+    const backlog = await fetch(`${origin}/on-call-board?bucket=backlog&limit=1`, { headers });
+    assert.deepEqual(
+        (await backlog.json()).tickets.map(({ key }: { key: string }) => key),
+        [savedReport.key],
+    );
+    assert.equal((await fetch(`${origin}/tickets/${savedReport.key}`, { headers })).status, 404);
+    assert.equal((await fetch(`${origin}/on-call/reports/CPK-1`, { headers })).status, 404);
 });

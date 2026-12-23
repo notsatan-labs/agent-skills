@@ -133,3 +133,33 @@ export interface CreatedTicket {
     key: string;
     row_version: number;
 }
+
+export type ReportBucket = 'backlog' | 'attention';
+export type ReportStatus = 'fyi' | 'action_required';
+
+export interface OnCallCard {
+    key: string;
+    title: string;
+    bucket: ReportBucket;
+    report_status: ReportStatus;
+    priority_rank: PriorityRank | null;
+    resolved: boolean;
+    approval_needed: boolean;
+}
+
+export interface OnCallSnapshot {
+    revision: number;
+    bucket: ReportBucket;
+    tickets: OnCallCard[];
+    next_cursor: string | null;
+}
+
+export interface OnCallReport extends OnCallCard, TicketComments {
+    body_md: string;
+    row_version: number;
+    archived: boolean;
+    sources: TicketSource[];
+    links: TicketLink[];
+    sessions: TicketSession[];
+    activity: TicketActivity[];
+}

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import type {
     CreatedTicket,
+    OnCallReport,
     PriorityRank,
     Tag,
     TaskBoardSnapshot,
@@ -12,6 +13,7 @@ import type {
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
 import type { BoardExport } from './board-export.ts';
+import { prepareOnCallReports, reportBucket, reportCard, reportStatus } from './on-call-reports.ts';
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
@@ -30,6 +32,7 @@ const MIGRATIONS = [
     'ticket-links.sql',
     'ticket-sessions.sql',
     'ticket-comments.sql',
+    'on-call-reports.sql',
 ];
 
 function transact<T>(
@@ -130,6 +133,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const links = prepareTicketLinks(database);
     const sessions = prepareTicketSessions(database);
     const comments = prepareTicketComments(database);
+    const reports = prepareOnCallReports(database);
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -238,6 +242,29 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return current;
     }
 
+    function activity(id: number): TicketActivity[] {
+        return readActivity.all(id).map((event) => ({
+            id: event.id as number,
+            kind: event.kind as TicketActivity['kind'],
+            created_at: event.created_at as number,
+            changed_fields: JSON.parse(event.changed_fields as string) as string[],
+        }));
+    }
+
+    function reportDetail(id: number, report = reports.require(id)): OnCallReport {
+        return {
+            ...reportCard(report),
+            body_md: report.body_md as string,
+            row_version: report.row_version as number,
+            archived: report.archived === 1,
+            sources: sources.forTicket(id),
+            links: links.forTicket(id),
+            sessions: sessions.forTicket(id),
+            ...commentSnapshot(id, report),
+            activity: activity(id),
+        };
+    }
+
     function detail(id: number, ticket = requireTask(id)): TaskTicket {
         return {
             ...taskCard(ticket, tags.forTicket(id)),
@@ -249,12 +276,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             links: links.forTicket(id),
             sessions: sessions.forTicket(id),
             ...commentSnapshot(id, ticket),
-            activity: readActivity.all(id).map((event) => ({
-                id: event.id as number,
-                kind: event.kind as TicketActivity['kind'],
-                created_at: event.created_at as number,
-                changed_fields: JSON.parse(event.changed_fields as string) as string[],
-            })),
+            activity: activity(id),
         };
     }
 
@@ -270,6 +292,98 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     }
 
     return {
+        onCallSnapshot(input: Record<string, unknown> = {}) {
+            return transact(database, 'BEGIN', () => reports.snapshot(input));
+        },
+        createReport(input: Record<string, unknown>): OnCallReport {
+            const title = ticketTitle(input.title);
+            const notes = ticketNotes(input.body_md === undefined ? '' : input.body_md);
+            const status = reportStatus(input.report_status);
+            const priority = priorityRank(
+                input.priority_rank === undefined ? null : input.priority_rank,
+            );
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                const { id } = requiredRow(insertTicket.get(title, notes)) as { id: number };
+                reports.place(id, status, priority);
+                if (input.sources !== undefined) sources.replace(id, input.sources);
+                insertEvent.run(id, 'created', '[]');
+                reports.bumpRevision();
+                return reportDetail(id);
+            });
+        },
+        getReport(key: string): OnCallReport {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN', () => reportDetail(id));
+        },
+        updateReport(key: string, changes: Record<string, unknown>): OnCallReport {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                const prior = reports.require(id);
+                if (!Number.isSafeInteger(changes.expected_detail_revision)) {
+                    throw new TaskBoardError('A report revision is required.');
+                }
+                if (changes.expected_detail_revision !== prior.detail_revision) {
+                    throw new TaskBoardError(
+                        'This report changed since it was opened. Check the latest version.',
+                        409,
+                    );
+                }
+                const title =
+                    changes.title === undefined
+                        ? (prior.title as string)
+                        : ticketTitle(changes.title);
+                const notes =
+                    changes.body_md === undefined
+                        ? (prior.body_md as string)
+                        : ticketNotes(changes.body_md);
+                const bucket = reportBucket(
+                    changes.bucket === undefined ? prior.bucket : changes.bucket,
+                );
+                const status = reportStatus(
+                    changes.report_status === undefined
+                        ? prior.report_status
+                        : changes.report_status,
+                );
+                const priority = priorityRank(
+                    changes.priority_rank === undefined
+                        ? prior.priority_rank
+                        : changes.priority_rank,
+                );
+                const resolved =
+                    changes.resolved === undefined ? prior.resolved === 1 : changes.resolved;
+                const archived =
+                    changes.archived === undefined ? prior.archived === 1 : changes.archived;
+                if (typeof resolved !== 'boolean' || typeof archived !== 'boolean') {
+                    throw new TaskBoardError('Report status and archive flags must be boolean.');
+                }
+                const values = {
+                    title,
+                    body_md: notes,
+                    bucket,
+                    report_status: status,
+                    priority_rank: priority,
+                    resolved: Number(resolved),
+                    archived: Number(archived),
+                };
+                const fields = Object.entries(values)
+                    .filter(([name, value]) => prior[name] !== value)
+                    .map(([name]) => name);
+                if (changes.sources !== undefined && sources.replace(id, changes.sources))
+                    fields.push('sources');
+                if (fields.length === 0) return reportDetail(id, prior);
+                updateContent.run(title, notes, Number(resolved), id);
+                if (
+                    fields.some((name) =>
+                        ['bucket', 'report_status', 'priority_rank', 'archived'].includes(name),
+                    )
+                ) {
+                    reports.updatePlacement(id, prior, bucket, status, priority, archived);
+                }
+                insertEvent.run(id, 'edited', JSON.stringify(fields));
+                reports.bumpRevision();
+                return reportDetail(id);
+            });
+        },
         snapshot({
             sprint_id,
             tag_id,
