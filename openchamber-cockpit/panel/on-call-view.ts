@@ -29,7 +29,8 @@ export function connectOnCallView(
     getReports: (bucket: ReportBucket, limit: number, cursor?: string) => Promise<OnCallSnapshot>,
     readReport: (key: string) => Promise<OnCallReport>,
     showReport: (report: OnCallReport, returnFocus: () => void) => void,
-    showCoverageControl: (covered: boolean) => Promise<void>,
+    updateCoverageControls: (coverage: CoverageDisplayWindow | null) => Promise<void>,
+    refreshTasks: () => void,
 ) {
     const nav = getElement('coverage-nav', HTMLElement);
     const tabs = getElement('coverage-tabs', HTMLElement);
@@ -70,7 +71,6 @@ export function connectOnCallView(
         ++detailRequest;
         onCall.hidden = !showOnCall;
         tasks.hidden = showOnCall;
-        refresh.hidden = !showOnCall;
         onCallTab.tabIndex = showOnCall ? 0 : -1;
         taskTab.tabIndex = showOnCall ? -1 : 0;
         onCallTab.setAttribute('aria-selected', String(showOnCall));
@@ -295,11 +295,13 @@ export function connectOnCallView(
             const focused = document.activeElement;
             const returnFocus = !coverage && (nav.contains(focused) || onCall.contains(focused));
             nav.hidden = !next;
+            refresh.hidden = !next;
             tasks.setAttribute('role', next ? 'tabpanel' : 'region');
-            void showCoverageControl(Boolean(next));
+            const controls = updateCoverageControls(next);
             if (!coverage) {
                 showView(false);
                 if (returnFocus) taskHeading.focus();
+                await controls;
                 return;
             }
             const hours = coverage.mode === 'continuous' ? '24/7' : '09:00–17:00';
@@ -311,6 +313,7 @@ export function connectOnCallView(
                 renderClock();
                 await refreshReports();
             }
+            await controls;
         } catch (failure) {
             if (requested === coverageRequest && !onCall.hidden)
                 showError(error, errorMessage(failure, 'Could not read the saved coverage.'));
@@ -326,7 +329,10 @@ export function connectOnCallView(
         showView(selectOnCall);
         (selectOnCall ? onCallTab : taskTab).focus();
     });
-    refresh.addEventListener('click', () => void refreshCoverage());
+    refresh.addEventListener('click', () => {
+        if (onCall.hidden) refreshTasks();
+        void refreshCoverage();
+    });
     window.setInterval(renderClock, 15_000);
 
     return { refreshCoverage, refreshReports };

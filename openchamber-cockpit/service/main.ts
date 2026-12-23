@@ -226,9 +226,10 @@ export function createBoardServer(
             } else if (request.method === 'GET' && path === '/coverage/current') {
                 respond(response, 200, board.coverageDisplay());
             } else if (request.method === 'GET' && path === '/coverage/pending') {
-                const pending = board.pendingCoverage(allowCoverageWrites);
+                const { window, cancellations } = board.pendingCoverage(allowCoverageWrites);
                 respond(response, 200, {
-                    window: pending ? coverageSnapshot(pending, allowCoverageWrites) : null,
+                    window: window ? coverageSnapshot(window, allowCoverageWrites) : null,
+                    cancellations,
                     can_schedule: allowCoverageWrites,
                 });
             } else if (request.method === 'GET' && coverage) {

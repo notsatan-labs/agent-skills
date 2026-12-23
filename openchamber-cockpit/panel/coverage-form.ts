@@ -51,7 +51,6 @@ export function connectCoverageForm(actions: CoverageActions) {
     let timezone = '';
     let launcher: HTMLButtonElement = setup;
     let reading = 0;
-    let checkingVisibility = 0;
     let saving = false;
     let pending: CoverageReservation | null = null;
     let attempt: { id: string; draft: CoverageDraft } | undefined;
@@ -287,14 +286,8 @@ export function connectCoverageForm(actions: CoverageActions) {
     setup.addEventListener('click', () => void open(setup));
     resume.addEventListener('click', () => void open(resume));
 
-    return async function showCoverageControl(covered: boolean) {
-        const requested = ++checkingVisibility;
+    return function showCoverageControl(covered: boolean, state: CoverageSetup | null) {
         setup.hidden = covered;
-        if (!covered) {
-            resume.hidden = true;
-            return;
-        }
-        const setupState = await actions.readSetup().catch(() => null);
-        if (requested === checkingVisibility) resume.hidden = !setupState?.window;
+        resume.hidden = !covered || !state?.window;
     };
 }

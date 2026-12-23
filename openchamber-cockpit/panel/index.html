@@ -18,7 +18,8 @@
                 <button id="refresh-on-call" type="button" hidden>
                     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
                 </button>
-                <button id="resume-coverage" type="button" aria-haspopup="dialog" hidden>Coverage settings</button>
+                <button id="resume-coverage" type="button" aria-haspopup="dialog" hidden>Finish setup</button>
+                <button id="coverage-settings" type="button" aria-haspopup="dialog" aria-expanded="false" hidden>Coverage settings <span class="coverage-caret" aria-hidden="true">▾</span></button>
             </div>
         </nav>
         <section id="task-view" aria-labelledby="task-heading">
@@ -48,6 +49,7 @@
                     <button type="button" id="discard-draft" hidden>Discard draft</button>
                     <button type="button" id="refresh" disabled><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh</button>
                     <button class="primary" type="button" id="set-coverage" aria-haspopup="dialog" hidden>+ Set coverage <span aria-hidden="true">▾</span></button>
+                    <div id="recover-cancellation" class="actions" hidden></div>
                 </div>
             </header>
             <p class="error" id="board-error" role="alert" hidden></p>
@@ -291,6 +293,32 @@
                 <button class="primary" type="button" id="save-coverage">Save window</button>
             </footer>
         </form>
+    </dialog>
+
+    <dialog id="coverage-settings-dialog" class="coverage-dialog coverage-settings-dialog" aria-labelledby="coverage-settings-heading">
+        <header>
+            <h2 id="coverage-settings-heading" tabindex="-1" autofocus>Coverage settings</h2>
+            <p id="coverage-settings-summary" class="source-meta"></p>
+        </header>
+        <div class="coverage-settings-row">
+            <button type="button" id="show-cancel-coverage" aria-labelledby="coverage-cancel-option" aria-describedby="coverage-cancel-hint">
+                <strong id="coverage-cancel-option">Cancel this coverage window…</strong>
+                <span id="coverage-cancel-hint" class="source-meta"></span>
+            </button>
+        </div>
+        <p id="coverage-settings-error" class="error" role="alert" hidden></p>
+    </dialog>
+
+    <dialog id="coverage-cancel-dialog" class="coverage-cancel-dialog" aria-labelledby="coverage-cancel-heading">
+        <h2 id="coverage-cancel-heading">Cancel this coverage window?</h2>
+        <p id="coverage-cancel-description"></p>
+        <p>Saved reports and chats are kept.</p>
+        <p id="coverage-cancel-progress" class="summary" role="status" hidden></p>
+        <p id="coverage-cancel-error" class="error" role="alert" hidden></p>
+        <footer class="actions">
+            <button type="button" id="keep-coverage">Keep coverage</button>
+            <button type="button" id="confirm-cancel-coverage">Cancel coverage</button>
+        </footer>
     </dialog>
 
     <dialog id="sprint-dialog" class="sprint-dialog" aria-labelledby="sprint-heading">

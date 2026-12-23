@@ -137,6 +137,11 @@ test('cancelling a future window reconciles a lost disable reply by saved task I
             headers,
         });
     }
+    async function pendingCancellations() {
+        const response = await fetch(`${origin}/coverage/pending`, { headers });
+        assert.equal(response.status, 200);
+        return (await response.json()).cancellations.map((pending: { id: string }) => pending.id);
+    }
     assert.equal((await cancel('Bearer reporter-fixture')).status, 403);
     assert.equal((await cancel(headers.authorization, 2)).status, 409);
     now = window.ends_at + 1;
@@ -169,6 +174,7 @@ test('cancelling a future window reconciles a lost disable reply by saved task I
     assert.ok(replies.some(({ status }) => status === 503));
     assert.equal(board.getCoverage(id).cancelled_at, null);
     assert.equal(board.coverageDisplay().window?.id, id);
+    assert.deepEqual(await pendingCancellations(), [id]);
     assert.equal(writes.length, 1);
 
     await new Promise<void>((done) => service.close(() => done()));
@@ -181,6 +187,20 @@ test('cancelling a future window reconciles a lost disable reply by saved task I
     const recovered = await disable();
     assert.equal(recovered.status, 200);
     assert.equal((await recovered.json()).cancelled_at, null);
+    const nextId = 'fc26777d-7572-4ab8-aa7c-ae36a9f2dfaf';
+    const nextWindow = board.reserveCoverage(
+        nextId,
+        { ...window, starts_on: '2027-01-04', ends_on: '2027-01-04' },
+        { projectId, model: 'sample/model', promptDigest: launcherPromptDigest('hi') },
+    );
+    const nextShift = nextWindow.shifts[0];
+    board.claimCoverageLauncher(nextShift.id);
+    board.confirmCoverageLauncher(nextShift.id, {
+        taskId: 'next-window-task',
+        nextRunAt: nextShift.starts_at,
+    });
+    board.reserveCancellation(nextId, 1);
+    assert.deepEqual(await pendingCancellations(), [id, nextId]);
     now = missedShift.starts_at + 20_000;
     missedTask.state.nextRunAt = null;
     const missed = await disable(3);
@@ -197,5 +217,6 @@ test('cancelling a future window reconciles a lost disable reply by saved task I
     assert.equal(otherTask.enabled, true);
     assert.equal(otherTask.state.nextRunAt, shift.starts_at);
     assert.equal(board.getCoverage(id).shifts[0].native_task_id, ownedTask.id);
-    assert.equal(board.coverageDisplay().window, null);
+    assert.equal(board.coverageDisplay().window?.id, nextId);
+    assert.deepEqual(await pendingCancellations(), [nextId]);
 });

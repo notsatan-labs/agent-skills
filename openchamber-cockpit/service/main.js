@@ -864,6 +864,11 @@ function prepareCoverageStore(database, write, now) {
             )
         ORDER BY starts_at, revision DESC LIMIT 1
     `);
+  const pendingCancellation = database.prepare(`
+        SELECT id, mode, timezone, starts_at, ends_at FROM coverage_windows
+        WHERE cancellation_requested_at IS NOT NULL AND cancelled_at IS NULL
+        ORDER BY cancellation_requested_at, starts_at, id
+    `);
   const overlap = database.prepare(`
         SELECT id FROM coverage_windows AS window WHERE starts_at < ? AND ends_at > ? AND cancelled_at IS NULL
             AND (project_id = ? OR EXISTS (
@@ -925,7 +930,10 @@ function prepareCoverageStore(database, write, now) {
     pendingCoverage(allowWrites) {
       const time = now();
       const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
-      return pending ? getCoverage(pending.id) : null;
+      return {
+        window: pending ? getCoverage(pending.id) : null,
+        cancellations: pendingCancellation.all()
+      };
     },
     coverageDisplay() {
       const revision = readRevision.get()?.coverage_revision;
@@ -2559,9 +2567,10 @@ function createBoardServer(board, token, directory, reportingToken, { allowCover
       } else if (request2.method === "GET" && path === "/coverage/current") {
         respond(response, 200, board.coverageDisplay());
       } else if (request2.method === "GET" && path === "/coverage/pending") {
-        const pending = board.pendingCoverage(allowCoverageWrites);
+        const { window, cancellations } = board.pendingCoverage(allowCoverageWrites);
         respond(response, 200, {
-          window: pending ? coverageSnapshot(pending, allowCoverageWrites) : null,
+          window: window ? coverageSnapshot(window, allowCoverageWrites) : null,
+          cancellations,
           can_schedule: allowCoverageWrites
         });
       } else if (request2.method === "GET" && coverage) {

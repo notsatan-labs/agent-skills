@@ -64,6 +64,7 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
 .board-header .actions > select { width: auto; field-sizing: content; max-width: 13rem; }
 #new-ticket { padding-inline: 12px; font-weight: 650; }
 #refresh { display: inline-flex; align-items: center; gap: 5px; }
+main:has(#coverage-nav:not([hidden])) #refresh { display: none; }
 
 button {
     color: inherit;
@@ -220,13 +221,14 @@ summary { cursor: pointer; }
     margin: -15px 0 22px;
     border-bottom: 1px solid var(--oc-border, #383730);
 }
-#coverage-tabs { display: flex; gap: 22px; }
+#coverage-tabs { display: flex; flex-shrink: 0; gap: 22px; }
 #coverage-tabs button {
     border: 0;
     border-bottom: 2px solid transparent;
     border-radius: 0;
     padding: 7px 2px 13px;
     color: var(--oc-muted, #adab9d);
+    white-space: nowrap;
 }
 #coverage-tabs button[aria-selected="true"] {
     color: var(--oc-fg, #efede6);
@@ -240,6 +242,19 @@ summary { cursor: pointer; }
     height: 30px;
     font-size: .93rem;
 }
+#coverage-settings, #resume-coverage {
+    height: 30px;
+    font-size: .93rem;
+    white-space: nowrap;
+}
+.coverage-nav > .actions { justify-content: end; }
+:is(#coverage-settings, #recover-cancellation button)[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--oc-primary, #d38e65) 14%, transparent);
+    border-color: color-mix(in srgb, var(--oc-primary, #d38e65) 34%, var(--oc-border, #383730));
+    color: var(--oc-primary-text, #f0bc9c);
+    font-weight: 600;
+}
+[aria-expanded="true"] > .coverage-caret { display: inline-block; transform: rotate(180deg); }
 .coverage-heading {
     border-bottom: 1px solid var(--oc-border, #383730);
     padding-bottom: 16px;
@@ -424,6 +439,47 @@ form footer { justify-content: flex-end; }
     border-top: 1px solid var(--oc-border, #383730);
 }
 .coverage-form-actions button { padding-block: 4px; }
+.coverage-settings-dialog {
+    --coverage-offset: clamp(12px, var(--coverage-top), max(12px, 100dvh - 178px));
+    padding: 8px;
+    overflow: auto;
+}
+.coverage-settings-dialog, .coverage-cancel-dialog { box-shadow: 0 10px 26px rgb(0 0 0 / 38%); }
+.coverage-settings-dialog header { padding: 10px; }
+.coverage-settings-dialog p, .coverage-cancel-dialog p { margin: 0; }
+.coverage-settings-dialog .source-meta { margin-block-start: 4px; }
+.coverage-settings-row {
+    border-top: 1px solid var(--oc-border, #383730);
+    padding-block: 2px;
+}
+#show-cancel-coverage {
+    display: grid;
+    width: 100%;
+    border: 0;
+    padding: 8px 10px;
+    color: var(--oc-error-text, #f4a6a3);
+    font-weight: 650;
+    text-align: start;
+}
+#show-cancel-coverage:disabled { opacity: 1; color: var(--oc-muted, #adab9d); }
+#coverage-cancel-hint { font-weight: 400; }
+.coverage-cancel-dialog {
+    border-color: color-mix(in srgb, var(--oc-primary-text, #f0bc9c) 32%, var(--oc-border, #383730));
+    font-size: .93rem;
+}
+.coverage-cancel-dialog h2 { font-size: 1.34rem; }
+.coverage-cancel-dialog p { margin-block-start: 9px; }
+.coverage-cancel-dialog p:not(.error) { color: var(--oc-muted, #adab9d); }
+.coverage-cancel-dialog footer {
+    justify-content: end;
+    margin-block-start: 18px;
+}
+#confirm-cancel-coverage {
+    --cancel-fill: light-dark(#a8352c, #693e30);
+    color: #fff6ef;
+    border-color: color-mix(in srgb, var(--cancel-fill) 73%, var(--oc-error-text, #f4a6a3));
+    background: var(--cancel-fill);
+}
 .ticket-header { display: grid; gap: 13px; }
 .ticket-footer > .actions { justify-content: flex-end; }
 .actions[hidden], .archive-toggle[hidden] { display: none; }

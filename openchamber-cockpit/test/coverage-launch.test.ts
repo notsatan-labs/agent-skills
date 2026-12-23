@@ -53,7 +53,11 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     const previewOrigin = `http://127.0.0.1:${await listen(preview)}`;
     try {
         const setup = await fetch(`${previewOrigin}/coverage/pending`, { headers });
-        assert.deepEqual(await setup.json(), { window: null, can_schedule: false });
+        assert.deepEqual(await setup.json(), {
+            window: null,
+            cancellations: [],
+            can_schedule: false,
+        });
         const rejected = await fetch(`${previewOrigin}/coverage`, {
             method: 'POST',
             headers,

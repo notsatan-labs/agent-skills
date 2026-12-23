@@ -175,26 +175,38 @@ export interface CoverageDraft {
 
 export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
     id: string;
+    revision: number;
+    starts_at: number;
+    ends_at: number;
     can_schedule: boolean;
+    cancellation_requested_at: number | null;
+    cancelled_at: number | null;
     shifts: {
         occurrence: number;
         starts_at: number;
+        ends_at: number;
         attempted_at: number | null;
         native_task_id: string | null;
+        disabled_at: number | null;
+        missed_at: number | null;
     }[];
 }
 
 export interface CoverageSetup {
     window: CoverageReservation | null;
+    cancellations: CoverageWindowSummary[];
     can_schedule: boolean;
 }
 
-export interface CoverageDisplayWindow {
+export interface CoverageWindowSummary {
     id: string;
     mode: CoverageMode;
     timezone: string;
     starts_at: number;
     ends_at: number;
+}
+
+export interface CoverageDisplayWindow extends CoverageWindowSummary {
     shifts: { starts_at: number; ends_at: number }[];
 }
 
