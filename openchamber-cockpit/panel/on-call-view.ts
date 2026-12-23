@@ -51,6 +51,8 @@ export function connectOnCallView(
     const reports = getElement('on-call-reports', HTMLElement);
     const workers = connectWorkerCards();
     let coverage: CoverageDisplayWindow | null = null;
+    let coverageReadyForMotion = false;
+    let clockUpdate: number | undefined;
     let coverageRequest = 0;
     let reportRequest = 0;
     let detailRequest = 0;
@@ -78,17 +80,27 @@ export function connectOnCallView(
         taskTab.tabIndex = showOnCall ? -1 : 0;
         onCallTab.setAttribute('aria-selected', String(showOnCall));
         taskTab.setAttribute('aria-selected', String(!showOnCall));
-        if (showOnCall) {
-            renderClock();
-            void refreshReports();
-        }
+        renderClock();
+    }
+
+    function selectView(showOnCall: boolean) {
+        const enteringOnCall = showOnCall && onCall.hidden;
+        if (enteringOnCall) coverageReadyForMotion = false;
+        showView(showOnCall);
+        if (enteringOnCall) void refreshCoverage();
+        else if (showOnCall) void refreshReports();
     }
 
     function renderClock() {
-        if (onCall.hidden) return;
+        window.clearTimeout(clockUpdate);
+        if (onCall.hidden || document.hidden) {
+            ring.classList.remove('coverage-ring-active');
+            return;
+        }
         const now = Date.now();
         const active = coverage && activeCoverageShift(coverage, now);
         workers.renderShift(active?.starts_at);
+        ring.classList.toggle('coverage-ring-active', Boolean(active) && coverageReadyForMotion);
         const clock = coverage
             ? coverageClock(coverage, now)
             : { elapsed: 0, label: '', value: 'Off shift' };
@@ -100,6 +112,8 @@ export function connectOnCallView(
         clockValue.textContent = clock.value;
         const label = clock.label || (clock.value === 'Off shift' ? '' : 'Time left in shift:');
         ring.setAttribute('aria-label', `${label} ${clock.value}`.trim());
+        const untilCutoff = active ? active.ends_at - now : Infinity;
+        clockUpdate = window.setTimeout(renderClock, Math.min(15_000, untilCutoff));
     }
 
     function reportRow(ticket: OnCallCard) {
@@ -305,6 +319,7 @@ export function connectOnCallView(
                 revision = undefined;
             }
             coverage = next;
+            coverageReadyForMotion = !document.hidden;
             const focused = document.activeElement;
             const returnFocus = !showOnCall && (nav.contains(focused) || onCall.contains(focused));
             nav.hidden = !showOnCall;
@@ -322,6 +337,7 @@ export function connectOnCallView(
                 : 'No upcoming coverage';
             if (autoSelect || activate) {
                 showView(true);
+                void refreshReports();
                 if (activate) onCallTab.focus();
             } else if (!onCall.hidden) {
                 renderClock();
@@ -329,21 +345,26 @@ export function connectOnCallView(
             }
             await controls;
         } catch (failure) {
+            if (requested !== coverageRequest || onCall.hidden) return;
+            await refreshReports();
             if (requested === coverageRequest && !onCall.hidden)
                 showError(error, errorMessage(failure, 'Could not read the saved coverage.'));
         }
     }
 
-    onCallTab.addEventListener('click', () => showView(true));
-    taskTab.addEventListener('click', () => showView(false));
+    onCallTab.addEventListener('click', () => selectView(true));
+    taskTab.addEventListener('click', () => selectView(false));
     tabs.addEventListener('keydown', (event) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         const selectOnCall = event.key === 'Home' || (event.key !== 'End' && onCall.hidden);
-        showView(selectOnCall);
+        selectView(selectOnCall);
         (selectOnCall ? onCallTab : taskTab).focus();
     });
-    window.setInterval(renderClock, 15_000);
+    document.addEventListener('visibilitychange', () => {
+        coverageReadyForMotion = false;
+        renderClock();
+    });
 
     return { refreshCoverage, refreshReports };
 }

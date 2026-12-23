@@ -305,11 +305,40 @@ summary { cursor: pointer; }
     container-type: inline-size;
 }
 .coverage-ring > * { grid-area: 1 / 1; }
-.coverage-ring svg { display: block; width: 100%; fill: none; }
+.coverage-ring svg { display: block; width: 100%; overflow: visible; fill: none; }
 .coverage-track {
     stroke: color-mix(in srgb, var(--coverage-green) 29%, var(--oc-bg, #191917));
 }
+.coverage-track, #coverage-elapsed { stroke-width: 31px; }
 #coverage-elapsed { stroke: var(--coverage-green); }
+#coverage-highlight {
+    stroke: light-dark(#fffbea, #fff6d4);
+    opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .coverage-ring-active :is(.coverage-ring-base, #coverage-highlight) {
+        animation-duration: 12s;
+        animation-iteration-count: infinite;
+        animation-timing-function: ease-in-out;
+    }
+    .coverage-ring-active .coverage-ring-base { animation-name: coverage-ring-pulse; }
+    .coverage-ring-active #coverage-highlight {
+        animation-name: coverage-highlight-lap;
+        animation-timing-function: linear;
+    }
+}
+/* Five seconds of stillness before the pulse at 5–6s and the lap at 11–12s. */
+@keyframes coverage-ring-pulse {
+    0%, 41.666667%, 50%, 100% { filter: none; }
+    45.833333% {
+        filter: brightness(1.36) drop-shadow(0 0 2px color-mix(in srgb, var(--coverage-green) 50%, transparent));
+    }
+}
+@keyframes coverage-highlight-lap {
+    0%, 91.666667% { stroke-dashoffset: 0; opacity: 0; }
+    92.083333%, 99.583333% { opacity: 1; }
+    100% { stroke-dashoffset: -1; opacity: 0; }
+}
 .coverage-clock { text-align: center; line-height: 1.2; }
 .coverage-clock span { color: var(--oc-muted, #adab9d); font-size: 1.15rem; font-weight: 600; }
 .coverage-clock strong {

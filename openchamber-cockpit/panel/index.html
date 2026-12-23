@@ -73,8 +73,11 @@
             <div class="on-call-grid">
                 <div id="coverage-ring" class="coverage-ring" role="img">
                     <svg viewBox="0 0 382 382" aria-hidden="true">
-                        <circle class="coverage-track" cx="191" cy="191" r="175.5" stroke-width="31"></circle>
-                        <circle id="coverage-elapsed" cx="191" cy="191" r="175.5" stroke-width="31" pathLength="1" transform="rotate(-90 191 191)" stroke-linecap="round"></circle>
+                        <g class="coverage-ring-base">
+                            <circle class="coverage-track" cx="191" cy="191" r="175.5"></circle>
+                            <circle id="coverage-elapsed" cx="191" cy="191" r="175.5" pathLength="1" transform="rotate(-90 191 191)" stroke-linecap="round"></circle>
+                        </g>
+                        <circle id="coverage-highlight" cx="191" cy="191" r="175.5" stroke-width="10.85" pathLength="1" transform="rotate(-90 191 191)" stroke-dasharray=".091 .909" stroke-linecap="round"></circle>
                     </svg>
                     <div class="coverage-clock" aria-hidden="true">
                         <span id="coverage-clock-label" hidden></span>
