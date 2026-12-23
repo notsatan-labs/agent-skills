@@ -57,9 +57,10 @@ export function prepareCoverageFleet(
         SELECT shift.id FROM coverage_revision_shifts AS membership
         JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
         JOIN coverage_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
-        WHERE shift.starts_at <= $now AND shift.ends_at > $now
+        WHERE shift.starts_at <= $now AND shift.effective_ends_at > $now
             AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
-            AND window.staged_at IS NULL AND window.superseded_at IS NULL AND window.cancellation_requested_at IS NULL
+            AND window.staged_at IS NULL AND window.superseded_at IS NULL AND window.cancelled_at IS NULL
+            AND (window.cancellation_requested_at IS NULL OR window.wind_down_cancel_shift_id = shift.id)
         ORDER BY shift.starts_at DESC LIMIT 1
     `);
     const shift = db.prepare(

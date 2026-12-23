@@ -23,7 +23,7 @@ export function prepareCoverageLeads(
         SELECT shift.id AS shift_id, shift.lead_session_id, shift.lead_registered_at AS registered_at,
             shift.native_task_id, shift.starts_at, shift.launcher_name,
             original.project_id, original.model, original.prompt_digest,
-            (shift.starts_at <= $now AND $now < shift.ends_at AND shift.disabled_at IS NULL
+            (shift.starts_at <= $now AND $now < shift.effective_ends_at AND shift.disabled_at IS NULL
                 AND shift.missed_at IS NULL AND EXISTS (
                     SELECT 1 FROM coverage_revision_shifts AS membership
                     JOIN coverage_windows AS window

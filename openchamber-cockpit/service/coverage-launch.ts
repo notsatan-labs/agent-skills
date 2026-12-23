@@ -354,6 +354,11 @@ export async function disableCoverageShift(
     allowWrites: boolean,
 ) {
     const window = board.getCoverage(id);
+    if (board.cancellationAwaitingWindDown(id, window.revision))
+        throw new TaskBoardError(
+            'Cancellation is waiting for wind-down or the scheduled cutoff.',
+            409,
+        );
     const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
     if (!shift) throw new TaskBoardError('Coverage shift not found.', 404);
     const requested = window.cancellation_requested_at;

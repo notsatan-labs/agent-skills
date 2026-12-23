@@ -352,6 +352,12 @@
                 <span id="coverage-edit-hint" class="source-meta">Change dates or on-call hours.</span>
             </button>
         </div>
+        <div class="coverage-settings-row" id="coverage-wind-down-row" hidden>
+            <button type="button" id="end-coverage-shift" aria-labelledby="coverage-wind-down-option" aria-describedby="coverage-wind-down-hint" disabled>
+                <strong id="coverage-wind-down-option">End today’s shift now</strong>
+                <span id="coverage-wind-down-hint" class="source-meta" role="status"></span>
+            </button>
+        </div>
         <div class="coverage-settings-row">
             <button type="button" id="show-cancel-coverage" aria-labelledby="coverage-cancel-option" aria-describedby="coverage-cancel-hint">
                 <strong id="coverage-cancel-option">Cancel this coverage window…</strong>
@@ -364,7 +370,7 @@
     <dialog id="coverage-cancel-dialog" class="coverage-cancel-dialog" aria-labelledby="coverage-cancel-heading">
         <h2 id="coverage-cancel-heading">Cancel this coverage window?</h2>
         <p id="coverage-cancel-description"></p>
-        <p>Saved reports and chats are kept.</p>
+        <p id="coverage-cancel-effects">Saved reports and chats are kept.</p>
         <p id="coverage-cancel-progress" class="summary" role="status" hidden></p>
         <p id="coverage-cancel-error" class="error" role="alert" hidden></p>
         <footer class="actions">

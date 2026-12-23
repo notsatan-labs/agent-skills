@@ -18,6 +18,7 @@ import { prepareCoverageEdits } from './coverage-edit-store.ts';
 import { prepareCoverageFleet } from './coverage-fleet-store.ts';
 import { prepareCoverageLeads } from './coverage-lead-store.ts';
 import { prepareCoverageStore } from './coverage-store.ts';
+import { prepareCoverageWindDown } from './coverage-wind-down-store.ts';
 import {
     parseReportObservation,
     prepareOnCallReports,
@@ -50,6 +51,7 @@ const MIGRATIONS = [
     'coverage-edit.sql',
     'coverage-lead.sql',
     'coverage-fleet.sql',
+    'coverage-wind-down.sql',
 ];
 
 type CommentBoard = 'task' | 'on_call';
@@ -166,6 +168,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     );
     const coverageLeads = prepareCoverageLeads(database, writeCoverage, nowMilliseconds);
     const coverageFleet = prepareCoverageFleet(database, writeCoverage, nowMilliseconds);
+    const coverageWindDown = prepareCoverageWindDown(database, writeCoverage, nowMilliseconds);
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -391,6 +394,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         ...coverageEdits,
         ...coverageLeads,
         ...coverageFleet,
+        ...coverageWindDown,
         fleetSnapshot: () => transact(database, 'BEGIN', coverageFleet.fleetSnapshot),
         coverageDisplay: () => transact(database, 'BEGIN', coverage.coverageDisplay),
         pendingCoverage: (allowWrites: boolean) =>

@@ -134,9 +134,9 @@ export function prepareCoverageEdits(
         SELECT 1 FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ? AND confirmed_at IS NULL LIMIT 1
     `);
     const retainedActive = db.prepare(`
-        SELECT shift.id, shift.starts_at, shift.ends_at, shift.attempted_at, shift.native_task_id
+        SELECT shift.id, shift.starts_at, shift.ends_at, shift.effective_ends_at, shift.attempted_at, shift.native_task_id
         FROM coverage_retained_shifts AS history JOIN coverage_shifts AS shift ON shift.id = history.shift_id
-        WHERE history.window_id = ? AND history.window_revision = ? AND shift.ends_at > ?
+        WHERE history.window_id = ? AND history.window_revision = ? AND shift.effective_ends_at > ?
     `);
     const retainStarted = db.prepare(`
         INSERT INTO coverage_retained_shifts (window_id, window_revision, shift_id)
@@ -169,7 +169,7 @@ export function prepareCoverageEdits(
             AND original.native_task_id IS NOT NULL AND proposed.native_task_id IS NOT NULL
             AND original.disabled_at IS NULL AND original.missed_at IS NULL
             AND proposed.disabled_at IS NULL AND proposed.missed_at IS NULL
-            AND original.starts_at < proposed.ends_at AND original.ends_at > proposed.starts_at
+            AND original.starts_at < proposed.effective_ends_at AND original.effective_ends_at > proposed.starts_at
         LIMIT 1
     `);
     const stageKeptOriginals = db.prepare(`

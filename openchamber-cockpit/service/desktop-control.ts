@@ -162,15 +162,19 @@ async function verifiedControl(
         | 'schedule.create'
         | 'schedule.list'
         | 'schedule.toggle'
-        | 'schedule.update',
+        | 'schedule.update'
+        | 'session.send',
     input: object,
     onWrite?: () => void,
     ownedTask?: { launcher: BoundCoverageLauncher; taskId: string },
 ) {
     const changesOwnedTask = action === 'schedule.toggle' || action === 'schedule.update';
-    const writes = action === 'schedule.create' || changesOwnedTask;
+    const writesSchedule = action === 'schedule.create' || changesOwnedTask;
+    const sendsPrompt = action === 'session.send';
     if (changesOwnedTask && (!ownedTask || !onWrite))
         throw new Error('Changing a native task requires a saved launcher and claim.');
+    if (sendsPrompt && !onWrite)
+        throw new Error('Sending a wind-down prompt requires a saved request.');
     let writeAttempted = false;
     async function check(port: number) {
         const agent = new Agent({ keepAlive: true, maxSockets: 1 });
@@ -200,7 +204,7 @@ async function verifiedControl(
                     503,
                 );
             }
-            if (writes) await verifyChatsScope(agent, port);
+            if (writesSchedule) await verifyChatsScope(agent, port);
             if (ownedTask) {
                 const listing = await desktopJson(
                     agent,
@@ -237,7 +241,7 @@ async function verifiedControl(
                 { action, input },
                 action === 'schedule.status' ? 2500 : 8000,
                 action === 'schedule.list' ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES,
-                writes
+                writesSchedule || sendsPrompt
                     ? () => {
                           onWrite?.();
                           writeAttempted = true;
@@ -298,6 +302,37 @@ export async function desktopSchedulerStatus(directory: string, instanceId: stri
         throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
     }
     return { available: true };
+}
+
+export async function sendWindDownPrompt(
+    directory: string,
+    instanceId: string,
+    target: { sessionId: string; projectId: string },
+    claim: () => void,
+) {
+    let attempted = false;
+    try {
+        const result = await verifiedControl(
+            directory,
+            instanceId,
+            'session.send',
+            {
+                ...target,
+                prompt: 'End this On-Call shift now. Stop starting new work. Ask every agent you spawned for this shift to wind down its own agents, tasks, and processes recursively. Stop this shift’s recurring checks and waits, save any completed findings, and then stop yourself.',
+            },
+            () => {
+                claim();
+                attempted = true;
+            },
+        );
+        if (result.sessionId === target.sessionId && result.dispatchedAsCommand === false) {
+            if (result.promptDispatched === true) return 'accepted';
+            if (result.promptDispatched === false) return 'failed';
+        }
+        return 'unconfirmed';
+    } catch {
+        return attempted ? 'unconfirmed' : 'failed';
+    }
 }
 
 export interface CoverageLauncherTarget {

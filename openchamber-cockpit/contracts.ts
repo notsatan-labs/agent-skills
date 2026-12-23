@@ -182,15 +182,31 @@ export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
     can_schedule: boolean;
     cancellation_requested_at: number | null;
     cancelled_at: number | null;
+    waiting_for_wind_down?: boolean;
+    wind_down?: WindDownControl | null;
     shifts: {
         occurrence: number;
         starts_at: number;
         ends_at: number;
+        effective_ends_at?: number;
         attempted_at: number | null;
         native_task_id: string | null;
         disabled_at: number | null;
         missed_at: number | null;
     }[];
+}
+
+export interface WindDownReceipt {
+    shift_id: number;
+    requested_at: number | null;
+    delivery: 'accepted' | 'failed' | 'unconfirmed' | null;
+}
+
+export interface WindDownControl extends WindDownReceipt {
+    starts_at: number;
+    can_request: boolean;
+    can_cancel: boolean;
+    active: boolean;
 }
 
 export interface CoverageSetup {
@@ -225,7 +241,13 @@ export interface CoverageWindowSummary {
 }
 
 export interface CoverageDisplayWindow extends CoverageWindowSummary {
-    shifts: { starts_at: number; ends_at: number; mode?: CoverageMode; timezone?: string }[];
+    shifts: {
+        starts_at: number;
+        ends_at: number;
+        planned_ends_at?: number;
+        mode?: CoverageMode;
+        timezone?: string;
+    }[];
 }
 
 export interface CoverageDisplay {

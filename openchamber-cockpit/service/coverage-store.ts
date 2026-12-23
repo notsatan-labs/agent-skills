@@ -40,6 +40,7 @@ export interface SavedCoverageShift {
     occurrence: number;
     starts_at: number;
     ends_at: number;
+    effective_ends_at?: number;
     attempted_at: number | null;
     rejected_at: number | null;
     acknowledged: 0 | 1;
@@ -88,7 +89,7 @@ export function prepareCoverageStore(
         ORDER BY revision DESC LIMIT 1
     `);
     const readShifts = database.prepare(`
-        SELECT id, occurrence, starts_at, ends_at, attempted_at, rejected_at, acknowledged,
+        SELECT id, occurrence, starts_at, ends_at, effective_ends_at, attempted_at, rejected_at, acknowledged,
             acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for,
             disable_attempted_at, disabled_at, missed_at, launcher_name
         FROM coverage_shifts AS shift WHERE window_id = ? AND window_revision = ?
@@ -104,7 +105,7 @@ export function prepareCoverageStore(
                     SELECT 1 FROM coverage_revision_shifts AS membership
                     JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
                     WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-                        AND shift.starts_at <= $now AND shift.ends_at > $now
+                        AND shift.starts_at <= $now AND shift.effective_ends_at > $now
                         AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
                 ) AS active
             FROM coverage_effective_windows AS window WHERE cancelled_at IS NULL
@@ -120,7 +121,8 @@ export function prepareCoverageStore(
         WHERE ends_at > $now ORDER BY active DESC, starts_at, revision DESC LIMIT 1
     `);
     const displayShifts = database.prepare(`
-        SELECT shift.starts_at, shift.ends_at, coalesce(shift.retained_mode, original.mode) AS mode,
+        SELECT shift.starts_at, shift.effective_ends_at AS ends_at, shift.ends_at AS planned_ends_at,
+            coalesce(shift.retained_mode, original.mode) AS mode,
             coalesce(shift.retained_timezone, original.timezone) AS timezone
         FROM coverage_revision_shifts AS membership
         JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
@@ -228,9 +230,12 @@ export function prepareCoverageStore(
             const { revision: windowRevision, ...window } = saved;
             const shifts = displayShifts
                 .all(window.id, windowRevision)
-                .map(({ starts_at, ends_at, mode, timezone }) => ({
+                .map(({ starts_at, ends_at, planned_ends_at, mode, timezone }) => ({
                     starts_at: starts_at as number,
                     ends_at: ends_at as number,
+                    ...(planned_ends_at !== ends_at
+                        ? { planned_ends_at: planned_ends_at as number }
+                        : {}),
                     ...(mode === window.mode
                         ? {}
                         : { mode: mode as CoverageDisplayWindow['mode'] }),

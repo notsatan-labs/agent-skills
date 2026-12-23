@@ -8,7 +8,7 @@ import {
     PRIORITY_LABELS,
     type ReportBucket,
 } from '../contracts.ts';
-import { coverageClock, coverageHours } from './coverage-clock.ts';
+import { activeCoverageShift, coverageClock, coverageHours } from './coverage-clock.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectWorkerCards } from './worker-cards.ts';
 
@@ -88,9 +88,7 @@ export function connectOnCallView(
     function renderClock() {
         if (onCall.hidden) return;
         const now = Date.now();
-        const active = coverage?.shifts.find(
-            (shift) => shift.starts_at <= now && now < shift.ends_at,
-        );
+        const active = coverage && activeCoverageShift(coverage, now);
         workers.renderShift(active?.starts_at);
         const clock = coverage
             ? coverageClock(coverage, now)

@@ -15,7 +15,8 @@ import {
 } from './coverage-launch.ts';
 import { registerLead, type ScheduledLeadVerifier } from './coverage-lead.ts';
 import { planCoverage } from './coverage-plan.ts';
-import { desktopSchedulerStatus } from './desktop-control.ts';
+import { endCoverageShift } from './coverage-wind-down.ts';
+import { CHATS_DESTINATION, desktopSchedulerStatus } from './desktop-control.ts';
 import {
     publishReportingAddress,
     removeReportingAddress,
@@ -58,6 +59,20 @@ function permittedReportChanges(changes: unknown) {
     return { title, body_md, bucket, report_status, priority_rank, sources };
 }
 
+function managedCoverage(
+    board: ReturnType<typeof openTaskBoard>,
+    id: string,
+    allowWrites: boolean,
+    allowWindDown: boolean,
+) {
+    const window = board.getCoverage(id);
+    return {
+        ...coverageSnapshot(window, allowWrites),
+        waiting_for_wind_down: board.cancellationAwaitingWindDown(id, window.revision),
+        wind_down: board.windDownControl(id, allowWindDown),
+    };
+}
+
 async function readTicket(request: IncomingMessage): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -89,8 +104,13 @@ export function createBoardServer(
     // Desktop does not enforce machine-only storage on its native write today.
     {
         allowCoverageWrites = false,
+        allowWindDown = false,
         verifyLead,
-    }: { allowCoverageWrites?: boolean; verifyLead?: ScheduledLeadVerifier } = {},
+    }: {
+        allowCoverageWrites?: boolean;
+        allowWindDown?: boolean;
+        verifyLead?: ScheduledLeadVerifier;
+    } = {},
 ) {
     if (!token) {
         throw new Error('A service bearer token is required.');
@@ -133,6 +153,9 @@ export function createBoardServer(
             const coverage = /^\/coverage\/([0-9a-f-]{36})$/.exec(path);
             const coverageShift = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)$/.exec(path);
             const coverageCancel = /^\/coverage\/([0-9a-f-]{36})\/cancel$/.exec(path);
+            const windDown = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/wind-down$/.exec(
+                path,
+            );
             const coverageEdit = /^\/coverage\/([0-9a-f-]{36})\/edit$/.exec(path);
             const coverageEditDiscard =
                 /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/discard$/.exec(path);
@@ -252,17 +275,61 @@ export function createBoardServer(
                         allowCoverageWrites,
                     ),
                 );
-            } else if (request.method === 'POST' && coverageCancel) {
+            } else if (request.method === 'GET' && windDown) {
+                respond(response, 200, board.readWindDown(windDown[1], Number(windDown[2])));
+            } else if (request.method === 'POST' && windDown) {
+                if (!allowWindDown || !directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Wind-down is unavailable in this preview.', 503);
                 const { expected_revision } = await readTicket(request);
                 respond(
                     response,
                     200,
-                    cancelCoverage(
+                    await endCoverageShift(
                         board,
-                        coverageCancel[1],
+                        directory,
+                        instanceId,
+                        windDown[1],
+                        Number(windDown[2]),
                         expected_revision,
-                        allowCoverageWrites,
                     ),
+                );
+            } else if (request.method === 'POST' && coverageCancel) {
+                const { expected_revision, active_shift_id } = await readTicket(request);
+                const id = coverageCancel[1];
+                if (active_shift_id !== undefined) {
+                    if (typeof active_shift_id !== 'number')
+                        throw new TaskBoardError('A valid coverage shift ID is required.');
+                    if (
+                        !allowCoverageWrites ||
+                        !allowWindDown ||
+                        !directory ||
+                        !isAbsolute(directory)
+                    )
+                        throw new TaskBoardError(
+                            'Active cancellation is unavailable in this preview.',
+                            503,
+                        );
+                    if (board.getCoverage(id).project_id !== CHATS_DESTINATION)
+                        throw new TaskBoardError('This coverage is not in Desktop Chats.', 409);
+                    await endCoverageShift(
+                        board,
+                        directory,
+                        instanceId,
+                        id,
+                        active_shift_id,
+                        expected_revision,
+                        true,
+                    );
+                    const saved = board.getCoverage(id);
+                    if (!board.cancellationAwaitingWindDown(id, saved.revision))
+                        cancelCoverage(board, id, expected_revision, allowCoverageWrites);
+                } else {
+                    cancelCoverage(board, id, expected_revision, allowCoverageWrites);
+                }
+                respond(
+                    response,
+                    200,
+                    managedCoverage(board, id, allowCoverageWrites, allowWindDown),
                 );
             } else if (request.method === 'POST' && coverageDisable) {
                 if (!directory || !isAbsolute(directory))
@@ -315,7 +382,7 @@ export function createBoardServer(
                 respond(
                     response,
                     200,
-                    coverageSnapshot(board.getCoverage(coverage[1]), allowCoverageWrites),
+                    managedCoverage(board, coverage[1], allowCoverageWrites, allowWindDown),
                 );
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');

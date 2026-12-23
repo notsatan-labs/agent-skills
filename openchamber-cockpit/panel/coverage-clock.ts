@@ -10,7 +10,7 @@ export function coverageHours(window: CoverageDisplayWindow) {
         minute: '2-digit',
         hourCycle: 'h23',
     });
-    return `${clock.format(shift.starts_at)}–${clock.format(shift.ends_at)}`;
+    return `${clock.format(shift.starts_at)}–${clock.format(shift.planned_ends_at ?? shift.ends_at)}`;
 }
 
 function remainingTime(milliseconds: number) {
@@ -19,10 +19,12 @@ function remainingTime(milliseconds: number) {
     return `${hours}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
+export function activeCoverageShift(window: CoverageDisplayWindow, now: number) {
+    return window.shifts.find(({ starts_at, ends_at }) => starts_at <= now && now < ends_at);
+}
+
 export function coverageClock(window: CoverageDisplayWindow, now: number) {
-    const active = window.shifts.find(
-        ({ starts_at, ends_at }) => starts_at <= now && now < ends_at,
-    );
+    const active = activeCoverageShift(window, now);
     if (active) {
         const elapsed = (now - active.starts_at) / (active.ends_at - active.starts_at);
         return (active.mode ?? window.mode) === 'continuous'

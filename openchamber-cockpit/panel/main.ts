@@ -19,6 +19,7 @@ import {
     type TicketComments,
     type TicketLinkInput,
     type TicketSource,
+    type WindDownReceipt,
 } from '../contracts.ts';
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
@@ -114,6 +115,8 @@ const readCoverageReservation = (id: string) =>
         if (error instanceof ResourceNotFoundError) return null;
         throw error;
     });
+const windDownPath = (window: string, shift: number) =>
+    `/coverage/${window}/shifts/${shift}/wind-down`;
 const { showCoverageControl, openCoverageEdit } = connectCoverageForm({
     readSetup: readCoverageSetup,
     readReservation: readCoverageReservation,
@@ -137,9 +140,13 @@ const { showCoverageControl, openCoverageEdit } = connectCoverageForm({
 const coverageSettings = connectCoverageSettings({
     openEdit: openCoverageEdit,
     read: readCoverageReservation,
-    cancel: (id, revision) =>
+    endShift: (id, shift, revision) =>
+        request<WindDownReceipt>('POST', windDownPath(id, shift), { expected_revision: revision }),
+    readWindDown: (id, shift) => request<WindDownReceipt>('GET', windDownPath(id, shift)),
+    cancel: (id, revision, activeShift) =>
         request<CoverageReservation>('POST', `/coverage/${id}/cancel`, {
             expected_revision: revision,
+            active_shift_id: activeShift,
         }),
     disable: (id, occurrence) =>
         request<CoverageReservation>('POST', `/coverage/${id}/shifts/${occurrence}/disable`),
