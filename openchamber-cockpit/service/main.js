@@ -1,7 +1,7 @@
 // service/main.ts
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID as randomUUID4, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute, join as join3 } from "node:path";
+import { isAbsolute, join as join4 } from "node:path";
 
 // service/board-export.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
@@ -233,6 +233,128 @@ async function saveBoardExport(directory, input, read) {
   return { path };
 }
 
+// service/desktop-control.ts
+import { readFile } from "node:fs/promises";
+import { Agent, request } from "node:http";
+import { createConnection } from "node:net";
+import { dirname, join as join2 } from "node:path";
+var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler.";
+var MAX_RESPONSE_BYTES = 128e3;
+function object(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value;
+  }
+  throw new Error("Expected a JSON object.");
+}
+async function getDesktopPort(directory) {
+  const settings = join2(dirname(dirname(directory)), "settings.json");
+  const override = await readFile(join2(directory, "desktop-control.json"), "utf8").catch(
+    (error) => {
+      if (error.code !== "ENOENT") throw error;
+      return void 0;
+    }
+  );
+  const port = override === void 0 ? object(JSON.parse(await readFile(settings, "utf8"))).desktopLocalPort : object(JSON.parse(override)).port;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new TaskBoardError("The Desktop port must be a whole number from 1 to 65535.", 503);
+  }
+  return port;
+}
+function desktopPost(agent, port, path, input) {
+  const body = JSON.stringify(input);
+  return new Promise((resolve, reject) => {
+    const call = request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method: "POST",
+        agent,
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body)
+        },
+        signal: AbortSignal.timeout(2500)
+      },
+      async (response) => {
+        response.on("error", reject);
+        try {
+          if (response.statusCode !== 200) {
+            response.resume();
+            throw new Error("Desktop did not accept the request.");
+          }
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of response) {
+            size += chunk.length;
+            if (size > MAX_RESPONSE_BYTES)
+              throw new Error("The Desktop response is too large.");
+            chunks.push(chunk);
+          }
+          resolve(object(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
+        } catch (error) {
+          reject(error);
+        }
+      }
+    );
+    call.once("error", reject);
+    call.end(body);
+  });
+}
+async function desktopSchedulerStatus(directory, instanceId) {
+  async function check(port) {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const socket = createConnection({ host: "127.0.0.1", port });
+    let assigned = false;
+    agent.createConnection = (_options, callback) => {
+      if (!assigned) {
+        assigned = true;
+        return socket;
+      }
+      queueMicrotask(() => callback?.(new Error("The verified connection closed."), socket));
+      return void 0;
+    };
+    try {
+      const probe = await desktopPost(agent, port, "/api/guests/cockpit/service/request", {
+        method: "GET",
+        path: "/health"
+      });
+      if (probe.status !== 200 || typeof probe.body !== "string" || object(JSON.parse(probe.body)).instance_id !== instanceId) {
+        throw new TaskBoardError(
+          "This port does not identify the Desktop running the extension.",
+          503
+        );
+      }
+      const data = await desktopPost(agent, port, "/api/openchamber/control", {
+        action: "schedule.status",
+        input: {}
+      });
+      const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
+      if (!counts.every(
+        (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+      )) {
+        throw new Error("The native scheduler status could not be read.");
+      }
+      return { available: true };
+    } finally {
+      agent.destroy();
+    }
+  }
+  try {
+    const port = await getDesktopPort(directory);
+    try {
+      return await check(port);
+    } catch (error) {
+      const current = await getDesktopPort(directory);
+      if (current === port) throw error;
+      return await check(current);
+    }
+  } catch (error) {
+    if (error instanceof TaskBoardError) throw error;
+    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
+  }
+}
+
 // service/reporting-address.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 import {
@@ -245,10 +367,10 @@ import {
   rmSync,
   writeFileSync
 } from "node:fs";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 var MAX_ADDRESS_BYTES = 256;
 function reportingFile(directory) {
-  return join2(directory, "reporting.json");
+  return join3(directory, "reporting.json");
 }
 function publishReportingAddress(file, port, token) {
   const temporary = `${file}.${randomUUID3()}`;
@@ -1483,8 +1605,8 @@ function respond(response, status, data) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(data));
 }
-function reportingSession(request) {
-  const caller = request.headers["x-reporting-session"];
+function reportingSession(request2) {
+  const caller = request2.headers["x-reporting-session"];
   if (typeof caller !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(caller)) {
     throw new TaskBoardError("A known agent chat is required.", 403);
   }
@@ -1503,13 +1625,13 @@ function permittedReportChanges(changes) {
   const { title, body_md, bucket, report_status, priority_rank, sources } = changes;
   return { title, body_md, bucket, report_status, priority_rank, sources };
 }
-async function readTicket(request) {
+async function readTicket(request2) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of request2.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > MAX_BODY_BYTES) {
-      request.resume();
+      request2.resume();
       throw new TaskBoardError("The request is too large.");
     }
     chunks.push(chunk);
@@ -1532,8 +1654,9 @@ function createBoardServer(board, token, directory, reportingToken) {
   if (reportingToken === token) throw new Error("Reporting must use a separate bearer token.");
   const expected = Buffer.from(`Bearer ${token}`);
   const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : void 0;
-  return createServer({ requestTimeout: 15e3 }, async (request, response) => {
-    const provided = Buffer.from(request.headers.authorization ?? "");
+  const instanceId = randomUUID4();
+  return createServer({ requestTimeout: 15e3 }, async (request2, response) => {
+    const provided = Buffer.from(request2.headers.authorization ?? "");
     const matches = (bearer) => provided.length === bearer.length && timingSafeEqual(provided, bearer);
     const agent = reporting !== void 0 && matches(reporting);
     if (!agent && !matches(expected)) {
@@ -1541,7 +1664,7 @@ function createBoardServer(board, token, directory, reportingToken) {
       return;
     }
     try {
-      const target = request.url;
+      const target = request2.url;
       if (!target?.startsWith("/") || target.startsWith("//")) {
         throw new TaskBoardError("The request path is invalid.");
       }
@@ -1560,48 +1683,52 @@ function createBoardServer(board, token, directory, reportingToken) {
       const agentTicket = /^\/agent\/tickets\/([^/]+)$/.exec(path);
       const lane = /^\/lanes\/([^/]+)$/.exec(path);
       const sprint = /^\/sprints\/(\d+)$/.exec(path);
-      if (request.method === "POST" && path === "/agent/attach-chat") {
-        const caller = reportingSession(request);
-        const { cpk } = await readTicket(request);
+      if (request2.method === "POST" && path === "/agent/attach-chat") {
+        const caller = reportingSession(request2);
+        const { cpk } = await readTicket(request2);
         respond(response, 200, board.attachAgentChat(cpk, caller));
-      } else if (request.method === "POST" && path === "/agent/reports") {
-        const caller = reportingSession(request);
+      } else if (request2.method === "POST" && path === "/agent/reports") {
+        const caller = reportingSession(request2);
         respond(
           response,
           201,
-          publishedTicket2(board.createReport(await readTicket(request), caller))
+          publishedTicket2(board.createReport(await readTicket(request2), caller))
         );
-      } else if (request.method === "GET" && agentTicket) {
-        reportingSession(request);
+      } else if (request2.method === "GET" && agentTicket) {
+        reportingSession(request2);
         respond(
           response,
           200,
           publishedTicket2(board.getReportingTicket(decodeURIComponent(agentTicket[1])))
         );
-      } else if (request.method === "POST" && agentComments) {
-        const caller = reportingSession(request);
+      } else if (request2.method === "POST" && agentComments) {
+        const caller = reportingSession(request2);
         const comment = board.draftComment(
           decodeURIComponent(agentComments[1]),
           caller,
-          await readTicket(request),
+          await readTicket(request2),
           "on_call"
         );
         respond(response, 200, {
           comment_id: comment.id,
           pending: comment.pending_token !== null
         });
-      } else if (request.method === "PATCH" && agentReport) {
-        const caller = reportingSession(request);
-        const { expected_detail_revision, changes } = await readTicket(request);
+      } else if (request2.method === "PATCH" && agentReport) {
+        const caller = reportingSession(request2);
+        const { expected_detail_revision, changes } = await readTicket(request2);
         const updated = board.updateReport(
           decodeURIComponent(agentReport[1]),
           { ...permittedReportChanges(changes), expected_detail_revision },
           caller
         );
         respond(response, 200, publishedTicket2(updated));
-      } else if (request.method === "GET" && path === "/health") {
-        respond(response, 200, { ok: true });
-      } else if (request.method === "GET" && path === "/on-call-board") {
+      } else if (request2.method === "GET" && path === "/health") {
+        respond(response, 200, { ok: true, instance_id: instanceId });
+      } else if (request2.method === "GET" && path === "/coverage/native") {
+        if (!directory || !isAbsolute(directory))
+          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
+      } else if (request2.method === "GET" && path === "/on-call-board") {
         const limit = url.searchParams.get("limit");
         respond(
           response,
@@ -1612,27 +1739,27 @@ function createBoardServer(board, token, directory, reportingToken) {
             limit: limit === null ? void 0 : Number(limit)
           })
         );
-      } else if (request.method === "POST" && path === "/on-call/reports") {
-        respond(response, 201, board.createReport(await readTicket(request)));
-      } else if (request.method === "POST" && reportComments) {
+      } else if (request2.method === "POST" && path === "/on-call/reports") {
+        respond(response, 201, board.createReport(await readTicket(request2)));
+      } else if (request2.method === "POST" && reportComments) {
         respond(
           response,
           200,
           board.commentAction(
             decodeURIComponent(reportComments[1]),
-            await readTicket(request),
+            await readTicket(request2),
             "on_call"
           )
         );
-      } else if (request.method === "GET" && report) {
+      } else if (request2.method === "GET" && report) {
         respond(response, 200, board.getReport(decodeURIComponent(report[1])));
-      } else if (request.method === "PATCH" && report) {
+      } else if (request2.method === "PATCH" && report) {
         respond(
           response,
           200,
-          board.updateReport(decodeURIComponent(report[1]), await readTicket(request))
+          board.updateReport(decodeURIComponent(report[1]), await readTicket(request2))
         );
-      } else if (request.method === "GET" && path === "/task-board") {
+      } else if (request2.method === "GET" && path === "/task-board") {
         const selected = url.searchParams.get("sprint_id");
         const tag = url.searchParams.get("tag_id");
         const priority = url.searchParams.get("priority_rank");
@@ -1645,40 +1772,40 @@ function createBoardServer(board, token, directory, reportingToken) {
             priority_rank: priority === null ? void 0 : Number(priority)
           })
         );
-      } else if (request.method === "POST" && path === "/tickets") {
-        respond(response, 201, board.createTicket(await readTicket(request)));
-      } else if (request.method === "POST" && path === "/exports") {
+      } else if (request2.method === "POST" && path === "/tickets") {
+        respond(response, 201, board.createTicket(await readTicket(request2)));
+      } else if (request2.method === "POST" && path === "/exports") {
         if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("Exports are available in Desktop.");
         respond(
           response,
           201,
-          await saveBoardExport(directory, await readTicket(request), board.exportData)
+          await saveBoardExport(directory, await readTicket(request2), board.exportData)
         );
-      } else if (request.method === "POST" && comments) {
+      } else if (request2.method === "POST" && comments) {
         respond(
           response,
           200,
-          board.commentAction(decodeURIComponent(comments[1]), await readTicket(request))
+          board.commentAction(decodeURIComponent(comments[1]), await readTicket(request2))
         );
-      } else if (request.method === "GET" && ticket) {
+      } else if (request2.method === "GET" && ticket) {
         respond(response, 200, board.getTicket(decodeURIComponent(ticket[1])));
-      } else if (request.method === "PATCH" && ticket) {
+      } else if (request2.method === "PATCH" && ticket) {
         respond(
           response,
           200,
-          board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request))
+          board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request2))
         );
-      } else if (request.method === "PATCH" && lane) {
-        const { name } = await readTicket(request);
+      } else if (request2.method === "PATCH" && lane) {
+        const { name } = await readTicket(request2);
         respond(response, 200, board.renameLane(decodeURIComponent(lane[1]), name));
-      } else if (request.method === "POST" && path === "/sprints") {
-        respond(response, 201, board.createSprint(await readTicket(request)));
-      } else if (request.method === "PATCH" && sprint) {
+      } else if (request2.method === "POST" && path === "/sprints") {
+        respond(response, 201, board.createSprint(await readTicket(request2)));
+      } else if (request2.method === "PATCH" && sprint) {
         respond(
           response,
           200,
-          board.updateSprint(Number(sprint[1]), await readTicket(request))
+          board.updateSprint(Number(sprint[1]), await readTicket(request2))
         );
       } else {
         respond(response, 404, { error: "Not found" });
@@ -1696,7 +1823,7 @@ function createBoardServer(board, token, directory, reportingToken) {
   });
 }
 function startBoardService(directory, port, token) {
-  const board = openTaskBoard(join3(directory, "cockpit.sqlite"));
+  const board = openTaskBoard(join4(directory, "cockpit.sqlite"));
   const reportingToken = randomBytes(32).toString("hex");
   const file = reportingFile(directory);
   const server = createBoardServer(board, token, directory, reportingToken);

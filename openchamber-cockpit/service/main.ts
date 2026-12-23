@@ -1,8 +1,9 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
 import { saveBoardExport } from './board-export.ts';
+import { desktopSchedulerStatus } from './desktop-control.ts';
 import {
     publishReportingAddress,
     removeReportingAddress,
@@ -80,6 +81,7 @@ export function createBoardServer(
     if (reportingToken === token) throw new Error('Reporting must use a separate bearer token.');
     const expected = Buffer.from(`Bearer ${token}`);
     const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : undefined;
+    const instanceId = randomUUID();
 
     return createServer({ requestTimeout: 15_000 }, async (request, response) => {
         const provided = Buffer.from(request.headers.authorization ?? '');
@@ -151,7 +153,11 @@ export function createBoardServer(
                 );
                 respond(response, 200, publishedTicket(updated));
             } else if (request.method === 'GET' && path === '/health') {
-                respond(response, 200, { ok: true });
+                respond(response, 200, { ok: true, instance_id: instanceId });
+            } else if (request.method === 'GET' && path === '/coverage/native') {
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');
                 respond(
