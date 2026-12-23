@@ -19,24 +19,24 @@ test('a reporting credential can link its chat without reaching dashboard writes
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const ticket = board.createTicket({ title: 'Manual follow-up', body_md: 'Saved material' });
     const before = board.getTicket(ticket.key);
-    const send = (path: string, token: string, body: object) =>
+    const send = (path: string, token: string, body: object, chat = 'ses_fixture') =>
         fetch(origin + path, {
             method: 'POST',
-            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            headers: {
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+                'x-reporting-session': chat,
+            },
             body: JSON.stringify(body),
         });
     const route = '/agent/attach-chat';
-    const input = { cpk: ticket.key, session_ref: 'ses_fixture' };
+    const input = { cpk: ticket.key, session_ref: 'ses_other_chat' };
     assert.equal((await send(route, 'dashboard-fixture', input)).status, 403);
     assert.equal(
         (await send('/tickets', 'reporting-fixture', { title: 'Unapproved write' })).status,
         403,
     );
-    assert.equal(
-        (await send(route, 'reporting-fixture', { ...input, session_ref: 'ses_invalid\nref' }))
-            .status,
-        400,
-    );
+    assert.equal((await send(route, 'reporting-fixture', input, 'invalid-chat')).status, 403);
     assert.deepEqual(board.getTicket(ticket.key), before);
 
     const linked = await send(route, 'reporting-fixture', input);

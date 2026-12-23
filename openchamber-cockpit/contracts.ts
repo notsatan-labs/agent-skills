@@ -156,10 +156,19 @@ export interface OnCallSnapshot {
 
 export interface OnCallReport extends OnCallCard, TicketComments {
     body_md: string;
+    creator: string;
+    created_at: number;
+    observation: ReportObservation | null;
     row_version: number;
     archived: boolean;
     sources: TicketSource[];
     links: TicketLink[];
     sessions: TicketSession[];
     activity: TicketActivity[];
+}
+
+export interface ReportObservation {
+    observed_at: number;
+    trigger_id: string | null;
+    finding_key: string | null;
 }

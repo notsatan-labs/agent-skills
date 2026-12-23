@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
+import type { OnCallReport, TaskTicket } from '../contracts.ts';
 import { saveBoardExport } from './board-export.ts';
 import {
     publishReportingAddress,
@@ -9,12 +10,39 @@ import {
 } from './reporting-address.ts';
 import { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
+import { publishedComments } from './ticket-comments.ts';
 
 const MAX_BODY_BYTES = 128_000; // Fits a full ticket with JSON-escaped notes and source metadata.
 
 function respond(response: ServerResponse, status: number, data: object): void {
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     response.end(JSON.stringify(data));
+}
+
+function reportingSession(request: IncomingMessage) {
+    const caller = request.headers['x-reporting-session'];
+    if (typeof caller !== 'string' || !/^ses_[a-z0-9_-]{1,120}$/i.test(caller)) {
+        throw new TaskBoardError('A known agent chat is required.', 403);
+    }
+    return caller;
+}
+
+function publishedTicket(ticket: TaskTicket | OnCallReport) {
+    return {
+        ...ticket,
+        comments: publishedComments(ticket.comments),
+    };
+}
+
+function permittedReportChanges(changes: unknown) {
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) {
+        throw new TaskBoardError('The report changes must be a JSON object.');
+    }
+    const { title, body_md, bucket, report_status, priority_rank, sources } = changes as Record<
+        string,
+        unknown
+    >;
+    return { title, body_md, bucket, report_status, priority_rank, sources };
 }
 
 async function readTicket(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -77,11 +105,37 @@ export function createBoardServer(
             const ticket = /^\/tickets\/([^/]+)$/.exec(path);
             const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
             const report = /^\/on-call\/reports\/([^/]+)$/.exec(path);
+            const agentReport = /^\/agent\/reports\/([^/]+)$/.exec(path);
+            const agentTicket = /^\/agent\/tickets\/([^/]+)$/.exec(path);
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
             if (request.method === 'POST' && path === '/agent/attach-chat') {
-                const { cpk, session_ref } = await readTicket(request);
-                respond(response, 200, board.attachAgentChat(cpk, session_ref));
+                const caller = reportingSession(request);
+                const { cpk } = await readTicket(request);
+                respond(response, 200, board.attachAgentChat(cpk, caller));
+            } else if (request.method === 'POST' && path === '/agent/reports') {
+                const caller = reportingSession(request);
+                respond(
+                    response,
+                    201,
+                    publishedTicket(board.createReport(await readTicket(request), caller)),
+                );
+            } else if (request.method === 'GET' && agentTicket) {
+                reportingSession(request);
+                respond(
+                    response,
+                    200,
+                    publishedTicket(board.getReportingTicket(decodeURIComponent(agentTicket[1]))),
+                );
+            } else if (request.method === 'PATCH' && agentReport) {
+                const caller = reportingSession(request);
+                const { expected_detail_revision, changes } = await readTicket(request);
+                const updated = board.updateReport(
+                    decodeURIComponent(agentReport[1]),
+                    { ...permittedReportChanges(changes), expected_detail_revision },
+                    caller,
+                );
+                respond(response, 200, publishedTicket(updated));
             } else if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true });
             } else if (request.method === 'GET' && path === '/on-call-board') {

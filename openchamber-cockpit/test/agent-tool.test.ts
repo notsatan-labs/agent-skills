@@ -37,7 +37,7 @@ test('the native tool stays with its managed profile after Desktop adopts its wo
                 async transform(edit) {
                     edit({
                         add: (definition) => {
-                            tool = definition;
+                            if (definition.name === 'cpk_attach_chat') tool = definition;
                         },
                     });
                 },

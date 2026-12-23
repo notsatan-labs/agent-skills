@@ -28,6 +28,12 @@ function changedDraft(row: Record<string, SQLOutputValue> | undefined) {
     return { changed: true, comment: commentRow(row) };
 }
 
+export function publishedComments(comments: TicketComment[]) {
+    return comments
+        .filter(({ body_md }) => body_md !== null)
+        .map(({ pending_body_md: _draft, pending_token: _token, ...comment }) => comment);
+}
+
 export function prepareTicketComments(database: DatabaseSync) {
     const all = database.prepare('SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY id');
     const find = database.prepare('SELECT * FROM ticket_comments WHERE ticket_id = ? AND id = ?');

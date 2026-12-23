@@ -1,5 +1,4 @@
 // agent/index.ts
-import { request } from "node:http";
 import { basename, dirname, isAbsolute, join as join2 } from "node:path";
 
 // service/reporting-address.ts
@@ -46,8 +45,203 @@ function parseTicketId(value) {
   return Number.isSafeInteger(id) ? id : null;
 }
 
-// agent/index.ts
+// agent/reporting-client.ts
+import { request } from "node:http";
+var MAX_RESPONSE = 1024 * 1024;
 var UNAVAILABLE = "The reporting service is unavailable. Open the chat in the Desktop instance running the extension.";
+async function reportRequest(endpoint, context, method, path, input) {
+  let reply;
+  try {
+    const { port, token } = readReportingAddress(endpoint);
+    const body = input === void 0 ? void 0 : JSON.stringify(input);
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(5e3)]);
+    reply = await new Promise((resolve, reject) => {
+      const call = request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path,
+          method,
+          agent: false,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "x-reporting-session": context.sessionID,
+            ...body === void 0 ? {} : {
+              "content-type": "application/json",
+              "content-length": Buffer.byteLength(body)
+            }
+          },
+          signal
+        },
+        (response) => {
+          const chunks = [];
+          let size = 0;
+          response.on("error", reject);
+          response.on("data", (part) => {
+            size += part.length;
+            if (size > MAX_RESPONSE)
+              response.destroy(new Error("Large reporting response."));
+            else chunks.push(part);
+          });
+          response.once("end", () => {
+            try {
+              resolve({
+                status: response.statusCode ?? 0,
+                data: JSON.parse(Buffer.concat(chunks).toString("utf8"))
+              });
+            } catch (error) {
+              reject(error);
+            }
+          });
+        }
+      );
+      call.once("error", reject);
+      call.end(body);
+    });
+  } catch {
+    context.signal.throwIfAborted();
+    throw new Error(UNAVAILABLE);
+  }
+  const { data, status } = reply;
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(UNAVAILABLE);
+  if (status === 200 || status === 201) return data;
+  if ([400, 404, 409].includes(status) && "error" in data && typeof data.error === "string") {
+    throw new Error(data.error);
+  }
+  throw new Error(UNAVAILABLE);
+}
+
+// agent/report-tools.ts
+var TICKET_KEY_INPUT = { type: "string", description: "Ticket key, such as CPK:42." };
+function requireCpk(value) {
+  const id = parseTicketId(value);
+  if (id === null) throw new Error("Enter a ticket key such as CPK:42.");
+  return `CPK:${id}`;
+}
+var TITLE = { type: "string", minLength: 1, maxLength: 200 };
+var NOTES = { type: "string", maxLength: 8e3 };
+var STATUS = { type: "string", enum: ["fyi", "action_required"] };
+var SOURCES = {
+  type: "array",
+  maxItems: 12,
+  items: {
+    type: "object",
+    properties: {
+      kind: { type: "string", enum: ["jira", "pr", "confluence"] },
+      url: { type: "string" },
+      title: { type: ["string", "null"] },
+      context: { type: ["string", "null"] }
+    },
+    required: ["kind", "url"],
+    additionalProperties: false
+  }
+};
+function reportTools(endpoint) {
+  return [
+    {
+      name: "cpk_create_ticket",
+      description: "Create an On-Call report in Reports Backlog and return its CPK.",
+      input: {
+        type: "object",
+        properties: {
+          title: TITLE,
+          body_md: NOTES,
+          report_status: STATUS,
+          sources: SOURCES,
+          observation: {
+            type: "object",
+            properties: {
+              observed_at: {
+                type: "integer",
+                description: "UTC milliseconds since the Unix epoch."
+              },
+              trigger_id: { type: "string" },
+              finding_key: { type: "string" }
+            },
+            required: ["observed_at"],
+            additionalProperties: false
+          }
+        },
+        required: ["title", "body_md", "report_status"],
+        additionalProperties: false
+      },
+      options: { codemode: false },
+      async execute(input, context) {
+        const ticket = await reportRequest(
+          endpoint,
+          context,
+          "POST",
+          "/agent/reports",
+          input
+        );
+        return { content: JSON.stringify(ticket) };
+      }
+    },
+    {
+      name: "cpk_get_ticket",
+      description: "Read a known CPK ticket, its revision, and its published evidence.",
+      input: {
+        type: "object",
+        properties: { cpk: TICKET_KEY_INPUT },
+        required: ["cpk"],
+        additionalProperties: false
+      },
+      options: { codemode: false },
+      async execute({ cpk }, context) {
+        const key = requireCpk(cpk);
+        const ticket = await reportRequest(
+          endpoint,
+          context,
+          "GET",
+          `/agent/tickets/${key}`
+        );
+        return { content: JSON.stringify(ticket) };
+      }
+    },
+    {
+      name: "cpk_update_ticket",
+      description: "Update an On-Call report using its current detail revision. Move buckets only when requested.",
+      input: {
+        type: "object",
+        properties: {
+          cpk: TICKET_KEY_INPUT,
+          expected_detail_revision: { type: "integer", minimum: 1 },
+          changes: {
+            type: "object",
+            properties: {
+              title: TITLE,
+              body_md: NOTES,
+              report_status: STATUS,
+              sources: SOURCES,
+              bucket: { type: "string", enum: ["backlog", "attention"] },
+              priority_rank: { type: ["integer", "null"], enum: [null, 1, 2, 3] }
+            },
+            additionalProperties: false
+          }
+        },
+        required: ["cpk", "expected_detail_revision", "changes"],
+        additionalProperties: false
+      },
+      options: { codemode: false },
+      async execute({ cpk, expected_detail_revision, changes }, context) {
+        const key = requireCpk(cpk);
+        const ticket = await reportRequest(
+          endpoint,
+          context,
+          "PATCH",
+          `/agent/reports/${key}`,
+          {
+            expected_detail_revision,
+            changes
+          }
+        );
+        return { content: JSON.stringify(ticket) };
+      }
+    }
+  ];
+}
+
+// agent/index.ts
 function managedReportingFile(config) {
   if (!config || !isAbsolute(config) || basename(config) !== "opencode.managed.json") return;
   const instance = dirname(config);
@@ -57,77 +251,24 @@ function managedReportingFile(config) {
   if (!/^\d+(?:-[a-f0-9-]{36})?$/.test(basename(instance))) return;
   return reportingFile(join2(dirname(run), "guest-data", "cockpit"));
 }
-function attach(endpoint, cpk, sessionID, signal) {
-  const { port, token } = readReportingAddress(endpoint);
-  const body = JSON.stringify({ cpk, session_ref: sessionID });
-  return new Promise((resolve, reject) => {
-    const call = request(
-      {
-        hostname: "127.0.0.1",
-        port,
-        path: "/agent/attach-chat",
-        method: "POST",
-        agent: false,
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(body)
-        },
-        signal
-      },
-      (reply) => {
-        let content = "";
-        reply.setEncoding("utf8");
-        reply.on("error", reject);
-        reply.on("data", (part) => {
-          content += part;
-          if (content.length > 4096)
-            reply.destroy(new Error("Invalid reporting response."));
-        });
-        reply.once("end", () => {
-          try {
-            resolve({ status: reply.statusCode ?? 0, data: JSON.parse(content) });
-          } catch (error) {
-            reject(error);
-          }
-        });
-      }
-    );
-    call.once("error", reject);
-    call.end(body);
-  });
-}
 function attachChatTool(endpoint) {
   return {
     name: "cpk_attach_chat",
     description: "Link this chat to the CPK ticket the user specifies.",
     input: {
       type: "object",
-      properties: { cpk: { type: "string", description: "Ticket key, such as CPK:42." } },
+      properties: { cpk: TICKET_KEY_INPUT },
       required: ["cpk"],
       additionalProperties: false
     },
     options: { codemode: false },
     async execute(input, context) {
-      const id = parseTicketId(input.cpk);
-      if (id === null) throw new Error("Enter a ticket key such as CPK:42.");
-      const cpk = `CPK:${id}`;
-      let reply;
-      try {
-        reply = await attach(
-          endpoint,
-          cpk,
-          context.sessionID,
-          AbortSignal.any([context.signal, AbortSignal.timeout(5e3)])
-        );
-      } catch {
-        context.signal.throwIfAborted();
-        throw new Error(UNAVAILABLE);
-      }
-      const result = reply.data;
-      if (reply.status === 404) throw new Error(`Ticket ${cpk} not found.`);
-      if (reply.status !== 200 || !result || typeof result !== "object" || !("key" in result) || result.key !== cpk || !("attached" in result) || typeof result.attached !== "boolean") {
-        throw new Error(UNAVAILABLE);
+      const cpk = requireCpk(input.cpk);
+      const result = await reportRequest(endpoint, context, "POST", "/agent/attach-chat", {
+        cpk
+      });
+      if (result.key !== cpk || typeof result.attached !== "boolean") {
+        throw new Error("The reporting service did not confirm the chat attachment.");
       }
       return {
         content: result.attached ? `Linked this chat to ${cpk}.` : `This chat is already linked to ${cpk}.`
@@ -140,7 +281,10 @@ var index_default = {
   async setup(ctx) {
     const file = managedReportingFile(process.env.OPENCODE_CONFIG);
     if (!file) return;
-    await ctx.tool.transform((tools) => tools.add(attachChatTool(file)));
+    await ctx.tool.transform((tools) => {
+      tools.add(attachChatTool(file));
+      for (const tool of reportTools(file)) tools.add(tool);
+    });
   }
 };
 export {

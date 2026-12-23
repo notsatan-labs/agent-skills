@@ -3,6 +3,7 @@ import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Sprint, TaskLane, TaskTicket } from '../contracts.ts';
 import { TaskBoardError } from './task-board-error.ts';
+import { publishedComments } from './ticket-comments.ts';
 
 export interface BoardExport {
     lanes: TaskLane[];
@@ -14,9 +15,7 @@ function publishedTicket(ticket: TaskTicket) {
     const { comments, approval_needed: _approval, ...fields } = ticket;
     return {
         ...fields,
-        comments: comments
-            .filter(({ body_md }) => body_md !== null)
-            .map(({ pending_body_md: _draft, pending_token: _token, ...comment }) => comment),
+        comments: publishedComments(comments),
     };
 }
 

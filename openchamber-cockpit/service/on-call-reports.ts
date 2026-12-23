@@ -4,6 +4,7 @@ import type {
     OnCallSnapshot,
     PriorityRank,
     ReportBucket,
+    ReportObservation,
     ReportStatus,
 } from '../contracts.ts';
 import { TaskBoardError } from './task-board-error.ts';
@@ -16,6 +17,40 @@ export function reportBucket(value: unknown): ReportBucket {
 export function reportStatus(value: unknown): ReportStatus {
     if (value === 'fyi' || value === 'action_required') return value;
     throw new TaskBoardError('Choose FYI or Action required.');
+}
+
+function optionalObservationRef(value: unknown) {
+    if (value === undefined || value === null) return null;
+    if (
+        typeof value !== 'string' ||
+        !value.trim() ||
+        value.length > 200 ||
+        [...value].some((character) => character.charCodeAt(0) < 32)
+    ) {
+        throw new TaskBoardError('Observation identifiers must be text of 1 to 200 characters.');
+    }
+    return value.trim();
+}
+
+export function parseReportObservation(input: unknown): ReportObservation | null {
+    if (input === undefined) return null;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        throw new TaskBoardError('Enter an observation with its time.');
+    }
+    const { observed_at, trigger_id, finding_key } = input as Record<string, unknown>;
+    if (
+        typeof observed_at !== 'number' ||
+        !Number.isSafeInteger(observed_at) ||
+        observed_at < 0 ||
+        !Number.isFinite(new Date(observed_at).getTime())
+    ) {
+        throw new TaskBoardError('Observation time must be UTC milliseconds.');
+    }
+    return {
+        observed_at,
+        trigger_id: optionalObservationRef(trigger_id),
+        finding_key: optionalObservationRef(finding_key),
+    };
 }
 
 export function reportCard(row: Record<string, SQLOutputValue>): OnCallCard {
@@ -57,6 +92,7 @@ export function prepareOnCallReports(database: DatabaseSync) {
     `;
     const read = database.prepare(`
         SELECT ${columns}, tickets.body_md, tickets.row_version, tickets.detail_revision,
+            tickets.creator, tickets.created_at, tickets.observed_at, tickets.trigger_id, tickets.finding_key,
             place.archived_at IS NOT NULL AS archived
         FROM ticket_placements AS place JOIN tickets ON tickets.id = place.ticket_id
         WHERE place.board = 'on_call' AND place.ticket_id = ?

@@ -1,10 +1,7 @@
-import { request } from 'node:http';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { readReportingAddress, reportingFile } from '../service/reporting-address.ts';
-import { parseTicketId } from '../ticket-key.ts';
-
-const UNAVAILABLE =
-    'The reporting service is unavailable. Open the chat in the Desktop instance running the extension.';
+import { reportingFile } from '../service/reporting-address.ts';
+import { reportTools, requireCpk, TICKET_KEY_INPUT } from './report-tools.ts';
+import { type ReportingTool, reportRequest } from './reporting-client.ts';
 
 function managedReportingFile(config: string | undefined) {
     if (!config || !isAbsolute(config) || basename(config) !== 'opencode.managed.json') return;
@@ -18,89 +15,24 @@ function managedReportingFile(config: string | undefined) {
     return reportingFile(join(dirname(run), 'guest-data', 'cockpit'));
 }
 
-function attach(endpoint: string, cpk: string, sessionID: string, signal: AbortSignal) {
-    const { port, token } = readReportingAddress(endpoint);
-    const body = JSON.stringify({ cpk, session_ref: sessionID });
-    return new Promise<{ status: number; data: unknown }>((resolve, reject) => {
-        const call = request(
-            {
-                hostname: '127.0.0.1',
-                port,
-                path: '/agent/attach-chat',
-                method: 'POST',
-                agent: false,
-                headers: {
-                    authorization: `Bearer ${token}`,
-                    'content-type': 'application/json',
-                    'content-length': Buffer.byteLength(body),
-                },
-                signal,
-            },
-            (reply) => {
-                let content = '';
-                reply.setEncoding('utf8');
-                reply.on('error', reject);
-                reply.on('data', (part: string) => {
-                    content += part;
-                    if (content.length > 4096)
-                        reply.destroy(new Error('Invalid reporting response.'));
-                });
-                reply.once('end', () => {
-                    try {
-                        resolve({ status: reply.statusCode ?? 0, data: JSON.parse(content) });
-                    } catch (error) {
-                        reject(error);
-                    }
-                });
-            },
-        );
-        call.once('error', reject);
-        call.end(body);
-    });
-}
-
-export function attachChatTool(endpoint: string) {
+export function attachChatTool(endpoint: string): ReportingTool {
     return {
         name: 'cpk_attach_chat',
         description: 'Link this chat to the CPK ticket the user specifies.',
         input: {
             type: 'object',
-            properties: { cpk: { type: 'string', description: 'Ticket key, such as CPK:42.' } },
+            properties: { cpk: TICKET_KEY_INPUT },
             required: ['cpk'],
             additionalProperties: false,
         },
         options: { codemode: false },
-        async execute(
-            input: Record<string, unknown>,
-            context: { sessionID: string; signal: AbortSignal },
-        ) {
-            const id = parseTicketId(input.cpk);
-            if (id === null) throw new Error('Enter a ticket key such as CPK:42.');
-            const cpk = `CPK:${id}`;
-            let reply: Awaited<ReturnType<typeof attach>>;
-            try {
-                reply = await attach(
-                    endpoint,
-                    cpk,
-                    context.sessionID,
-                    AbortSignal.any([context.signal, AbortSignal.timeout(5000)]),
-                );
-            } catch {
-                context.signal.throwIfAborted();
-                throw new Error(UNAVAILABLE);
-            }
-            const result = reply.data;
-            if (reply.status === 404) throw new Error(`Ticket ${cpk} not found.`);
-            if (
-                reply.status !== 200 ||
-                !result ||
-                typeof result !== 'object' ||
-                !('key' in result) ||
-                result.key !== cpk ||
-                !('attached' in result) ||
-                typeof result.attached !== 'boolean'
-            ) {
-                throw new Error(UNAVAILABLE);
+        async execute(input, context) {
+            const cpk = requireCpk(input.cpk);
+            const result = await reportRequest(endpoint, context, 'POST', '/agent/attach-chat', {
+                cpk,
+            });
+            if (result.key !== cpk || typeof result.attached !== 'boolean') {
+                throw new Error('The reporting service did not confirm the chat attachment.');
             }
             return {
                 content: result.attached
@@ -114,7 +46,7 @@ export function attachChatTool(endpoint: string) {
 type PluginContext = {
     tool: {
         transform: (
-            edit: (tools: { add: (tool: ReturnType<typeof attachChatTool>) => void }) => void,
+            edit: (tools: { add: (tool: ReportingTool) => void }) => void,
         ) => Promise<unknown>;
     };
 };
@@ -124,6 +56,9 @@ export default {
     async setup(ctx: PluginContext) {
         const file = managedReportingFile(process.env.OPENCODE_CONFIG);
         if (!file) return;
-        await ctx.tool.transform((tools) => tools.add(attachChatTool(file)));
+        await ctx.tool.transform((tools) => {
+            tools.add(attachChatTool(file));
+            for (const tool of reportTools(file)) tools.add(tool);
+        });
     },
 };

@@ -13,7 +13,13 @@ import type {
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
 import type { BoardExport } from './board-export.ts';
-import { prepareOnCallReports, reportBucket, reportCard, reportStatus } from './on-call-reports.ts';
+import {
+    parseReportObservation,
+    prepareOnCallReports,
+    reportBucket,
+    reportCard,
+    reportStatus,
+} from './on-call-reports.ts';
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
@@ -33,6 +39,7 @@ const MIGRATIONS = [
     'ticket-sessions.sql',
     'ticket-comments.sql',
     'on-call-reports.sql',
+    'report-observation.sql',
 ];
 
 function transact<T>(
@@ -179,16 +186,16 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         INSERT INTO tickets (origin, creator, title, body_md)
         VALUES ('manual', 'human', ?, ?) RETURNING id, row_version
     `);
+    const insertReportTicket = database.prepare(`
+        INSERT INTO tickets (origin, creator, title, body_md, observed_at, trigger_id, finding_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+    `);
     const insertPlacement = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank, priority_rank)
         VALUES (?, 'task', ?, ?, ?)
     `);
-    const insertEvent = database.prepare(`
-        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, 'human', ?)
-    `);
-    const recordChatAttachment = database.prepare(`
-        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields)
-        VALUES (?, 'edited', ?, '["sessions"]')
+    const writeEvent = database.prepare(`
+        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, ?, ?)
     `);
     const bumpRevision = database.prepare(
         'UPDATE app_state SET task_board_revision = task_board_revision + 1 WHERE id = 1',
@@ -217,11 +224,20 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         'UPDATE tickets SET detail_revision = detail_revision + 1 WHERE id = ?',
     );
 
+    function insertEvent(
+        id: number,
+        kind: TicketActivity['kind'],
+        fields: string[],
+        actor = 'human',
+    ) {
+        writeEvent.run(id, kind, actor, JSON.stringify(fields));
+    }
+
     function replaceLinks(id: number, requested: unknown) {
         const affected = links.replace(id, requested);
         for (const other of affected) {
             bumpLinkedTicket.run(other);
-            insertEvent.run(other, 'edited', '["links"]');
+            insertEvent(other, 'edited', ['links']);
         }
         return affected.size > 0;
     }
@@ -272,6 +288,16 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return {
             ...reportCard(report),
             body_md: report.body_md as string,
+            creator: report.creator as string,
+            created_at: report.created_at as number,
+            observation:
+                report.observed_at === null
+                    ? null
+                    : {
+                          observed_at: report.observed_at as number,
+                          trigger_id: report.trigger_id as string | null,
+                          finding_key: report.finding_key as string | null,
+                      },
             row_version: report.row_version as number,
             archived: report.archived === 1,
             sources: sources.forTicket(id),
@@ -312,18 +338,29 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         onCallSnapshot(input: Record<string, unknown> = {}) {
             return transact(database, 'BEGIN', () => reports.snapshot(input));
         },
-        createReport(input: Record<string, unknown>): OnCallReport {
+        createReport(input: Record<string, unknown>, actor = 'human'): OnCallReport {
             const title = ticketTitle(input.title);
             const notes = ticketNotes(input.body_md === undefined ? '' : input.body_md);
             const status = reportStatus(input.report_status);
             const priority = priorityRank(
                 input.priority_rank === undefined ? null : input.priority_rank,
             );
+            const observation = parseReportObservation(input.observation);
             return transact(database, 'BEGIN IMMEDIATE', () => {
-                const { id } = requiredRow(insertTicket.get(title, notes)) as { id: number };
+                const { id } = requiredRow(
+                    insertReportTicket.get(
+                        actor === 'human' ? 'manual' : 'agent',
+                        actor,
+                        title,
+                        notes,
+                        observation?.observed_at ?? null,
+                        observation?.trigger_id ?? null,
+                        observation?.finding_key ?? null,
+                    ),
+                ) as { id: number };
                 reports.place(id, status, priority);
                 if (input.sources !== undefined) sources.replace(id, input.sources);
-                insertEvent.run(id, 'created', '[]');
+                insertEvent(id, 'created', [], actor);
                 reports.bumpRevision();
                 return reportDetail(id);
             });
@@ -332,7 +369,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             const id = ticketId(key);
             return transact(database, 'BEGIN', () => reportDetail(id));
         },
-        updateReport(key: string, changes: Record<string, unknown>): OnCallReport {
+        updateReport(key: string, changes: Record<string, unknown>, actor = 'human'): OnCallReport {
             const id = ticketId(key);
             return transact(database, 'BEGIN IMMEDIATE', () => {
                 const prior = reports.require(id);
@@ -396,7 +433,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 ) {
                     reports.updatePlacement(id, prior, bucket, status, priority, archived);
                 }
-                insertEvent.run(id, 'edited', JSON.stringify(fields));
+                insertEvent(id, 'edited', fields, actor);
                 reports.bumpRevision();
                 return reportDetail(id);
             });
@@ -476,7 +513,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                     tags: input.tags,
                     sources: input.sources,
                 });
-                insertEvent.run(id, 'created', '[]');
+                insertEvent(id, 'created', []);
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
             });
@@ -484,6 +521,13 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         getTicket(key: string): TaskTicket {
             const id = ticketId(key);
             return transact(database, 'BEGIN', () => detail(id));
+        },
+        getReportingTicket(key: string) {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN', () => {
+                const task = readTicket.get(id);
+                return task ? detail(id, task) : reportDetail(id);
+            });
         },
         attachAgentChat(key: unknown, ref: unknown) {
             const id = parseTicketId(key);
@@ -493,7 +537,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 const attached = sessions.attach(id, ref);
                 if (attached) {
                     bumpDetail.run(id);
-                    recordChatAttachment.run(id, ref as string);
+                    insertEvent(id, 'edited', ['sessions'], ref as string);
                 }
                 return { key: `CPK:${id}`, attached };
             });
@@ -613,7 +657,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 ) {
                     updatePlacement.run(laneId, rank, priority, Number(archived), id);
                 }
-                insertEvent.run(id, 'edited', JSON.stringify(fields));
+                insertEvent(id, 'edited', fields);
                 bumpRevision.run();
                 return detail(id);
             });
