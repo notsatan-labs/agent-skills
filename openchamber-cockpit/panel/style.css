@@ -485,6 +485,8 @@ form footer { justify-content: flex-end; }
     background: var(--cancel-fill);
 }
 .ticket-header { display: grid; gap: 13px; }
+#report-edit-fields[hidden] { display: none; }
+.report-edit-flags label { display: inline-flex; align-items: center; }
 .ticket-footer > .actions { justify-content: flex-end; }
 .actions[hidden], .archive-toggle[hidden] { display: none; }
 .editor-fields { display: grid; gap: 13px; border: 0; margin: 0; padding: 0; min-width: 0; }

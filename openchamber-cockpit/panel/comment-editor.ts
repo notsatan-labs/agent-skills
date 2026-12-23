@@ -226,6 +226,11 @@ export function connectCommentEditor(
 
     return {
         setBusy,
+        isBusy: () => section.disabled,
+        refresh(snapshot: TicketComments) {
+            preserveStaleDraft(snapshot);
+            render(snapshot);
+        },
         set(ticketKey?: string, snapshot?: TicketComments) {
             ++generation;
             key = ticketKey;

@@ -23,7 +23,7 @@ import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
 import { connectCoverageForm } from './coverage-form.ts';
 import { connectCoverageSettings } from './coverage-settings.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, showError, TicketChangedError } from './dom.ts';
 import { connectOnCallView } from './on-call-view.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectReportViewer } from './report-viewer.ts';
@@ -104,6 +104,7 @@ const showReport = connectReportViewer(
     (url) => host.openUrl(url),
     (key, input) => request<TicketComments>('POST', `${reportPath(key)}/comments`, input),
     (key) => request<OnCallReport>('GET', reportPath(key)),
+    (key, input) => request<OnCallReport>('PATCH', reportPath(key), input),
     () => void onCallView.refreshReports(),
 );
 const readCoverageSetup = () => request<CoverageSetup>('GET', '/coverage/pending');
@@ -206,7 +207,6 @@ class UnconfirmedCreateError extends Error {
     }
 }
 
-class TicketChangedError extends Error {}
 class ResourceNotFoundError extends Error {}
 
 async function request<T>(

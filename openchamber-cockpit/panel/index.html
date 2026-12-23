@@ -214,6 +214,38 @@
         <div class="source-entry">
             <h2 id="report-heading">On-Call report</h2>
             <p id="report-summary" class="source-meta"></p>
+            <p id="report-error" class="error" role="alert" hidden></p>
+            <form id="report-edit-fields" hidden>
+                <fieldset id="report-edit-controls" class="editor-fields">
+                    <label>Title <input id="report-edit-title" name="title" required maxlength="200"></label>
+                    <label>Notes <textarea id="report-edit-notes" name="notes" rows="5" maxlength="8000"></textarea></label>
+                    <div class="ticket-fields">
+                        <label>Placement
+                            <select name="bucket">
+                                <option value="backlog">Reports Backlog</option>
+                                <option value="attention">Needs your attention</option>
+                            </select>
+                        </label>
+                        <label>Report status
+                            <select name="report_status">
+                                <option value="fyi">FYI</option>
+                                <option value="action_required">Action required</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label>Priority <select id="report-edit-priority" name="priority_rank"><option value="">None</option></select></label>
+                    <div class="actions report-edit-flags">
+                        <label><input name="resolved" type="checkbox"> Resolved</label>
+                        <label><input name="archived" type="checkbox"> Archived</label>
+                    </div>
+                </fieldset>
+                <p id="report-edit-status" class="summary" role="status" hidden></p>
+                <footer class="actions">
+                    <button type="button" id="reload-report" hidden>Review latest</button>
+                    <button type="button" id="cancel-report-edit">Cancel</button>
+                    <button type="button" class="primary" id="save-report">Save changes</button>
+                </footer>
+            </form>
             <button type="button" id="report-jump-to-approval" class="text-control approval-jump" hidden>Comment awaiting approval ↓</button>
             <p id="report-notes" class="comment-text" hidden></p>
             <ul id="report-sources" class="ticket-sources" aria-label="Linked work" hidden></ul>
@@ -231,8 +263,10 @@
                 </div>
                 <p id="report-comment-error" class="error" role="alert" hidden></p>
             </fieldset>
-            <p id="report-error" class="error" role="alert" hidden></p>
-            <div class="actions"><button type="button" id="close-report">Close</button></div>
+            <div id="report-view-actions" class="actions">
+                <button type="button" id="close-report">Close</button>
+                <button type="button" class="primary" id="edit-report">Edit report</button>
+            </div>
         </div>
     </dialog>
 

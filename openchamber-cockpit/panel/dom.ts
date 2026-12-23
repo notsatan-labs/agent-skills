@@ -12,3 +12,4 @@ export function showError(element: HTMLElement, message = '') {
 export function errorMessage(error: unknown, fallback: string) {
     return error instanceof Error ? error.message : fallback;
 }
+export class TicketChangedError extends Error {}
