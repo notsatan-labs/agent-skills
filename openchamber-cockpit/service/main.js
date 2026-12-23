@@ -538,10 +538,14 @@ async function armCoverageShift(board, directory, instanceId, id, occurrence, al
 function coverageEditSnapshot(board, id, allowWrites) {
   const window = coverageSnapshot(board.getCoverage(id), allowWrites);
   const pending = board.getCoverageEdit(id);
-  if (!pending) return { window, edit: null };
+  const published = {
+    window,
+    ...board.coverageEditHadSkipped(id, window.revision) ? { skipped: true } : {}
+  };
+  if (!pending) return { ...published, edit: null };
   const { actions, ...draft } = pending;
   return {
-    window,
+    ...published,
     edit: {
       ...draft,
       actions: actions.map(
@@ -578,7 +582,7 @@ async function applyCoverageEditAction(board, directory, instanceId, id, revisio
   const action = edit.actions.find(({ id: id2 }) => id2 === actionId);
   if (!action) throw new TaskBoardError("Coverage edit action not found.", 404);
   if (action.kind === "arm" && action.attempted_at === null && action.confirmed_at === null && board.skipExpiredCoverageEditArm(id, revision, actionId))
-    return { ...publishReadyEdit(board, id, revision, allowWrites), skipped: true };
+    return publishReadyEdit(board, id, revision, allowWrites);
   if (action.confirmed_at === null) {
     const claim = allowWrites && action.attempted_at === null ? () => {
       if (!board.claimCoverageEditAction(id, revision, actionId))
@@ -604,7 +608,7 @@ async function applyCoverageEditAction(board, directory, instanceId, id, revisio
         previous.native_task_id,
         result
       ))
-        return { ...publishReadyEdit(board, id, revision, allowWrites), skipped: true };
+        return publishReadyEdit(board, id, revision, allowWrites);
     }
     if (action.kind === "disable") {
       if (!previous?.native_task_id)
@@ -1362,6 +1366,10 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
         FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ?
         ORDER BY (kind = 'disable') DESC, id
     `);
+  const skipped = db.prepare(`
+        SELECT 1 FROM coverage_edit_actions
+        WHERE window_id = ? AND window_revision = ? AND skipped_at IS NOT NULL LIMIT 1
+    `);
   const editShift = db.prepare("SELECT * FROM coverage_shifts WHERE id = ? AND window_id = ?");
   const overlap = prepareCoverageOverlap(db);
   const stageWindow = db.prepare(`
@@ -1538,6 +1546,9 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
     "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
   );
   return {
+    coverageEditHadSkipped(id, revision) {
+      return Boolean(skipped.get(id, revision));
+    },
     getCoverageEdit(id) {
       const row = draft.get(id);
       if (!row) return null;

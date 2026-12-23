@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { coverageEditSnapshot } from '../service/coverage-launch.ts';
 import { launcherPromptDigest } from '../service/desktop-control.ts';
 import { createBoardServer } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
@@ -390,6 +391,7 @@ test('a partially applied edit preserves an original whose unsent move expired',
         true,
     );
     assert.equal(board.publishCoverageEdit(id, revision), true);
+    assert.equal(coverageEditSnapshot(board, id, false).skipped, true);
     assert.deepEqual(
         board.getCoverage(id).shifts.map((shift) => [shift.native_task_id, shift.starts_at]),
         [
@@ -397,6 +399,11 @@ test('a partially applied edit preserves an original whose unsent move expired',
             ['owned-2', Date.parse('2027-01-02T08:00Z')],
         ],
     );
+    const nextRevision = board.reserveCoverageEdit(id, revision, draft);
+    const recovered = coverageEditSnapshot(board, id, false);
+    assert.equal(recovered.edit?.revision, nextRevision);
+    assert.equal(recovered.window.revision, revision);
+    assert.equal(recovered.skipped, true);
 });
 
 test('a kept launcher can still be edited or cancelled after the revised dates end', (t) => {

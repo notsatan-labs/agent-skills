@@ -268,7 +268,7 @@
                         <input id="coverage-start-time" type="time" aria-label="Start time" required>
                     </div>
                 </div>
-                <label class="coverage-start-now"><input id="coverage-start-now" type="checkbox">Start now</label>
+                <label id="coverage-start-now-option" class="coverage-start-now"><input id="coverage-start-now" type="checkbox">Start now</label>
                 <div class="coverage-choice" role="group" aria-labelledby="coverage-end-label">
                     <span id="coverage-end-label">Window ends</span>
                     <div class="coverage-time-fields">
@@ -300,6 +300,12 @@
             <h2 id="coverage-settings-heading" tabindex="-1" autofocus>Coverage settings</h2>
             <p id="coverage-settings-summary" class="source-meta"></p>
         </header>
+        <div class="coverage-settings-row">
+            <button type="button" id="edit-coverage" aria-labelledby="coverage-edit-option" aria-describedby="coverage-edit-hint" disabled>
+                <strong id="coverage-edit-option">Edit coverage…</strong>
+                <span id="coverage-edit-hint" class="source-meta">Change dates or on-call hours.</span>
+            </button>
+        </div>
         <div class="coverage-settings-row">
             <button type="button" id="show-cancel-coverage" aria-labelledby="coverage-cancel-option" aria-describedby="coverage-cancel-hint">
                 <strong id="coverage-cancel-option">Cancel this coverage window…</strong>

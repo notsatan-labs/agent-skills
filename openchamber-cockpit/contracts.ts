@@ -178,6 +178,7 @@ export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
     revision: number;
     starts_at: number;
     ends_at: number;
+    effective_ends_at?: number;
     can_schedule: boolean;
     cancellation_requested_at: number | null;
     cancelled_at: number | null;
@@ -197,6 +198,22 @@ export interface CoverageSetup {
     cancellations: CoverageWindowSummary[];
     edits: CoverageWindowSummary[];
     can_schedule: boolean;
+}
+
+export interface CoverageEditState {
+    window: CoverageReservation;
+    edit:
+        | (Omit<CoverageDraft, 'starts_now'> & {
+              revision: number;
+              actions: {
+                  id: number;
+                  attempted_at: number | null;
+                  confirmed_at: number | null;
+                  skipped_at: number | null;
+              }[];
+          })
+        | null;
+    skipped?: true;
 }
 
 export interface CoverageWindowSummary {

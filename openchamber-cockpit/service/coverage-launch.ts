@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { CoverageEditState } from '../contracts.ts';
 import {
     CHATS_DESTINATION,
     coverageLauncherTarget,
@@ -149,13 +150,21 @@ export async function armCoverageShift(
     return coverageSnapshot(board.getCoverage(id), allowWrites);
 }
 
-export function coverageEditSnapshot(board: Board, id: string, allowWrites: boolean) {
+export function coverageEditSnapshot(
+    board: Board,
+    id: string,
+    allowWrites: boolean,
+): CoverageEditState {
     const window = coverageSnapshot(board.getCoverage(id), allowWrites);
     const pending = board.getCoverageEdit(id);
-    if (!pending) return { window, edit: null };
+    const published = {
+        window,
+        ...(board.coverageEditHadSkipped(id, window.revision) ? { skipped: true as const } : {}),
+    };
+    if (!pending) return { ...published, edit: null };
     const { actions, ...draft } = pending;
     return {
-        window,
+        ...published,
         edit: {
             ...draft,
             actions: actions.map(
@@ -216,7 +225,7 @@ export async function applyCoverageEditAction(
         action.confirmed_at === null &&
         board.skipExpiredCoverageEditArm(id, revision, actionId)
     )
-        return { ...publishReadyEdit(board, id, revision, allowWrites), skipped: true };
+        return publishReadyEdit(board, id, revision, allowWrites);
 
     if (action.confirmed_at === null) {
         const claim =
@@ -258,7 +267,7 @@ export async function applyCoverageEditAction(
                     result,
                 )
             )
-                return { ...publishReadyEdit(board, id, revision, allowWrites), skipped: true };
+                return publishReadyEdit(board, id, revision, allowWrites);
         }
         if (action.kind === 'disable') {
             if (!previous?.native_task_id)

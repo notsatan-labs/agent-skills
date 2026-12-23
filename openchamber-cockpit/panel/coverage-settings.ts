@@ -7,6 +7,7 @@ import { coverageHours } from './coverage-clock.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
 interface CoverageSettingsActions {
+    openEdit: (trigger: HTMLButtonElement, id: string) => Promise<void>;
     read: (id: string) => Promise<CoverageReservation | null>;
     cancel: (id: string, revision: number) => Promise<CoverageReservation>;
     disable: (id: string, occurrence: number) => Promise<CoverageReservation>;
@@ -47,9 +48,12 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
     const settingsButton = getElement('coverage-settings', HTMLButtonElement);
     const recovery = getElement('recover-cancellation', HTMLElement);
     const menu = getElement('coverage-settings-dialog', HTMLDialogElement);
+    const editDialog = getElement('coverage-dialog', HTMLDialogElement);
     const menuHeading = getElement('coverage-settings-heading', HTMLElement);
     const summary = getElement('coverage-settings-summary', HTMLElement);
     const menuError = getElement('coverage-settings-error', HTMLElement);
+    const editCoverage = getElement('edit-coverage', HTMLButtonElement);
+    const editOption = getElement('coverage-edit-option', HTMLElement);
     const showCancel = getElement('show-cancel-coverage', HTMLButtonElement);
     const cancelOption = getElement('coverage-cancel-option', HTMLElement);
     const cancelHint = getElement('coverage-cancel-hint', HTMLElement);
@@ -63,6 +67,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
     const taskHeading = getElement('task-heading', HTMLElement);
     let visibleCoverage: CoverageDisplayWindow | null = null;
     let selected: CoverageReservation | null = null;
+    let pendingEdits = new Set<string>();
     let launcher = settingsButton;
     let openRequest = 0;
     let busy = false;
@@ -113,6 +118,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
         renderHeader(target, Date.now());
         positionMenu();
         showCancel.disabled = true;
+        editCoverage.disabled = true;
         launcher.setAttribute('aria-expanded', 'true');
         menu.showModal();
         try {
@@ -120,29 +126,58 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
             if (requested !== openRequest || !menu.open) return;
             selected = window;
             const now = Date.now();
+            const hasEdit = pendingEdits.has(target.id);
+            editOption.textContent = hasEdit ? 'Finish coverage edit…' : 'Edit coverage…';
+            const effectiveEnd = window?.effective_ends_at ?? window?.ends_at;
+            editCoverage.disabled =
+                !hasEdit &&
+                (!window?.can_schedule || effectiveEnd === undefined || effectiveEnd <= now);
             let activeShift = false;
             if (window) {
-                const remaining = window.shifts.filter(
+                const remaining: CoverageDisplayWindow['shifts'] = window.shifts.filter(
                     ({ disabled_at, missed_at, attempted_at }) =>
                         disabled_at === null && missed_at === null && attempted_at !== null,
                 );
-                activeShift = renderHeader({ ...window, shifts: remaining }, now);
+                const retained = target.shifts.find(
+                    ({ starts_at, ends_at }) => starts_at <= now && now < ends_at,
+                );
+                if (
+                    retained &&
+                    !remaining.some(({ starts_at }) => starts_at === retained.starts_at)
+                )
+                    remaining.push(retained);
+                activeShift = renderHeader(
+                    { ...window, ends_at: effectiveEnd ?? window.ends_at, shifts: remaining },
+                    now,
+                );
             }
             if (window?.cancellation_requested_at != null && window.cancelled_at === null) {
                 showCancel.disabled = false;
                 cancelOption.textContent = 'Continue cancellation…';
                 cancelHint.textContent = 'Check the remaining shifts for confirmation.';
-            } else if (window?.can_schedule && !activeShift && futureShifts(window, now).length) {
+            } else if (
+                window?.can_schedule &&
+                !hasEdit &&
+                !activeShift &&
+                futureShifts(window, now).length
+            ) {
                 showCancel.disabled = false;
                 cancelHint.textContent = 'Disable the remaining scheduled shifts.';
             } else {
-                cancelHint.textContent = activeShift
-                    ? 'The current shift must wind down first.'
-                    : window
-                      ? 'No future shifts can be cancelled here.'
-                      : 'No saved schedule for this window.';
+                cancelHint.textContent = hasEdit
+                    ? 'Check the pending edit before cancelling coverage.'
+                    : activeShift
+                      ? 'The current shift must wind down first.'
+                      : window
+                        ? 'No future shifts can be cancelled here.'
+                        : 'No saved schedule for this window.';
             }
-            (showCancel.disabled ? menuHeading : showCancel).focus();
+            (editCoverage.disabled
+                ? showCancel.disabled
+                    ? menuHeading
+                    : showCancel
+                : editCoverage
+            ).focus();
         } catch (failure) {
             if (requested === openRequest && menu.open)
                 showError(menuError, errorMessage(failure, 'Could not read coverage settings.'));
@@ -228,11 +263,17 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
     settingsButton.addEventListener('click', () => {
         if (visibleCoverage) void openSettings(settingsButton, visibleCoverage);
     });
+    editCoverage.addEventListener('click', () => {
+        if (!selected || editCoverage.disabled) return;
+        const id = selected.id;
+        menu.close();
+        void actions.openEdit(launcher, id);
+    });
     showCancel.addEventListener('click', showConfirmation);
     keep.addEventListener('click', () => confirmation.close());
     confirm.addEventListener('click', () => void confirmCancellation());
     menu.addEventListener('close', () => {
-        if (menu.open) return;
+        if (menu.open || editDialog.open) return;
         launcher.setAttribute('aria-expanded', 'false');
         if (!confirmation.open) restoreFocus();
     });
@@ -264,26 +305,34 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
             settingsButton.hidden = !coverage;
             if (focused && settingsButton.hidden) taskHeading.focus();
         },
-        showRecoveries(cancellations: CoverageWindowSummary[], currentId: string | undefined) {
-            const pending = cancellations.filter(({ id }) => id !== currentId);
+        showRecoveries(
+            cancellations: CoverageWindowSummary[],
+            edits: CoverageWindowSummary[],
+            currentId: string | undefined,
+        ) {
+            pendingEdits = new Set(edits.map(({ id }) => id));
+            const pending = [...cancellations, ...edits].filter(({ id }) => id !== currentId);
             const buttons = new Map(
                 Array.from(
-                    recovery.querySelectorAll<HTMLButtonElement>('button[data-window-id]'),
-                    (button) => [button.dataset.windowId, button],
+                    recovery.querySelectorAll<HTMLButtonElement>('button[data-recovery-id]'),
+                    (button) => [button.dataset.recoveryId, button],
                 ),
             );
             for (const window of pending) {
-                if (buttons.delete(window.id)) continue;
+                const isEdit = pendingEdits.has(window.id);
+                const key = `${isEdit ? 'edit' : 'cancel'}:${window.id}`;
+                if (buttons.delete(key)) continue;
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.dataset.windowId = window.id;
-                button.textContent = `Check cancellation · ${dateRange(window)}`;
+                button.dataset.recoveryId = key;
+                button.textContent = `${isEdit ? 'Finish coverage edit' : 'Check cancellation'} · ${dateRange(window)}`;
                 button.setAttribute('aria-haspopup', 'dialog');
                 button.setAttribute('aria-expanded', 'false');
-                button.addEventListener(
-                    'click',
-                    () => void openSettings(button, { ...window, shifts: [] }),
-                );
+                button.addEventListener('click', () => {
+                    if (isEdit) void actions.openEdit(button, window.id);
+                    else void openSettings(button, { ...window, shifts: [] });
+                });
                 recovery.append(button);
             }
             for (const button of buttons.values()) {

@@ -435,7 +435,8 @@ form footer { justify-content: flex-end; }
 }
 .coverage-time-fields { flex-wrap: wrap; justify-content: end; }
 .coverage-time-fields input { color: inherit; width: auto; max-width: 100%; }
-#coverage-form label.coverage-start-now { display: flex; justify-self: end; align-items: center; }
+#coverage-start-now-option { display: flex; justify-self: end; align-items: center; }
+#coverage-start-now-option[hidden] { display: none; }
 #coverage-start-now { width: auto; }
 .coverage-hours, .coverage-form-actions {
     padding-block-start: 7px;
@@ -455,17 +456,17 @@ form footer { justify-content: flex-end; }
     border-top: 1px solid var(--oc-border, #383730);
     padding-block: 2px;
 }
-#show-cancel-coverage {
+:is(#edit-coverage, #show-cancel-coverage) {
     display: grid;
     width: 100%;
     border: 0;
     padding: 8px 10px;
-    color: var(--oc-error-text, #f4a6a3);
     font-weight: 650;
     text-align: start;
 }
-#show-cancel-coverage:disabled { opacity: 1; color: var(--oc-muted, #adab9d); }
-#coverage-cancel-hint { font-weight: 400; }
+#show-cancel-coverage { color: var(--oc-error-text, #f4a6a3); }
+:is(#edit-coverage, #show-cancel-coverage):disabled { opacity: 1; color: var(--oc-muted, #adab9d); }
+:is(#coverage-edit-hint, #coverage-cancel-hint) { font-weight: 400; }
 .coverage-cancel-dialog {
     border-color: color-mix(in srgb, var(--oc-primary-text, #f0bc9c) 32%, var(--oc-border, #383730));
     font-size: .93rem;

@@ -4,6 +4,7 @@ import {
     type BoardCard,
     type CoverageDisplay,
     type CoverageDisplayWindow,
+    type CoverageEditState,
     type CoverageReservation,
     type CoverageSetup,
     type CreatedTicket,
@@ -111,15 +112,28 @@ const readCoverageReservation = (id: string) =>
         if (error instanceof ResourceNotFoundError) return null;
         throw error;
     });
-const showCoverageControl = connectCoverageForm({
+const { showCoverageControl, openCoverageEdit } = connectCoverageForm({
     readSetup: readCoverageSetup,
     readReservation: readCoverageReservation,
     reserve: (id, draft) => request<CoverageReservation>('POST', '/coverage', { id, ...draft }),
     arm: (id, occurrence) =>
         request<CoverageReservation>('POST', `/coverage/${id}/shifts/${occurrence}`),
+    readEdit: (id) => request<CoverageEditState>('GET', `/coverage/${id}/edit`),
+    reserveEdit: (id, revision, draft) =>
+        request<CoverageEditState>('POST', `/coverage/${id}/edit`, {
+            ...draft,
+            expected_revision: revision,
+        }),
+    applyEdit: (id, revision, action) =>
+        request<CoverageEditState>('POST', `/coverage/${id}/edit/${revision}/actions/${action}`),
+    finalizeEdit: (id, revision) =>
+        request<CoverageEditState>('POST', `/coverage/${id}/edit/${revision}/finalize`),
+    discardEdit: (id, revision) =>
+        request<CoverageEditState>('POST', `/coverage/${id}/edit/${revision}/discard`),
     refreshCoverage: (showOnCall) => onCallView.refreshCoverage(showOnCall),
 });
 const coverageSettings = connectCoverageSettings({
+    openEdit: openCoverageEdit,
     read: readCoverageReservation,
     cancel: (id, revision) =>
         request<CoverageReservation>('POST', `/coverage/${id}/cancel`, {
@@ -136,7 +150,12 @@ async function updateCoverageControls(coverage: CoverageDisplayWindow | null) {
     const setupState = await readCoverageSetup().catch(() => null);
     if (requested !== coverageControlsRequest) return;
     showCoverageControl(Boolean(coverage), setupState);
-    if (setupState) coverageSettings.showRecoveries(setupState.cancellations, coverage?.id);
+    if (setupState)
+        coverageSettings.showRecoveries(
+            setupState.cancellations,
+            setupState.edits ?? [],
+            coverage?.id,
+        );
 }
 const onCallView = connectOnCallView(
     () => request<CoverageDisplay>('GET', '/coverage/current'),

@@ -36,6 +36,10 @@ export function prepareCoverageEdits(
         FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ?
         ORDER BY (kind = 'disable') DESC, id
     `);
+    const skipped = db.prepare(`
+        SELECT 1 FROM coverage_edit_actions
+        WHERE window_id = ? AND window_revision = ? AND skipped_at IS NOT NULL LIMIT 1
+    `);
     const editShift = db.prepare('SELECT * FROM coverage_shifts WHERE id = ? AND window_id = ?');
     const overlap = prepareCoverageOverlap(db);
     const stageWindow = db.prepare(`
@@ -213,6 +217,9 @@ export function prepareCoverageEdits(
     );
 
     return {
+        coverageEditHadSkipped(id: string, revision: number) {
+            return Boolean(skipped.get(id, revision));
+        },
         getCoverageEdit(id: string) {
             const row = draft.get(id);
             if (!row) return null;
