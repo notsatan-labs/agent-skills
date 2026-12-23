@@ -9,25 +9,18 @@
 </head>
 <body>
     <main>
-        <header class="board-header">
+        <header id="board-header" class="board-header">
             <div>
                 <p class="eyebrow">Work in progress</p>
                 <h1>Task board</h1>
                 <div class="board-summary">
                     <p class="summary" id="summary" role="status">Connecting…</p>
                     <button class="text-control" type="button" id="configure-sprint" disabled>Set sprint</button>
-                    <button class="text-control" type="button" id="new-sprint" hidden>New sprint</button>
                 </div>
             </div>
             <div class="actions">
                 <select id="sprint-filter" aria-label="Filter by sprint" disabled>
                     <option value="">All work</option>
-                </select>
-                <select id="tag-filter" aria-label="Filter by tag" hidden>
-                    <option value="">All tags</option>
-                </select>
-                <select id="priority-filter" aria-label="Filter by priority" disabled>
-                    <option value="">All priorities</option>
                 </select>
                 <div class="find-ticket">
                     <input id="find-key" type="search" aria-label="Ticket key" placeholder="Find a ticket" maxlength="28" autocomplete="off">
@@ -38,9 +31,9 @@
                         </svg>
                     </button>
                 </div>
-                <button class="primary" type="button" id="new-ticket" disabled>+ New ticket</button>
+                <button class="primary" type="button" id="new-ticket" disabled>+ New item</button>
                 <button type="button" id="discard-draft" hidden>Discard draft</button>
-                <button type="button" id="refresh" disabled>Refresh</button>
+                <button type="button" id="refresh" disabled><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh</button>
             </div>
         </header>
         <p class="error" id="board-error" role="alert" hidden></p>
@@ -202,8 +195,6 @@
                 <label>Start date <input id="sprint-start" type="date" min="0001-01-01" max="9999-12-31" required></label>
                 <label>End date <input id="sprint-end" type="date" max="9999-12-31" required></label>
             </div>
-            <label>Timezone <input id="sprint-timezone" list="sprint-timezones" maxlength="100" required></label>
-            <datalist id="sprint-timezones"></datalist>
             <p class="error" id="sprint-error" role="alert" hidden></p>
             <footer class="actions">
                 <button type="button" id="cancel-sprint">Cancel</button>

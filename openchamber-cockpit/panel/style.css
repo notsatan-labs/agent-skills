@@ -30,7 +30,7 @@ button, input, select, textarea { font: inherit; }
 
 h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
 .summary { color: var(--oc-muted, #adab9d); margin: 5px 0 0; }
-.board-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; }
+.board-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; font-size: .9rem; }
 .text-control {
     border: 0;
     padding: 0;
@@ -39,28 +39,31 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     color: var(--oc-primary-text, #f0bc9c);
 }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.board-header .actions { align-items: center; }
+.board-header .actions { align-items: center; font-size: .82rem; }
 .board-header .actions > button, .board-header .actions > select, .find-ticket input {
-    height: 32px;
+    height: 30px;
     padding-block: 0;
 }
 .find-ticket { position: relative; }
-.find-ticket input { width: 17ch; padding-inline-end: 30px; }
+.find-ticket input { width: 106px; padding-inline: 26px 5px; }
+.find-ticket input::placeholder { color: var(--oc-muted, #adab9d); opacity: 1; }
 .find-ticket input::-webkit-search-cancel-button { display: none; }
 .find-ticket button {
     position: absolute;
-    inset-inline-end: 4px;
+    inset-inline-start: 3px;
     top: 50%;
     transform: translateY(-50%);
     display: grid;
     place-items: center;
-    width: 24px;
+    width: 22px;
     height: 24px;
     border: 0;
     padding: 0;
     color: var(--oc-muted, #adab9d);
 }
-.board-header .actions > select { width: auto; max-width: 13rem; }
+.board-header .actions > select { width: auto; field-sizing: content; max-width: 13rem; }
+#new-ticket { padding-inline: 12px; font-weight: 650; }
+#refresh { display: inline-flex; align-items: center; gap: 5px; }
 
 button {
     color: inherit;
@@ -266,8 +269,30 @@ form footer { justify-content: flex-end; }
 .tag-entry label { flex: 1; min-width: 0; }
 .tag-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .tag-chip { padding: 1px 5px; font-size: .82rem; overflow-wrap: anywhere; max-width: 100%; }
-.sprint-dialog { max-width: min(350px, calc(100% - 24px)); margin: 100px auto auto 26px; }
-.sprint-dialog::backdrop { background: rgb(0 0 0 / 18%); }
+.sprint-dialog {
+    --sprint-offset: clamp(12px, var(--sprint-top), max(12px, 100dvh - 226px));
+    max-width: min(321px, calc(100% - 24px));
+    max-height: calc(100dvh - var(--sprint-offset) - 12px);
+    margin: var(--sprint-offset) auto auto var(--sprint-left);
+    padding: 12px;
+    font-size: .82rem;
+    border-color: color-mix(in srgb, var(--oc-primary-text, #f0bc9c) 35%, var(--oc-border, #383730));
+    box-shadow: 0 12px 26px rgb(0 0 0 / 20%);
+}
+.sprint-dialog::backdrop { background: transparent; }
+.sprint-dialog form { gap: 10px; }
+.sprint-dialog h2 { font-size: .94rem; }
+.sprint-dialog label { color: var(--oc-muted, #adab9d); min-width: 0; }
+.sprint-dialog input { padding: 5px 8px; color: var(--oc-fg, #efede6); }
+.sprint-dialog input::-webkit-calendar-picker-indicator { opacity: 0; cursor: pointer; }
+.sprint-dialog input:focus-visible::-webkit-calendar-picker-indicator,
+.sprint-dialog input:hover::-webkit-calendar-picker-indicator { opacity: 1; }
+.sprint-dialog footer {
+    justify-content: space-between;
+    border-top: 1px solid var(--oc-border, #383730);
+    padding-top: 7px;
+}
+.sprint-dialog footer button { padding-block: 4px; }
 .sprint-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 input, select, textarea {
@@ -517,5 +542,4 @@ textarea { resize: vertical; }
         gap: 4px 8px;
     }
     #ticket-dialog[data-editing="true"] .source-kind-badge { grid-column: 1 / -1; }
-    .sprint-dialog { margin-left: 12px; }
 }
