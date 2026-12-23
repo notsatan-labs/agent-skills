@@ -933,7 +933,7 @@ if (import.meta.main) {
   const directory = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
   if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute(directory) || !token) {
-    throw new Error("Launch Cockpit through OpenChamber Desktop.");
+    throw new Error("Start this extension from OpenChamber Desktop.");
   }
   process.umask(63);
   const board = openTaskBoard(join(directory, "cockpit.sqlite"));

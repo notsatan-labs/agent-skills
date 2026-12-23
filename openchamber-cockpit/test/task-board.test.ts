@@ -7,8 +7,8 @@ import test from 'node:test';
 import { openTaskBoard } from '../service/task-board.ts';
 
 test('a Task ticket and its creation event survive reopening the database', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'cockpit-'));
-    const path = join(directory, 'cockpit.sqlite');
+    const directory = mkdtempSync(join(tmpdir(), 'task-board-'));
+    const path = join(directory, 'board.sqlite');
     try {
         const board = openTaskBoard(path);
         try {
@@ -60,8 +60,8 @@ test('a Task ticket and its creation event survive reopening the database', () =
 });
 
 test('a missing placement aborts the ticket, activity, and revision together', (t) => {
-    const directory = mkdtempSync(join(tmpdir(), 'cockpit-'));
-    const path = join(directory, 'cockpit.sqlite');
+    const directory = mkdtempSync(join(tmpdir(), 'task-board-'));
+    const path = join(directory, 'board.sqlite');
     const board = openTaskBoard(path);
     const database = new DatabaseSync(path);
     t.after(() => {
@@ -175,9 +175,9 @@ test('priority filters tickets without reordering the lane', (t) => {
 });
 
 test('a version-one board upgrades and renaming a lane preserves its ticket placement and revisions', (t) => {
-    const directory = mkdtempSync(join(tmpdir(), 'cockpit-'));
+    const directory = mkdtempSync(join(tmpdir(), 'task-board-'));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const path = join(directory, 'cockpit.sqlite');
+    const path = join(directory, 'board.sqlite');
     const original = new DatabaseSync(path);
     original.exec(readFileSync(new URL('../service/schema.sql', import.meta.url), 'utf8'));
     original.exec(`

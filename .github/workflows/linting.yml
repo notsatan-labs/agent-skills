@@ -45,14 +45,13 @@ jobs:
         cache-dependency-path: openchamber-cockpit/package-lock.json
 
     - name: Install Dependencies
-      run: make install cockpit-install
+      run: make install extension-install
 
     - name: Log Versions
-      run: make versions cockpit-versions
+      run: make versions extension-versions
 
     - name: Run Linter(s)
       run: make checkstyle
 
-    - name: Test Cockpit and Verify Shipped Bundles
-      if: ${{ hashFiles('openchamber-cockpit/panel/main.ts') != '' }}
-      run: make cockpit-test cockpit-verify-bundles
+    - name: Test extension and verify shipped bundles
+      run: make extension-test extension-verify-bundles

@@ -122,7 +122,7 @@ if (import.meta.main) {
         !isAbsolute(directory) ||
         !token
     ) {
-        throw new Error('Launch Cockpit through OpenChamber Desktop.');
+        throw new Error('Start this extension from OpenChamber Desktop.');
     }
 
     process.umask(0o077);
