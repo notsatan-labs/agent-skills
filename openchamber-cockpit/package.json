@@ -17,6 +17,7 @@
       "capabilities": [
         "sessions"
       ],
+      "opencodePlugin": "agent",
       "page": true,
       "panel": {
         "entry": "panel/index.html",

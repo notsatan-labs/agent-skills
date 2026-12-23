@@ -1,0 +1,7 @@
+{
+  "exports": "./index.js",
+  "name": "cpk-reporting",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0"
+}

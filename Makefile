@@ -132,7 +132,7 @@ extension-test:
 ## `extension-verify-bundles`: Rebuild and check shipped bundles
 extension-verify-bundles:
 	$(EXTENSION_NPM) run build
-	git diff --exit-code -- openchamber-cockpit/panel/main.js openchamber-cockpit/service/main.js
+	git diff --exit-code -- openchamber-cockpit/panel/main.js openchamber-cockpit/service/main.js openchamber-cockpit/agent/index.js
 
 
 .PHONY: extension-stylize

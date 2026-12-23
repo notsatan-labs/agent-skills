@@ -1,7 +1,7 @@
 // service/main.ts
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute, join as join2 } from "node:path";
+import { isAbsolute, join as join3 } from "node:path";
 
 // service/board-export.ts
 import { randomUUID } from "node:crypto";
@@ -110,8 +110,60 @@ async function saveBoardExport(directory, input, read) {
   return { path };
 }
 
+// service/reporting-address.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { join as join2 } from "node:path";
+var MAX_ADDRESS_BYTES = 256;
+function reportingFile(directory) {
+  return join2(directory, "reporting.json");
+}
+function publishReportingAddress(file, port, token) {
+  const temporary = `${file}.${randomUUID2()}`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ port, token, pid: process.pid }), {
+      mode: 384,
+      flag: "wx"
+    });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+function readReportingAddress(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_ADDRESS_BYTES || process.getuid && (stat.uid !== process.getuid() || (stat.mode & 63) !== 0)) {
+      throw new Error("Invalid reporting file.");
+    }
+    const data = JSON.parse(readFileSync(fd, "utf8"));
+    if (!data || typeof data !== "object") throw new Error("Invalid reporting address.");
+    const { port, token, pid } = data;
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token) || typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) {
+      throw new Error("Invalid reporting address.");
+    }
+    process.kill(pid, 0);
+    return { port, token };
+  } finally {
+    closeSync(fd);
+  }
+}
+function removeReportingAddress(file, token) {
+  if (readReportingAddress(file).token === token) rmSync(file, { force: true });
+}
+
 // service/task-board.ts
-import { readFileSync } from "node:fs";
+import { readFileSync as readFileSync2 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 // ticket-key.ts
@@ -470,7 +522,7 @@ function prepareTagStore(database) {
 }
 
 // service/ticket-comments.ts
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 function commentBody(value) {
   if (typeof value !== "string" || !value.trim() || value.length > 8e3 || value.includes("\0")) {
     throw new TaskBoardError("Enter a comment of 1 to 8,000 characters.");
@@ -537,7 +589,7 @@ function prepareTicketComments(database) {
       const body = commentBody(input.body_md);
       const id = input.comment_id;
       if (id === void 0) {
-        return changedDraft(insertDraft.get(ticket, author, body, randomUUID2()));
+        return changedDraft(insertDraft.get(ticket, author, body, randomUUID3()));
       }
       const previous = requireComment(ticket, id);
       if (previous.author !== author) {
@@ -549,7 +601,7 @@ function prepareTicketComments(database) {
       if (previous.pending_body_md === body || previous.pending_body_md === null && previous.body_md === body) {
         return { changed: false, comment: previous };
       }
-      return changedDraft(replaceDraft.get(body, randomUUID2(), previous.id));
+      return changedDraft(replaceDraft.get(body, randomUUID3(), previous.id));
     },
     humanAction(ticket, input) {
       if (input.action === "post") {
@@ -908,7 +960,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         throw new Error("This database requires a newer version of the extension.");
       }
       for (let i = version; i < MIGRATIONS.length; i++) {
-        database.exec(readFileSync(new URL(MIGRATIONS[i], import.meta.url), "utf8"));
+        database.exec(readFileSync2(new URL(MIGRATIONS[i], import.meta.url), "utf8"));
         database.exec(`PRAGMA user_version = ${i + 1}`);
       }
     });
@@ -1512,6 +1564,29 @@ function createBoardServer(board, token, directory, reportingToken) {
     }
   });
 }
+function startBoardService(directory, port, token) {
+  const board = openTaskBoard(join3(directory, "cockpit.sqlite"));
+  const reportingToken = randomBytes(32).toString("hex");
+  const file = reportingFile(directory);
+  const server = createBoardServer(board, token, directory, reportingToken);
+  server.once("close", () => board.close());
+  server.listen(port, "127.0.0.1", () => {
+    const address = server.address();
+    if (!address || typeof address === "string") return;
+    try {
+      publishReportingAddress(file, address.port, reportingToken);
+      server.once("close", () => {
+        try {
+          removeReportingAddress(file, reportingToken);
+        } catch {
+        }
+      });
+    } catch {
+      console.error("Could not publish the reporting address.");
+    }
+  });
+  return server;
+}
 if (import.meta.main) {
   const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
   const directory = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
@@ -1520,12 +1595,10 @@ if (import.meta.main) {
     throw new Error("Start this extension from OpenChamber Desktop.");
   }
   process.umask(63);
-  const board = openTaskBoard(join2(directory, "cockpit.sqlite"));
-  const server = createBoardServer(board, token, directory);
-  server.once("close", () => board.close());
-  server.listen(port, "127.0.0.1");
+  const server = startBoardService(directory, port, token);
   process.once("SIGTERM", () => server.close());
 }
 export {
-  createBoardServer
+  createBoardServer,
+  startBoardService
 };

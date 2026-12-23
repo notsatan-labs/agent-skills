@@ -1,7 +1,12 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { saveBoardExport } from './board-export.ts';
+import {
+    publishReportingAddress,
+    removeReportingAddress,
+    reportingFile,
+} from './reporting-address.ts';
 import { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
@@ -164,6 +169,31 @@ export function createBoardServer(
     });
 }
 
+export function startBoardService(directory: string, port: number, token: string) {
+    const board = openTaskBoard(join(directory, 'cockpit.sqlite'));
+    const reportingToken = randomBytes(32).toString('hex');
+    const file = reportingFile(directory);
+    const server = createBoardServer(board, token, directory, reportingToken);
+    server.once('close', () => board.close());
+    server.listen(port, '127.0.0.1', () => {
+        const address = server.address();
+        if (!address || typeof address === 'string') return;
+        try {
+            publishReportingAddress(file, address.port, reportingToken);
+            server.once('close', () => {
+                try {
+                    removeReportingAddress(file, reportingToken);
+                } catch {
+                    // An address may have been replaced or removed by the host.
+                }
+            });
+        } catch {
+            console.error('Could not publish the reporting address.');
+        }
+    });
+    return server;
+}
+
 if (import.meta.main) {
     const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
     const directory = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
@@ -181,9 +211,6 @@ if (import.meta.main) {
     }
 
     process.umask(0o077);
-    const board = openTaskBoard(join(directory, 'cockpit.sqlite'));
-    const server = createBoardServer(board, token, directory);
-    server.once('close', () => board.close());
-    server.listen(port, '127.0.0.1');
+    const server = startBoardService(directory, port, token);
     process.once('SIGTERM', () => server.close());
 }

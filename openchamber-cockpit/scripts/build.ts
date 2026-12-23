@@ -26,4 +26,13 @@ await Promise.all([
         format: 'esm',
         target: 'node24',
     }),
+    build({
+        absWorkingDir,
+        entryPoints: ['agent/index.ts'],
+        outfile: 'agent/index.js',
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node24',
+    }),
 ]);
