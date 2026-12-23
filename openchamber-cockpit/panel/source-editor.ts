@@ -34,6 +34,9 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
         list.replaceChildren(
             ...sources.map((source) => {
                 const row = document.createElement('li');
+                const badge = document.createElement('span');
+                badge.className = 'source-kind-badge';
+                badge.textContent = SOURCE_LABELS[source.kind];
                 const info = document.createElement('div');
                 info.className = 'source-info';
                 const label = source.title ?? source.url;
@@ -46,9 +49,16 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
                 const meta = document.createElement('p');
                 const site = new URL(source.url).hostname;
                 meta.className = 'source-meta';
-                meta.textContent = [SOURCE_LABELS[source.kind], source.context, site]
-                    .filter(Boolean)
-                    .join(' · ');
+                const kindLabel = document.createElement('span');
+                kindLabel.className = 'source-kind-inline';
+                kindLabel.textContent = `${SOURCE_LABELS[source.kind]} · `;
+                meta.append(kindLabel, source.context ?? site);
+                if (source.context) {
+                    const siteLabel = document.createElement('span');
+                    siteLabel.className = 'source-site';
+                    siteLabel.textContent = ` · ${site}`;
+                    meta.append(siteLabel);
+                }
                 info.append(open, meta);
 
                 const edit = document.createElement('button');
@@ -80,7 +90,10 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
                     render();
                     summary.focus();
                 });
-                row.append(info, edit, remove);
+                const controls = document.createElement('div');
+                controls.className = 'source-controls';
+                controls.append(edit, remove);
+                row.append(badge, info, controls);
                 return row;
             }),
         );

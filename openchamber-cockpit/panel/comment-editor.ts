@@ -11,6 +11,7 @@ export function connectCommentEditor(
     onChanged: () => void,
 ) {
     const section = getElement('ticket-comments', HTMLFieldSetElement);
+    const composer = getElement('comment-composer', HTMLFieldSetElement);
     const list = getElement('comment-list', HTMLElement);
     const label = getElement('comment-label', HTMLElement);
     const body = getElement('comment-body', HTMLTextAreaElement);
@@ -18,14 +19,22 @@ export function connectCommentEditor(
     const cancel = getElement('cancel-comment', HTMLButtonElement);
     const refresh = getElement('refresh-comments', HTMLButtonElement);
     const error = getElement('comment-error', HTMLElement);
+    const jump = getElement('jump-to-approval', HTMLButtonElement);
     let key: string | undefined;
     let generation = 0;
     let draft: CommentDraft | undefined;
+
+    function setBusy(busy: boolean) {
+        section.disabled = busy;
+        composer.disabled = busy;
+    }
 
     function resetComposer() {
         draft = undefined;
         label.textContent = 'Comment';
         body.value = '';
+        body.rows = 1;
+        label.classList.add('visually-hidden');
         save.textContent = 'Post comment';
         cancel.hidden = true;
     }
@@ -37,7 +46,9 @@ export function connectCommentEditor(
         }
         draft = action;
         body.value = text;
+        body.rows = 3;
         label.textContent = title;
+        label.classList.remove('visually-hidden');
         save.textContent = submit;
         cancel.hidden = false;
         showError(error);
@@ -70,80 +81,86 @@ export function connectCommentEditor(
     }
 
     function render(snapshot: TicketComments) {
-        list.replaceChildren(
-            ...snapshot.comments.map((comment) => {
-                const article = document.createElement('article');
-                article.className = 'ticket-comment';
-                const author = document.createElement('p');
-                author.className = 'comment-meta';
-                author.textContent =
-                    comment.author === 'human' ? 'You' : `Agent · ${comment.author.slice(0, 14)}`;
-                author.title = comment.author;
-                author.textContent += ` · ${new Date(comment.created_at).toLocaleString()}`;
-                if (comment.approved_by) author.textContent += ' · approved by you';
-                if (comment.updated_at !== null)
-                    author.textContent += ` · edited ${new Date(comment.updated_at).toLocaleString()}`;
-                article.append(author);
-                if (comment.body_md !== null) {
-                    const posted = document.createElement('p');
-                    posted.className = 'comment-text';
-                    posted.textContent = comment.body_md;
-                    article.append(posted);
-                    if (comment.author === 'human') {
-                        article.append(
-                            button('Edit comment', () => {
-                                editComposer(
-                                    {
-                                        action: 'edit',
-                                        comment_id: comment.id,
-                                        expected_body_md: comment.body_md,
-                                    },
-                                    posted.textContent ?? '',
-                                    'Edit comment',
-                                    'Save comment',
-                                );
-                            }),
-                        );
-                    }
-                }
-                if (comment.pending_token && comment.pending_body_md !== null) {
-                    const pending = document.createElement('section');
-                    pending.className = 'pending-comment';
-                    const heading = document.createElement('h4');
-                    heading.textContent = `Pending agent ${comment.body_md === null ? 'comment' : 'edit'} · ${key}`;
-                    const text = document.createElement('p');
-                    text.className = 'comment-text';
-                    text.textContent = comment.pending_body_md;
-                    const controls = document.createElement('div');
-                    controls.className = 'actions';
-                    const target = { comment_id: comment.id, pending_token: comment.pending_token };
-                    controls.append(
-                        button(
-                            'Approve & post',
-                            () => void submit({ ...target, action: 'approve' }),
-                        ),
-                        button('Decline', () => void submit({ ...target, action: 'decline' })),
-                        button('Rewrite', () => {
+        const pendingComments: HTMLElement[] = [];
+        const postedComments: HTMLElement[] = [];
+        for (const comment of snapshot.comments) {
+            const article = document.createElement('article');
+            article.className = 'ticket-comment';
+            const author = document.createElement('p');
+            author.className = 'comment-meta';
+            author.textContent =
+                comment.author === 'human' ? 'You' : `Agent · ${comment.author.slice(0, 14)}`;
+            author.title = comment.author;
+            author.textContent += ` · ${new Date(comment.created_at).toLocaleString()}`;
+            if (comment.approved_by) author.textContent += ' · approved by you';
+            if (comment.updated_at !== null)
+                author.textContent += ` · edited ${new Date(comment.updated_at).toLocaleString()}`;
+            if (comment.body_md !== null) {
+                const posted = document.createElement('p');
+                posted.className = 'comment-text';
+                posted.textContent = comment.body_md;
+                article.append(author, posted);
+                if (comment.author === 'human') {
+                    article.append(
+                        button('Edit comment', () => {
                             editComposer(
-                                { ...target, action: 'rewrite' },
-                                text.textContent ?? '',
-                                'Rewrite as your comment',
-                                'Post your comment',
+                                {
+                                    action: 'edit',
+                                    comment_id: comment.id,
+                                    expected_body_md: comment.body_md,
+                                },
+                                posted.textContent ?? '',
+                                'Edit comment',
+                                'Save comment',
                             );
                         }),
                     );
-                    pending.append(heading, text, controls);
-                    article.append(pending);
                 }
-                return article;
-            }),
-        );
+                postedComments.push(article);
+            }
+            if (comment.pending_token && comment.pending_body_md !== null) {
+                const pending = document.createElement('section');
+                pending.className = 'pending-comment';
+                const heading = document.createElement('h4');
+                heading.textContent = `Pending agent ${comment.body_md === null ? 'comment' : 'edit'} · ${key}`;
+                const metadata = document.createElement('p');
+                metadata.className = 'comment-meta';
+                metadata.textContent = `Agent · ${comment.author.slice(0, 14)} · not posted`;
+                const text = document.createElement('p');
+                text.className = 'comment-text';
+                text.textContent = comment.pending_body_md;
+                const controls = document.createElement('div');
+                controls.className = 'actions';
+                const target = { comment_id: comment.id, pending_token: comment.pending_token };
+                const approve = button(
+                    'Approve & post',
+                    () => void submit({ ...target, action: 'approve' }),
+                );
+                approve.className = 'primary';
+                controls.append(
+                    button('Edit draft', () => {
+                        editComposer(
+                            { ...target, action: 'rewrite' },
+                            text.textContent ?? '',
+                            'Rewrite as your comment',
+                            'Post your comment',
+                        );
+                    }),
+                    button('Decline', () => void submit({ ...target, action: 'decline' })),
+                    approve,
+                );
+                pending.append(heading, metadata, text, controls);
+                pendingComments.push(pending);
+            }
+        }
+        jump.hidden = pendingComments.length === 0;
+        list.replaceChildren(...pendingComments, ...postedComments);
     }
 
     async function submit(input?: Record<string, unknown>, clearComposer = false) {
         if (!key || section.disabled) return;
         const current = generation;
-        section.disabled = true;
+        setBusy(true);
         refresh.hidden = true;
         showError(error);
         try {
@@ -159,7 +176,7 @@ export function connectCommentEditor(
                 refresh.hidden = false;
             }
         } finally {
-            if (generation === current) section.disabled = false;
+            if (generation === current) setBusy(false);
         }
     }
 
@@ -173,13 +190,18 @@ export function connectCommentEditor(
     });
     cancel.addEventListener('click', resetComposer);
     refresh.addEventListener('click', () => void submit());
+    jump.addEventListener('click', () =>
+        list.querySelector<HTMLButtonElement>('.pending-comment .primary')?.focus(),
+    );
 
     return {
+        setBusy,
         set(ticketKey?: string, snapshot?: TicketComments) {
             ++generation;
             key = ticketKey;
             section.hidden = !ticketKey;
-            section.disabled = false;
+            composer.hidden = !ticketKey;
+            setBusy(false);
             refresh.hidden = true;
             resetComposer();
             showError(error);

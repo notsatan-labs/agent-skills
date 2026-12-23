@@ -11,6 +11,8 @@ type DraftLink = TicketLinkInput & { title?: string };
 
 export function connectRelationshipEditor(openTicket: (key: string) => void) {
     const list = getElement('ticket-links', HTMLUListElement);
+    const fields = getElement('relationship-fields', HTMLDetailsElement);
+    const summary = getElement('relationship-summary', HTMLElement);
     const input = getElement('link-key', HTMLInputElement);
     const kind = getElement('link-kind', HTMLSelectElement);
     const add = getElement('add-link', HTMLButtonElement);
@@ -42,7 +44,8 @@ export function connectRelationshipEditor(openTicket: (key: string) => void) {
                     links = links.filter((other) => other !== link);
                     input.setCustomValidity('');
                     render();
-                    input.focus();
+                    if (fields.open) input.focus();
+                    else summary.focus();
                 });
                 row.append(open, remove);
                 return row;
@@ -51,6 +54,7 @@ export function connectRelationshipEditor(openTicket: (key: string) => void) {
     }
 
     function inputError(message: string) {
+        fields.open = true;
         input.setCustomValidity(message);
         return input.reportValidity();
     }

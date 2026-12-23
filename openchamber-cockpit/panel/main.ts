@@ -49,23 +49,33 @@ const ticketHeading = getElement('ticket-heading', HTMLElement);
 const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
 const notesSection = getElement('ticket-notes-section', HTMLDetailsElement);
+const notesPreview = getElement('ticket-notes-preview', HTMLElement);
+const notesCount = getElement('ticket-notes-count', HTMLElement);
 const laneSelect = getElement('ticket-lane', HTMLSelectElement);
 const laneField = getElement('ticket-lane-field', HTMLElement);
 const sprintField = getElement('ticket-sprint-field', HTMLElement);
 const sprintSelect = getElement('ticket-sprint', HTMLSelectElement);
 const clearSprint = getElement('clear-ticket-sprint', HTMLButtonElement);
-const sprintHelp = getElement('sprint-assignment-help', HTMLElement);
+const sprintMembership = getElement('ticket-sprint-membership', HTMLElement);
+const sprintHeading = getElement('sprint-membership-heading', HTMLElement);
+const sprintLabel = getElement('ticket-sprint-label', HTMLElement);
 const pastSprints = getElement('past-sprints', HTMLElement);
 const ticketStatus = getElement('ticket-status', HTMLElement);
+const ticketDetailsHeading = getElement('ticket-details-heading', HTMLElement);
 const relationships = getElement('ticket-relationships', HTMLElement);
+const relationshipFields = getElement('relationship-fields', HTMLDetailsElement);
 const resolved = getElement('ticket-resolved', HTMLSelectElement);
 const priority = getElement('ticket-priority', HTMLSelectElement);
 const archived = getElement('ticket-archived', HTMLInputElement);
+const archiveField = getElement('ticket-archive-field', HTMLLabelElement);
+const archiveLabel = getElement('ticket-archive-label', HTMLElement);
 const activity = getElement('ticket-activity', HTMLDetailsElement);
 const events = getElement('ticket-events', HTMLOListElement);
 const ticketError = getElement('ticket-error', HTMLElement);
 const saveButton = getElement('save-ticket', HTMLButtonElement);
 const cancelButton = getElement('cancel-ticket', HTMLButtonElement);
+const closeTicketButton = getElement('close-ticket', HTMLButtonElement);
+const saveActions = getElement('ticket-save-actions', HTMLElement);
 const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
 const exportTicketButton = getElement('export-ticket', HTMLButtonElement);
@@ -444,15 +454,30 @@ function draftSignature() {
     return JSON.stringify([readDraft(), resolved.value, archived.checked]);
 }
 
+function hasTicketEdits() {
+    return (
+        originalDraft !== draftSignature() ||
+        tagEditor.hasPending() ||
+        sourceEditor.hasPending() ||
+        relationshipEditor.hasPending()
+    );
+}
+
+function showSaveActions() {
+    saveActions.hidden = Boolean(editedTicket) && !hasTicketEdits() && reloadButton.hidden;
+}
+
+function showNotesPreview() {
+    const lines = notes.value.trim().split(/\r?\n/);
+    const firstLine = lines[0];
+    notesPreview.textContent = editedTicket && firstLine ? ` · ${firstLine}` : '';
+    notesCount.textContent =
+        editedTicket && firstLine ? `${lines.length} ${lines.length === 1 ? 'line' : 'lines'}` : '';
+}
+
 function canLeaveTicket() {
     if (cancelButton.disabled) return false;
-    if (
-        originalDraft === draftSignature() &&
-        !tagEditor.hasPending() &&
-        !sourceEditor.hasPending() &&
-        !relationshipEditor.hasPending() &&
-        !commentEditor.hasPending()
-    ) {
+    if (!hasTicketEdits() && !commentEditor.hasPending()) {
         return true;
     }
     showError(ticketError, 'Save or cancel your changes before opening the linked ticket.');
@@ -466,9 +491,11 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     title.value = fields?.title ?? '';
     notes.value = fields?.body_md ?? '';
     notesSection.open = !ticket;
+    showNotesPreview();
     sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
     relationships.hidden = !ticket;
     relationshipEditor.set(ticket?.links ?? [], ticket?.key);
+    relationshipFields.open = false;
     showChats(ticket?.sessions ?? []);
     commentEditor.set(ticket?.key, ticket);
     priority.value = String(fields?.priority_rank ?? '');
@@ -497,16 +524,22 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     originalSprintValue = String(currentSprintId ?? '');
     sprintSelect.value = originalSprintValue;
     sprintField.hidden = available.length === 0;
+    sprintMembership.hidden = available.length === 0;
+    sprintHeading.hidden = !ticket;
+    sprintLabel.textContent = ticket ? 'Current sprint' : 'Sprint';
     clearSprint.disabled = !sprintSelect.value;
-    sprintHelp.hidden = !ticket || available.length === 0;
     const otherSprints = ticket?.sprints.filter(({ id }) => id !== currentSprintId) ?? [];
     pastSprints.hidden = otherSprints.length === 0;
     pastSprints.textContent = `Other sprint memberships: ${otherSprints.map(({ name }) => name).join(', ')}`;
-    ticketHeading.textContent = ticket ? `Edit ${ticket.key}` : 'New ticket';
+    ticketHeading.textContent = ticket?.key ?? 'New ticket';
     dialog.dataset.editing = String(Boolean(ticket));
+    ticketDetailsHeading.hidden = !ticket;
+    closeTicketButton.hidden = !ticket;
+    archiveField.hidden = !ticket;
     ticketStatus.hidden = !ticket;
     resolved.value = ticket?.resolved ? 'resolved' : 'open';
     archived.checked = ticket?.archived ?? false;
+    archiveLabel.textContent = archived.checked ? 'Restore item' : 'Archive item';
     activity.hidden = !ticket;
     activity.open = false;
     events.replaceChildren(
@@ -536,8 +569,8 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     reloadButton.hidden = true;
     saveButton.textContent = ticket ? 'Save changes' : 'Create ticket';
     saveButton.disabled = false;
-    exportTicketButton.hidden = !ticket;
     originalDraft = ticket ? draftSignature() : undefined;
+    showSaveActions();
 }
 
 async function openTicket(key: string, fromRelationship = false) {
@@ -566,7 +599,7 @@ async function openTicket(key: string, fromRelationship = false) {
             }
             populateEditor(ticket);
             if (!dialog.open) dialog.showModal();
-            title.focus();
+            closeTicketButton.focus();
         }
     } catch (error) {
         if (currentRequest === detailRequest) {
@@ -650,6 +683,16 @@ findKey.addEventListener('keydown', (event) => {
     }
 });
 cancelButton.addEventListener('click', () => dialog.close());
+closeTicketButton.addEventListener('click', () => {
+    if (!cancelButton.disabled) dialog.close();
+});
+archived.addEventListener('change', () => {
+    archiveLabel.textContent = archived.checked ? 'Restore item' : 'Archive item';
+});
+notes.addEventListener('input', showNotesPreview);
+form.addEventListener('input', showSaveActions);
+form.addEventListener('change', showSaveActions);
+form.addEventListener('click', showSaveActions);
 checkButton.addEventListener('click', () => {
     if (!sourceEditor.applyPending()) return;
     setRecoveredDraft(readDraft());
@@ -670,6 +713,7 @@ reloadButton.addEventListener('click', async () => {
     cancelButton.disabled = true;
     reloadButton.disabled = true;
     inputs.disabled = true;
+    commentEditor.setBusy(true);
     try {
         populateEditor(await request<TaskTicket>('GET', ticketPath(editedTicket.key)));
         title.focus();
@@ -679,6 +723,7 @@ reloadButton.addEventListener('click', async () => {
         cancelButton.disabled = false;
         reloadButton.disabled = false;
         inputs.disabled = false;
+        commentEditor.setBusy(false);
     }
 });
 dialog.addEventListener('cancel', (event) => {
@@ -701,6 +746,7 @@ async function saveTicket() {
     saveButton.disabled = true;
     cancelButton.disabled = true;
     inputs.disabled = true;
+    commentEditor.setBusy(true);
     try {
         if (editedTicket) {
             await request<TaskTicket>('PATCH', ticketPath(editedTicket.key), {
@@ -744,6 +790,8 @@ async function saveTicket() {
         saveButton.disabled = !checkButton.hidden || !reloadButton.hidden;
         cancelButton.disabled = false;
         inputs.disabled = false;
+        commentEditor.setBusy(false);
+        showSaveActions();
     }
 }
 

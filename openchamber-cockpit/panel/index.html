@@ -54,12 +54,25 @@
 
     <dialog id="ticket-dialog" aria-labelledby="ticket-heading">
         <form id="ticket-form">
-            <h2 id="ticket-heading">New ticket</h2>
             <fieldset id="ticket-inputs" class="editor-fields">
-                <label>Title <input id="ticket-title" name="title" maxlength="200" required autofocus></label>
+                <header class="ticket-header">
+                    <div class="ticket-header-top">
+                        <h2 id="ticket-heading">New ticket</h2>
+                        <label class="archive-toggle" id="ticket-archive-field" hidden>
+                            <input id="ticket-archived" type="checkbox">
+                            <span id="ticket-archive-label">Archive item</span>
+                        </label>
+                        <button type="button" id="close-ticket" aria-label="Close ticket" hidden>×</button>
+                    </div>
+                    <label>
+                        <span class="ticket-title-label">Title</span>
+                        <input id="ticket-title" name="title" maxlength="200" required autofocus>
+                    </label>
+                    <button type="button" id="jump-to-approval" class="text-control" hidden>Comment awaiting approval ↓</button>
+                </header>
                 <div class="ticket-fields">
                     <div class="ticket-body">
-                        <section aria-labelledby="linked-work-heading">
+                        <section class="linked-work" aria-labelledby="linked-work-heading">
                             <h3 id="linked-work-heading">Linked work</h3>
                             <ul id="ticket-sources" class="ticket-sources" hidden></ul>
                             <details id="source-fields">
@@ -74,38 +87,31 @@
                             </details>
                         </section>
                         <details id="ticket-notes-section">
-                            <summary>Notes</summary>
+                            <summary>Notes<span id="ticket-notes-preview"></span><span id="ticket-notes-count"></span></summary>
                             <textarea id="ticket-notes" name="body_md" aria-label="Notes" maxlength="8000" rows="4"></textarea>
                         </details>
                         <fieldset id="ticket-comments" class="comment-editor" hidden>
                             <h3>Comments</h3>
                             <div id="comment-list"></div>
-                            <label><span id="comment-label">Comment</span><textarea id="comment-body" maxlength="8000" rows="3"></textarea></label>
-                            <div class="actions">
-                                <button type="button" id="post-comment">Post comment</button>
-                                <button type="button" id="cancel-comment" hidden>Cancel comment edit</button>
-                                <button type="button" id="refresh-comments" hidden>Reload comments</button>
-                            </div>
-                            <p id="comment-error" class="error" role="alert" hidden></p>
                         </fieldset>
+                        <details id="ticket-activity" class="activity" hidden>
+                            <summary>Activity history</summary>
+                            <ol id="ticket-events"></ol>
+                            <button type="button" id="export-ticket" aria-label="Export saved ticket">Export ticket</button>
+                        </details>
                     </div>
                     <div class="ticket-details">
+                        <h3 id="ticket-details-heading" hidden>Details</h3>
                         <div id="ticket-lane-field" hidden>
-                            <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
+                            <label>Status <select id="ticket-lane" name="lane_id"></select></label>
                         </div>
-                        <div class="ticket-sprint" id="ticket-sprint-field" hidden>
-                            <label>Sprint <select id="ticket-sprint"></select></label>
-                            <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>
-                        </div>
-                        <p class="past-sprints" id="sprint-assignment-help" hidden>Adding a sprint keeps prior memberships.</p>
                         <div class="ticket-status" id="ticket-status" hidden>
-                            <label>Status
+                            <label>State
                                 <select id="ticket-resolved">
                                     <option value="open">Open</option>
                                     <option value="resolved">Resolved</option>
                                 </select>
                             </label>
-                            <label class="archive-toggle"><input id="ticket-archived" type="checkbox"> Archived</label>
                         </div>
                         <label>Priority <select id="ticket-priority"><option value="">No priority</option></select></label>
                         <div class="tag-editor">
@@ -115,6 +121,14 @@
                             </div>
                             <div id="tag-chips" class="tag-chips"></div>
                         </div>
+                        <section class="ticket-sprints" id="ticket-sprint-membership">
+                            <h3 id="sprint-membership-heading" hidden>Sprint membership</h3>
+                            <div class="ticket-sprint" id="ticket-sprint-field" hidden>
+                                <label><span id="ticket-sprint-label">Sprint</span> <select id="ticket-sprint"></select></label>
+                                <button type="button" id="clear-ticket-sprint" aria-label="Clear sprint">Clear</button>
+                            </div>
+                            <p class="past-sprints" id="past-sprints" hidden></p>
+                        </section>
                         <section id="linked-chats" class="relationships" aria-labelledby="linked-chats-heading" hidden>
                             <h3 id="linked-chats-heading">Linked chats</h3>
                             <ul id="ticket-sessions" class="ticket-links"></ul>
@@ -123,27 +137,35 @@
                         <section id="ticket-relationships" class="relationships" aria-labelledby="relationships-heading" hidden>
                             <h3 id="relationships-heading">Relationships</h3>
                             <ul id="ticket-links" class="ticket-links" hidden></ul>
-                            <label>Relationship <select id="link-kind"></select></label>
-                            <div class="tag-entry">
-                                <label>Related ticket key <input id="link-key" placeholder="CPK:42" maxlength="28" autocomplete="off"></label>
-                                <button type="button" id="add-link">Add</button>
-                            </div>
+                            <details id="relationship-fields">
+                                <summary id="relationship-summary">Add relationship</summary>
+                                <label>Relationship <select id="link-kind"></select></label>
+                                <div class="tag-entry">
+                                    <label>Related ticket key <input id="link-key" placeholder="CPK:42" maxlength="28" autocomplete="off"></label>
+                                    <button type="button" id="add-link">Add</button>
+                                </div>
+                            </details>
                         </section>
                     </div>
                 </div>
-                <p class="past-sprints" id="past-sprints" hidden></p>
             </fieldset>
-            <details id="ticket-activity" class="activity" hidden>
-                <summary>Recent activity</summary>
-                <ol id="ticket-events"></ol>
-            </details>
             <p class="error" id="ticket-error" role="alert" hidden></p>
-            <footer class="actions">
-                <button type="button" id="export-ticket" aria-label="Export saved ticket" hidden>Export</button>
-                <button type="button" id="cancel-ticket">Cancel</button>
-                <button type="button" id="check-board" hidden>Check board</button>
-                <button type="button" id="reload-ticket" hidden>Load latest</button>
-                <button type="button" class="primary" id="save-ticket">Create ticket</button>
+            <footer class="ticket-footer">
+                <fieldset id="comment-composer" hidden>
+                    <label><span id="comment-label" class="visually-hidden">Comment</span><textarea id="comment-body" maxlength="8000" rows="1" placeholder="Write a comment…"></textarea></label>
+                    <div class="actions">
+                        <button type="button" id="post-comment">Post comment</button>
+                        <button type="button" id="cancel-comment" hidden>Cancel comment edit</button>
+                        <button type="button" id="refresh-comments" hidden>Reload comments</button>
+                    </div>
+                    <p id="comment-error" class="error" role="alert" hidden></p>
+                </fieldset>
+                <div id="ticket-save-actions" class="actions">
+                    <button type="button" id="cancel-ticket">Cancel</button>
+                    <button type="button" id="check-board" hidden>Check board</button>
+                    <button type="button" id="reload-ticket" hidden>Load latest</button>
+                    <button type="button" class="primary" id="save-ticket">Create ticket</button>
+                </div>
             </footer>
         </form>
     </dialog>
