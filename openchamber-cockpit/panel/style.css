@@ -30,7 +30,7 @@ button, input, select, textarea { font: inherit; }
 
 h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
 .summary { color: var(--oc-muted, #adab9d); margin: 5px 0 0; }
-.board-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; font-size: .9rem; }
+.board-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; font-size: .96rem; }
 .text-control {
     border: 0;
     padding: 0;
@@ -39,13 +39,13 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     color: var(--oc-primary-text, #f0bc9c);
 }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.board-header .actions { align-items: center; font-size: .82rem; }
+.board-header .actions { align-items: center; font-size: .93rem; }
 .board-header .actions > button, .board-header .actions > select, .find-ticket input {
     height: 30px;
     padding-block: 0;
 }
 .find-ticket { position: relative; }
-.find-ticket input { width: 106px; padding-inline: 26px 5px; }
+.find-ticket input { width: 114px; padding-inline: 26px 5px; }
 .find-ticket input::placeholder { color: var(--oc-muted, #adab9d); opacity: 1; }
 .find-ticket input::-webkit-search-cancel-button { display: none; }
 .find-ticket button {
@@ -107,7 +107,7 @@ button:disabled { opacity: .55; cursor: default; }
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: .93rem;
+    font-size: 1rem;
     margin: 2px 3px 10px;
     overflow-wrap: anywhere;
 }
@@ -132,7 +132,7 @@ button:disabled { opacity: .55; cursor: default; }
 
 .lane-count, .lane-empty {
     color: var(--oc-muted, #adab9d);
-    font-size: .8rem;
+    font-size: .86rem;
     font-weight: 400;
 }
 
@@ -149,7 +149,7 @@ button:disabled { opacity: .55; cursor: default; }
 
 .ticket-key {
     color: var(--oc-info-text, #b5c5dc);
-    font: .8rem var(--oc-mono, monospace);
+    font: .86rem var(--oc-mono, monospace);
 }
 
 .ticket-card-header, .ticket-title-row {
@@ -160,16 +160,16 @@ button:disabled { opacity: .55; cursor: default; }
 }
 .ticket-card-header {
     color: var(--oc-muted, #adab9d);
-    font-size: .72rem;
+    font-size: .8rem;
 }
-.ticket-title { min-width: 0; font-size: .93rem; font-weight: 650; }
+.ticket-title { min-width: 0; font-size: 1rem; font-weight: 650; }
 .ticket-chevron { flex: none; color: var(--oc-muted, #adab9d); font-size: 1rem; line-height: 1; }
 .ticket-meta {
     color: var(--oc-muted, #adab9d);
     display: flex;
     flex-wrap: wrap;
     gap: 0 5px;
-    font-size: .77rem;
+    font-size: .86rem;
 }
 .ticket-meta [aria-hidden] { margin-inline-end: 5px; color: var(--oc-muted, #adab9d); }
 .ticket-meta:has(> :nth-child(4)) [aria-hidden] { display: none; }
@@ -180,7 +180,7 @@ button:disabled { opacity: .55; cursor: default; }
     border: 1px solid color-mix(in srgb, var(--oc-warning-text, #eec479) 18%, var(--oc-border, #383730));
     border-radius: 4px;
     color: var(--oc-fg, #efede6);
-    font-size: .76rem;
+    font-size: .83rem;
     padding: 1px 5px;
 }
 .ticket-chip.sprint {
@@ -189,7 +189,11 @@ button:disabled { opacity: .55; cursor: default; }
     color: var(--oc-primary-text, #f0bc9c);
 }
 .ticket-button { display: grid; gap: 4px; width: 100%; padding: 0; border: 0; text-align: start; container-type: inline-size; }
-@container (max-width: 230px) {
+@container (max-width: 248px) {
+    .ticket-meta:has(> :nth-child(3)) { column-gap: 7px; }
+    .ticket-meta:has(> :nth-child(3)) [aria-hidden] { display: none; }
+}
+@container (max-width: 210px) {
     .ticket-meta { column-gap: 7px; }
     .ticket-meta [aria-hidden] { display: none; }
 }
@@ -197,7 +201,7 @@ button:disabled { opacity: .55; cursor: default; }
 .ticket:focus-within, .ticket:hover { border-color: var(--oc-focus, #d38e65); }
 .archive {
     color: var(--oc-muted, #adab9d);
-    font-size: .8rem;
+    font-size: .86rem;
     border-top: 1px solid var(--oc-border, #383730);
     margin-top: 10px;
     padding-top: 7px;
@@ -632,6 +636,8 @@ textarea { resize: vertical; }
 
 @media (max-width: 460px) {
     main { padding: 15px 12px; }
+    .board-header .actions { column-gap: 5px; }
+    .board-header .actions > button { padding-inline: 9px; }
     .board { grid-template-columns: 1fr; }
     .lane { min-height: auto; }
     .ticket-fields { grid-template-columns: 1fr; }
