@@ -76,6 +76,17 @@
                             <summary>Notes</summary>
                             <textarea id="ticket-notes" name="body_md" aria-label="Notes" maxlength="8000" rows="4"></textarea>
                         </details>
+                        <fieldset id="ticket-comments" class="comment-editor" hidden>
+                            <h3>Comments</h3>
+                            <div id="comment-list"></div>
+                            <label><span id="comment-label">Comment</span><textarea id="comment-body" maxlength="8000" rows="3"></textarea></label>
+                            <div class="actions">
+                                <button type="button" id="post-comment">Post comment</button>
+                                <button type="button" id="cancel-comment" hidden>Cancel comment edit</button>
+                                <button type="button" id="refresh-comments" hidden>Reload comments</button>
+                            </div>
+                            <p id="comment-error" class="error" role="alert" hidden></p>
+                        </fieldset>
                     </div>
                     <div class="ticket-details">
                         <label>Lane <select id="ticket-lane" name="lane_id"></select></label>

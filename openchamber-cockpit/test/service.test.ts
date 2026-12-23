@@ -51,6 +51,7 @@ test('the loopback service authenticates and commits only valid tickets', async 
             sprint_ids: [],
             tags: [],
             priority_rank: null,
+            approval_needed: false,
         },
     ]);
 

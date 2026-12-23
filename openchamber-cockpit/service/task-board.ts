@@ -8,11 +8,13 @@ import type {
     TaskCard,
     TaskTicket,
     TicketActivity,
+    TicketComments,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
+import { prepareTicketComments } from './ticket-comments.ts';
 import { prepareTicketLinks } from './ticket-links.ts';
 import { prepareTicketSessions } from './ticket-sessions.ts';
 import { prepareTicketSources } from './ticket-sources.ts';
@@ -26,6 +28,7 @@ const MIGRATIONS = [
     'ticket-sources.sql',
     'ticket-links.sql',
     'ticket-sessions.sql',
+    'ticket-comments.sql',
 ];
 
 function transact<T>(
@@ -75,7 +78,14 @@ function priorityRank(value: unknown): PriorityRank | null {
 }
 
 function taskCard(
-    { key, title, lane_id, resolved, priority_rank }: Record<string, SQLOutputValue>,
+    {
+        key,
+        title,
+        lane_id,
+        resolved,
+        priority_rank,
+        approval_needed,
+    }: Record<string, SQLOutputValue>,
     tags: Tag[],
 ): TaskCard {
     return {
@@ -85,6 +95,7 @@ function taskCard(
         resolved: resolved === 1,
         tags,
         priority_rank: priority_rank as PriorityRank | null,
+        approval_needed: approval_needed === 1,
     };
 }
 
@@ -117,13 +128,17 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const sources = prepareTicketSources(database);
     const links = prepareTicketLinks(database);
     const sessions = prepareTicketSessions(database);
+    const comments = prepareTicketComments(database);
+    const awaitingApproval = `EXISTS (
+        SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
+    ) AS approval_needed`;
     const readRevision = database.prepare(
         'SELECT task_board_revision AS revision FROM app_state WHERE id = 1',
     );
     const readLanes = database.prepare('SELECT id, name FROM task_board_lanes ORDER BY position');
     const readTickets = database.prepare(`
         SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
-            tickets.resolved_at IS NOT NULL AS resolved
+            tickets.resolved_at IS NOT NULL AS resolved, ${awaitingApproval}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NULL
@@ -131,7 +146,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     `);
     const readArchived = database.prepare(`
         SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
-            tickets.resolved_at IS NOT NULL AS resolved
+            tickets.resolved_at IS NOT NULL AS resolved, ${awaitingApproval}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
@@ -139,8 +154,9 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     `);
     const readTicket = database.prepare(`
         SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank, placement.priority_rank,
-            tickets.body_md, tickets.row_version, tickets.resolved_at IS NOT NULL AS resolved,
-            placement.archived_at IS NOT NULL AS archived
+            tickets.body_md, tickets.row_version, tickets.detail_revision,
+            tickets.resolved_at IS NOT NULL AS resolved,
+            placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.ticket_id = ?
@@ -188,6 +204,9 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         UPDATE tickets SET row_version = row_version + 1, detail_revision = detail_revision + 1
         WHERE id = ?
     `);
+    const bumpDetail = database.prepare(
+        'UPDATE tickets SET detail_revision = detail_revision + 1 WHERE id = ?',
+    );
 
     function replaceLinks(id: number, requested: unknown) {
         const affected = links.replace(id, requested);
@@ -204,6 +223,20 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return ticket;
     }
 
+    function commentSnapshot(id: number, ticket = requireTask(id)): TicketComments {
+        return {
+            detail_revision: ticket.detail_revision as number,
+            comments: comments.forTicket(id),
+        };
+    }
+
+    function noteCommentChange(id: number, prior: Record<string, SQLOutputValue>) {
+        bumpDetail.run(id);
+        const current = requireTask(id);
+        if (current.approval_needed !== prior.approval_needed) bumpRevision.run();
+        return current;
+    }
+
     function detail(id: number, ticket = requireTask(id)): TaskTicket {
         return {
             ...taskCard(ticket, tags.forTicket(id)),
@@ -214,6 +247,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             sources: sources.forTicket(id),
             links: links.forTicket(id),
             sessions: sessions.forTicket(id),
+            ...commentSnapshot(id, ticket),
             activity: readActivity.all(id).map((event) => ({
                 id: event.id as number,
                 kind: event.kind as TicketActivity['kind'],
@@ -326,6 +360,23 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         getTicket(key: string): TaskTicket {
             const id = ticketId(key);
             return transact(database, 'BEGIN', () => detail(id));
+        },
+        commentAction(key: string, input: Record<string, unknown>): TicketComments {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                const prior = requireTask(id);
+                const changed = comments.humanAction(id, input);
+                return commentSnapshot(id, changed ? noteCommentChange(id, prior) : prior);
+            });
+        },
+        draftComment(key: string, author: string, input: Record<string, unknown>) {
+            const id = ticketId(key);
+            return transact(database, 'BEGIN IMMEDIATE', () => {
+                const prior = requireTask(id);
+                const result = comments.draft(id, author, input);
+                if (result.changed) noteCommentChange(id, prior);
+                return result.comment;
+            });
         },
         updateTicket(key: string, changes: Record<string, unknown>): TaskTicket {
             const id = ticketId(key);

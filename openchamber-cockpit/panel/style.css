@@ -205,6 +205,14 @@ form footer { justify-content: flex-end; }
 .related-ticket { flex: 1; min-width: 0; }
 .relationships { display: grid; gap: 5px; min-width: 0; }
 .source-meta { color: var(--oc-muted, #adab9d); font-size: .82rem; }
+.comment-editor { border: 0; margin: 0; padding: 0; min-width: 0; }
+.comment-editor:not([hidden]), .ticket-comment, .pending-comment { display: grid; gap: 6px; }
+.ticket-comment { margin-block-end: 8px; padding-block-end: 8px; border-bottom: 1px solid var(--oc-border, #383730); }
+.ticket-comment > button { justify-self: start; }
+.comment-meta { color: var(--oc-muted, #adab9d); font-size: .82rem; }
+.comment-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending-comment { padding: 6px 8px; border-inline-start: 2px solid var(--oc-warning, #eec479); }
+.pending-comment h4 { margin: 0; }
 .ticket-details, .ticket-status:not([hidden]) { display: grid; align-content: start; gap: 10px; }
 .archive-toggle { display: flex; align-items: center; gap: 6px; }
 .archive-toggle input { width: auto; }

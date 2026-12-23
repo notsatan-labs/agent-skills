@@ -55,6 +55,7 @@ export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token
             const url = new URL(target, 'http://127.0.0.1');
             const path = url.pathname;
             const ticket = /^\/tickets\/([^/]+)$/.exec(path);
+            const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
             if (request.method === 'GET' && path === '/health') {
@@ -74,6 +75,12 @@ export function createBoardServer(board: ReturnType<typeof openTaskBoard>, token
                 );
             } else if (request.method === 'POST' && path === '/tickets') {
                 respond(response, 201, board.createTicket(await readTicket(request)));
+            } else if (request.method === 'POST' && comments) {
+                respond(
+                    response,
+                    200,
+                    board.commentAction(decodeURIComponent(comments[1]), await readTicket(request)),
+                );
             } else if (request.method === 'GET' && ticket) {
                 respond(response, 200, board.getTicket(decodeURIComponent(ticket[1])));
             } else if (request.method === 'PATCH' && ticket) {

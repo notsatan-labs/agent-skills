@@ -8,11 +8,13 @@ import {
     type TaskBoardSnapshot,
     type TaskLane,
     type TaskTicket,
+    type TicketComments,
     type TicketLinkInput,
     type TicketSession,
     type TicketSource,
 } from '../contracts.ts';
 import { connectChatEditor } from './chat-editor.ts';
+import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectSourceEditor } from './source-editor.ts';
@@ -71,6 +73,11 @@ const relationshipEditor = connectRelationshipEditor((key) => {
     if (canLeaveTicket()) void openTicket(key, true);
 });
 const chatEditor = connectChatEditor(host, canLeaveTicket, sourceEditor.addCaptured);
+const commentEditor = connectCommentEditor(
+    (key, input) => request<TicketComments>('POST', `${ticketPath(key)}/comments`, input),
+    (key) => request<TicketComments>('GET', ticketPath(key)),
+    () => void refreshBoard(),
+);
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
     priority.add(new Option(label, rank));
@@ -177,6 +184,7 @@ function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement 
         chips.unshift({ name: sprint.name, isSprint: true });
     }
     if (ticket.resolved) chips.unshift({ name: 'Resolved', isSprint: false });
+    if (ticket.approval_needed) chips.unshift({ name: 'Approval needed', isSprint: false });
     for (const { name, isSprint } of chips) {
         const chip = document.createElement('span');
         chip.className = isSprint ? 'ticket-chip sprint' : 'ticket-chip';
@@ -440,7 +448,8 @@ function canLeaveTicket() {
         originalDraft === draftSignature() &&
         !tagEditor.hasPending() &&
         !sourceEditor.hasPending() &&
-        !relationshipEditor.hasPending()
+        !relationshipEditor.hasPending() &&
+        !commentEditor.hasPending()
     ) {
         return true;
     }
@@ -458,6 +467,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
     relationshipEditor.set(ticket?.links ?? draft?.links ?? [], ticket?.key);
     chatEditor.set(ticket?.sessions ?? draft?.sessions ?? []);
+    commentEditor.set(ticket?.key, ticket);
     priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
     laneSelect.replaceChildren(
@@ -632,6 +642,8 @@ discardButton.addEventListener('click', () => {
 });
 reloadButton.addEventListener('click', async () => {
     if (!editedTicket || cancelButton.disabled) return;
+    if (commentEditor.hasPending())
+        return showError(ticketError, 'Post or clear your comment draft first.');
     ++detailRequest;
     cancelButton.disabled = true;
     reloadButton.disabled = true;
@@ -652,8 +664,10 @@ dialog.addEventListener('cancel', (event) => {
 });
 
 async function saveTicket() {
+    if (saveButton.disabled) return;
+    if (commentEditor.hasPending())
+        return showError(ticketError, 'Post or clear your comment draft first.');
     if (
-        saveButton.disabled ||
         !sourceEditor.applyPending() ||
         !relationshipEditor.applyPending() ||
         !form.reportValidity() ||

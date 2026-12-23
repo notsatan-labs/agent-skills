@@ -38,6 +38,7 @@ test('a Task ticket and its creation event survive reopening the database', () =
                     sprint_ids: [],
                     tags: [],
                     priority_rank: null,
+                    approval_needed: false,
                 },
             ]);
         } finally {

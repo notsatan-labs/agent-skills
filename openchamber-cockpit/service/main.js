@@ -264,6 +264,126 @@ function prepareTagStore(database) {
   };
 }
 
+// service/ticket-comments.ts
+import { randomUUID } from "node:crypto";
+function commentBody(value) {
+  if (typeof value !== "string" || !value.trim() || value.length > 8e3 || value.includes("\0")) {
+    throw new TaskBoardError("Enter a comment of 1 to 8,000 characters.");
+  }
+  return value;
+}
+function commentRow(row) {
+  return {
+    id: row.id,
+    author: row.author,
+    body_md: row.body_md,
+    pending_body_md: row.pending_body_md,
+    pending_token: row.pending_token,
+    approved_by: row.approved_by,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  };
+}
+function changedDraft(row) {
+  if (!row) throw new Error("SQLite did not return the comment draft.");
+  return { changed: true, comment: commentRow(row) };
+}
+function prepareTicketComments(database) {
+  const all = database.prepare("SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY id");
+  const find = database.prepare("SELECT * FROM ticket_comments WHERE ticket_id = ? AND id = ?");
+  const post = database.prepare(`
+        INSERT INTO ticket_comments (ticket_id, author, body_md) VALUES (?, 'human', ?)
+    `);
+  const edit = database.prepare("UPDATE ticket_comments SET body_md = ? WHERE id = ?");
+  const insertDraft = database.prepare(`
+        INSERT INTO ticket_comments (ticket_id, author, pending_body_md, pending_token)
+        VALUES (?, ?, ?, ?) RETURNING *
+    `);
+  const replaceDraft = database.prepare(`
+        UPDATE ticket_comments SET pending_body_md = ?, pending_token = ? WHERE id = ? RETURNING *
+    `);
+  const approve = database.prepare(`
+        UPDATE ticket_comments
+        SET body_md = pending_body_md, pending_body_md = NULL, pending_token = NULL, approved_by = 'human'
+        WHERE id = ?
+    `);
+  const discard = database.prepare(`
+        UPDATE ticket_comments SET pending_body_md = NULL, pending_token = NULL WHERE id = ?
+    `);
+  const remove = database.prepare("DELETE FROM ticket_comments WHERE id = ?");
+  function requireComment(ticket, id) {
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
+      throw new TaskBoardError("Choose a comment.");
+    }
+    const row = find.get(ticket, id);
+    if (!row) throw new TaskBoardError("Comment not found.", 404);
+    return commentRow(row);
+  }
+  function dismissPending(comment) {
+    if (comment.body_md === null) remove.run(comment.id);
+    else discard.run(comment.id);
+  }
+  return {
+    forTicket: (ticket) => all.all(ticket).map(commentRow),
+    draft(ticket, author, input) {
+      if (!/^ses_[a-z0-9_-]{1,120}$/i.test(author)) {
+        throw new TaskBoardError("A known agent chat is required.", 403);
+      }
+      const body = commentBody(input.body_md);
+      const id = input.comment_id;
+      if (id === void 0) {
+        return changedDraft(insertDraft.get(ticket, author, body, randomUUID()));
+      }
+      const previous = requireComment(ticket, id);
+      if (previous.author !== author) {
+        throw new TaskBoardError(
+          "Agents can only draft changes to their own comments.",
+          403
+        );
+      }
+      if (previous.pending_body_md === body || previous.pending_body_md === null && previous.body_md === body) {
+        return { changed: false, comment: previous };
+      }
+      return changedDraft(replaceDraft.get(body, randomUUID(), previous.id));
+    },
+    humanAction(ticket, input) {
+      if (input.action === "post") {
+        post.run(ticket, commentBody(input.body_md));
+        return true;
+      }
+      const comment = requireComment(ticket, input.comment_id);
+      if (input.action === "edit") {
+        if (comment.author !== "human") {
+          throw new TaskBoardError("Only your own comments can be edited directly.", 403);
+        }
+        if (input.expected_body_md !== comment.body_md) {
+          throw new TaskBoardError("This comment changed since it was opened.", 409);
+        }
+        const body = commentBody(input.body_md);
+        if (body === comment.body_md) return false;
+        edit.run(body, comment.id);
+        return true;
+      }
+      if (input.action !== "approve" && input.action !== "decline" && input.action !== "rewrite") {
+        throw new TaskBoardError("Choose a comment action.");
+      }
+      if (!comment.pending_token || input.pending_token !== comment.pending_token) {
+        throw new TaskBoardError(
+          "The pending draft has changed. Load the current draft.",
+          409
+        );
+      }
+      if (input.action === "approve") approve.run(comment.id);
+      else if (input.action === "decline") dismissPending(comment);
+      else {
+        post.run(ticket, commentBody(input.body_md));
+        dismissPending(comment);
+      }
+      return true;
+    }
+  };
+}
+
 // contracts.ts
 var SOURCE_LABELS = {
   jira: "Jira",
@@ -544,7 +664,8 @@ var MIGRATIONS = [
   "priority.sql",
   "ticket-sources.sql",
   "ticket-links.sql",
-  "ticket-sessions.sql"
+  "ticket-sessions.sql",
+  "ticket-comments.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -578,14 +699,22 @@ function priorityRank(value) {
   if (value === null || value === 1 || value === 2 || value === 3) return value;
   throw new TaskBoardError("Choose Low, Medium, High, or no priority.");
 }
-function taskCard({ key, title, lane_id, resolved, priority_rank }, tags) {
+function taskCard({
+  key,
+  title,
+  lane_id,
+  resolved,
+  priority_rank,
+  approval_needed
+}, tags) {
   return {
     key,
     title,
     lane_id,
     resolved: resolved === 1,
     tags,
-    priority_rank
+    priority_rank,
+    approval_needed: approval_needed === 1
   };
 }
 function requiredRow(row) {
@@ -615,13 +744,17 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const sources = prepareTicketSources(database);
   const links = prepareTicketLinks(database);
   const sessions = prepareTicketSessions(database);
+  const comments = prepareTicketComments(database);
+  const awaitingApproval = `EXISTS (
+        SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
+    ) AS approval_needed`;
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
   const readLanes = database.prepare("SELECT id, name FROM task_board_lanes ORDER BY position");
   const readTickets = database.prepare(`
         SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
-            tickets.resolved_at IS NOT NULL AS resolved
+            tickets.resolved_at IS NOT NULL AS resolved, ${awaitingApproval}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NULL
@@ -629,7 +762,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     `);
   const readArchived = database.prepare(`
         SELECT tickets.id, 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.priority_rank,
-            tickets.resolved_at IS NOT NULL AS resolved
+            tickets.resolved_at IS NOT NULL AS resolved, ${awaitingApproval}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
@@ -637,8 +770,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     `);
   const readTicket2 = database.prepare(`
         SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank, placement.priority_rank,
-            tickets.body_md, tickets.row_version, tickets.resolved_at IS NOT NULL AS resolved,
-            placement.archived_at IS NOT NULL AS archived
+            tickets.body_md, tickets.row_version, tickets.detail_revision,
+            tickets.resolved_at IS NOT NULL AS resolved,
+            placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.ticket_id = ?
@@ -686,6 +820,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         UPDATE tickets SET row_version = row_version + 1, detail_revision = detail_revision + 1
         WHERE id = ?
     `);
+  const bumpDetail = database.prepare(
+    "UPDATE tickets SET detail_revision = detail_revision + 1 WHERE id = ?"
+  );
   function replaceLinks(id, requested) {
     const affected = links.replace(id, requested);
     for (const other of affected) {
@@ -699,6 +836,18 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     if (!ticket) throw new TaskBoardError("Task ticket not found.", 404);
     return ticket;
   }
+  function commentSnapshot(id, ticket = requireTask(id)) {
+    return {
+      detail_revision: ticket.detail_revision,
+      comments: comments.forTicket(id)
+    };
+  }
+  function noteCommentChange(id, prior) {
+    bumpDetail.run(id);
+    const current = requireTask(id);
+    if (current.approval_needed !== prior.approval_needed) bumpRevision.run();
+    return current;
+  }
   function detail(id, ticket = requireTask(id)) {
     return {
       ...taskCard(ticket, tags.forTicket(id)),
@@ -709,6 +858,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       sources: sources.forTicket(id),
       links: links.forTicket(id),
       sessions: sessions.forTicket(id),
+      ...commentSnapshot(id, ticket),
       activity: readActivity.all(id).map((event) => ({
         id: event.id,
         kind: event.kind,
@@ -804,6 +954,23 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     getTicket(key) {
       const id = ticketId(key);
       return transact(database, "BEGIN", () => detail(id));
+    },
+    commentAction(key, input) {
+      const id = ticketId(key);
+      return transact(database, "BEGIN IMMEDIATE", () => {
+        const prior = requireTask(id);
+        const changed = comments.humanAction(id, input);
+        return commentSnapshot(id, changed ? noteCommentChange(id, prior) : prior);
+      });
+    },
+    draftComment(key, author, input) {
+      const id = ticketId(key);
+      return transact(database, "BEGIN IMMEDIATE", () => {
+        const prior = requireTask(id);
+        const result = comments.draft(id, author, input);
+        if (result.changed) noteCommentChange(id, prior);
+        return result.comment;
+      });
     },
     updateTicket(key, changes) {
       const id = ticketId(key);
@@ -943,6 +1110,7 @@ function createBoardServer(board, token) {
       const url = new URL(target, "http://127.0.0.1");
       const path = url.pathname;
       const ticket = /^\/tickets\/([^/]+)$/.exec(path);
+      const comments = /^\/tickets\/([^/]+)\/comments$/.exec(path);
       const lane = /^\/lanes\/([^/]+)$/.exec(path);
       const sprint = /^\/sprints\/(\d+)$/.exec(path);
       if (request.method === "GET" && path === "/health") {
@@ -962,6 +1130,12 @@ function createBoardServer(board, token) {
         );
       } else if (request.method === "POST" && path === "/tickets") {
         respond(response, 201, board.createTicket(await readTicket(request)));
+      } else if (request.method === "POST" && comments) {
+        respond(
+          response,
+          200,
+          board.commentAction(decodeURIComponent(comments[1]), await readTicket(request))
+        );
       } else if (request.method === "GET" && ticket) {
         respond(response, 200, board.getTicket(decodeURIComponent(ticket[1])));
       } else if (request.method === "PATCH" && ticket) {

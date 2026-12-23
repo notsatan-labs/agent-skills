@@ -48,6 +48,22 @@ export interface TicketSession {
     availability: 'available' | 'unavailable' | 'deleted';
 }
 
+export interface TicketComment {
+    id: number;
+    author: string;
+    body_md: string | null;
+    pending_body_md: string | null;
+    pending_token: string | null;
+    approved_by: string | null;
+    created_at: number;
+    updated_at: number | null;
+}
+
+export interface TicketComments {
+    detail_revision: number;
+    comments: TicketComment[];
+}
+
 export interface TaskCard {
     key: string;
     title: string;
@@ -55,6 +71,7 @@ export interface TaskCard {
     resolved: boolean;
     tags: Tag[];
     priority_rank: PriorityRank | null;
+    approval_needed: boolean;
 }
 
 export interface Sprint {
@@ -101,7 +118,7 @@ export interface TicketActivity {
     changed_fields: string[];
 }
 
-export interface TaskTicket extends TaskCard {
+export interface TaskTicket extends TaskCard, TicketComments {
     body_md: string;
     row_version: number;
     archived: boolean;
