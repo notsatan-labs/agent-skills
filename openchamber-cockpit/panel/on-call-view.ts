@@ -1,6 +1,7 @@
 import {
     type CoverageDisplay,
     type CoverageDisplayWindow,
+    type FleetSnapshot,
     type OnCallCard,
     type OnCallReport,
     type OnCallSnapshot,
@@ -9,6 +10,7 @@ import {
 } from '../contracts.ts';
 import { coverageClock, coverageHours } from './coverage-clock.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
+import { connectWorkerCards } from './worker-cards.ts';
 
 const BUCKETS = ['attention', 'backlog'] as const;
 const PAGE_SIZE = 25;
@@ -26,6 +28,7 @@ interface ReportPage {
 
 export function connectOnCallView(
     getCoverage: () => Promise<CoverageDisplay>,
+    getFleet: () => Promise<FleetSnapshot>,
     getReports: (bucket: ReportBucket, limit: number, cursor?: string) => Promise<OnCallSnapshot>,
     readReport: (key: string) => Promise<OnCallReport>,
     showReport: (report: OnCallReport, returnFocus: () => void) => void,
@@ -47,6 +50,7 @@ export function connectOnCallView(
     const clockLabel = getElement('coverage-clock-label', HTMLElement);
     const clockValue = getElement('coverage-clock-value', HTMLElement);
     const reports = getElement('on-call-reports', HTMLElement);
+    const workers = connectWorkerCards();
     let coverage: CoverageDisplayWindow | null = null;
     let coverageRequest = 0;
     let reportRequest = 0;
@@ -82,8 +86,15 @@ export function connectOnCallView(
     }
 
     function renderClock() {
-        if (!coverage || onCall.hidden) return;
-        const clock = coverageClock(coverage, Date.now());
+        if (onCall.hidden) return;
+        const now = Date.now();
+        const active = coverage?.shifts.find(
+            (shift) => shift.starts_at <= now && now < shift.ends_at,
+        );
+        workers.renderShift(active?.starts_at);
+        const clock = coverage
+            ? coverageClock(coverage, now)
+            : { elapsed: 0, label: '', value: 'Off shift' };
         elapsed?.setAttribute('stroke-dasharray', `${clock.elapsed} 1`);
         elapsed?.setAttribute('opacity', clock.elapsed > 0 ? '1' : '0');
         clockLabel.hidden = !clock.label;
@@ -276,10 +287,15 @@ export function connectOnCallView(
     async function refreshCoverage(activate = false) {
         const requested = ++coverageRequest;
         try {
-            const result = await getCoverage();
+            const [result, cards] = await Promise.all([
+                getCoverage(),
+                getFleet().catch(() => undefined),
+            ]);
             if (requested !== coverageRequest) return;
+            workers.setSnapshot(cards);
             const autoSelect = requested === 1 && document.activeElement === document.body;
             const next = result.window;
+            const showOnCall = Boolean(next) || workers.hasWorkers();
             if (next?.timezone !== coverage?.timezone && next) {
                 dateTime = new Intl.DateTimeFormat(undefined, {
                     timeZone: next.timezone,
@@ -293,19 +309,20 @@ export function connectOnCallView(
             }
             coverage = next;
             const focused = document.activeElement;
-            const returnFocus = !coverage && (nav.contains(focused) || onCall.contains(focused));
-            nav.hidden = !next;
-            refresh.hidden = !next;
-            tasks.setAttribute('role', next ? 'tabpanel' : 'region');
+            const returnFocus = !showOnCall && (nav.contains(focused) || onCall.contains(focused));
+            nav.hidden = !showOnCall;
+            refresh.hidden = !showOnCall;
+            tasks.setAttribute('role', showOnCall ? 'tabpanel' : 'region');
             const controls = updateCoverageControls(next);
-            if (!coverage) {
+            if (!showOnCall) {
                 showView(false);
                 if (returnFocus) taskHeading.focus();
                 await controls;
                 return;
             }
-            const hours = coverageHours(coverage);
-            summary.textContent = `${dateTime.format(coverage.starts_at)} → ${dateTime.format(coverage.ends_at)} · ${hours} · time zone: ${coverage.timezone}`;
+            summary.textContent = coverage
+                ? `${dateTime.format(coverage.starts_at)} → ${dateTime.format(coverage.ends_at)} · ${coverageHours(coverage)} · time zone: ${coverage.timezone}`
+                : 'No upcoming coverage';
             if (autoSelect || activate) {
                 showView(true);
                 if (activate) onCallTab.focus();

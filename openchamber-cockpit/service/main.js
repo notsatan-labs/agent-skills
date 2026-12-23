@@ -3,6 +3,65 @@ import { randomBytes, randomUUID as randomUUID3, timingSafeEqual } from "node:cr
 import { createServer } from "node:http";
 import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
 
+// service/task-board-error.ts
+var TaskBoardError = class extends Error {
+  status;
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+};
+
+// service/coverage-fleet-actions.ts
+function applyFleetAction(board, action, caller, input) {
+  const {
+    shift_id,
+    worker_id,
+    worker_session_id,
+    title,
+    summary,
+    status,
+    automation_id,
+    label,
+    detail
+  } = input;
+  switch (action) {
+    case "reset":
+      return { shift_id: board.resetFleetCards(caller, shift_id) };
+    case "register-worker":
+      return {
+        worker_id: board.registerFleetWorker(caller, worker_session_id, title, shift_id)
+      };
+    case "update-worker":
+      return {
+        worker_id: board.updateFleetWorker(caller, worker_id, { title, summary, status })
+      };
+    case "remove-worker":
+      return { worker_id: board.removeFleetWorker(caller, worker_id) };
+    case "register-automation":
+      return {
+        automation_id: board.registerFleetAutomation(
+          caller,
+          worker_id,
+          automation_id,
+          label
+        )
+      };
+    case "report-automation":
+      return {
+        automation_id: board.reportFleetAutomation(
+          caller,
+          worker_id,
+          automation_id,
+          status,
+          detail
+        )
+      };
+    default:
+      throw new TaskBoardError("Route not found.", 404);
+  }
+}
+
 // service/coverage-launch.ts
 import { readFile as readFile2 } from "node:fs/promises";
 import { join as join2 } from "node:path";
@@ -13,17 +72,6 @@ import { readFile } from "node:fs/promises";
 import { Agent, request } from "node:http";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
-
-// service/task-board-error.ts
-var TaskBoardError = class extends Error {
-  status;
-  constructor(message, status = 400) {
-    super(message);
-    this.status = status;
-  }
-};
-
-// service/desktop-control.ts
 var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler.";
 var LAUNCHER_UNCONFIRMED = "Could not confirm the native coverage launcher.";
 var MAX_RESPONSE_BYTES = 128e3;
@@ -1829,6 +1877,268 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
   };
 }
 
+// service/coverage-fleet-store.ts
+function fleetId(value) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+    throw new TaskBoardError("A valid shift or worker ID is required.");
+  return value;
+}
+function workerText(value, minimum, maximum) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (typeof value !== "string" || text.length < minimum || text.length > maximum || text.includes("\0"))
+    throw new TaskBoardError(`Enter text between ${minimum} and ${maximum} characters.`);
+  return text;
+}
+function automationKey(value) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(value))
+    throw new TaskBoardError("A valid automation ID is required.");
+  return value;
+}
+function prepareCoverageFleet(db, write, now) {
+  const stack = db.prepare(`
+        SELECT cards_shift_id, fleet_revision, shift.starts_at,
+            coalesce(shift.retained_timezone, original.timezone) AS timezone
+        FROM app_state LEFT JOIN coverage_shifts AS shift ON shift.id = cards_shift_id
+        LEFT JOIN coverage_windows AS original
+            ON original.id = shift.window_id AND original.revision = shift.window_revision
+        WHERE app_state.id = 1
+    `);
+  const active = db.prepare(`
+        SELECT shift.id FROM coverage_revision_shifts AS membership
+        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        JOIN coverage_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
+        WHERE shift.starts_at <= $now AND shift.ends_at > $now
+            AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+            AND window.staged_at IS NULL AND window.superseded_at IS NULL AND window.cancellation_requested_at IS NULL
+        ORDER BY shift.starts_at DESC LIMIT 1
+    `);
+  const shift = db.prepare(
+    "SELECT lead_session_id, cards_reset_at FROM coverage_shifts WHERE id = ?"
+  );
+  const markReset = db.prepare(
+    "UPDATE coverage_shifts SET cards_reset_at = ? WHERE id = ? AND cards_reset_at IS NULL"
+  );
+  const selectStack = db.prepare(
+    "UPDATE app_state SET cards_shift_id = ?, fleet_revision = fleet_revision + 1 WHERE id = 1"
+  );
+  const currentWorkers = db.prepare(`
+        SELECT id, title, summary, status, reported_at
+        FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
+    `);
+  const findWorker = db.prepare(
+    "SELECT id, hidden_at FROM fleet_runs WHERE shift_id = ? AND worker_session_id = ?"
+  );
+  const insertWorker = db.prepare(
+    "INSERT INTO fleet_runs (shift_id, worker_session_id, title) VALUES (?, ?, ?) RETURNING id"
+  );
+  const getWorker = db.prepare(`
+        SELECT worker.*, shift.lead_session_id FROM fleet_runs AS worker
+        JOIN coverage_shifts AS shift ON shift.id = worker.shift_id WHERE worker.id = ?
+    `);
+  const update = db.prepare(
+    "UPDATE fleet_runs SET title = ?, summary = ?, status = ?, reported_at = ? WHERE id = ?"
+  );
+  const hide = db.prepare("UPDATE fleet_runs SET hidden_at = ? WHERE id = ?");
+  const bump = db.prepare(
+    "UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?"
+  );
+  const currentAutomations = db.prepare(`
+        SELECT automation.* FROM worker_automations AS automation
+        JOIN fleet_runs AS worker ON worker.id = automation.worker_id
+        WHERE worker.shift_id = ? AND worker.hidden_at IS NULL
+        ORDER BY worker.id, automation.automation_id
+    `);
+  const findAutomation = db.prepare(
+    "SELECT label FROM worker_automations WHERE worker_id = ? AND automation_id = ?"
+  );
+  const insertAutomation = db.prepare(
+    "INSERT INTO worker_automations (worker_id, automation_id, label) VALUES (?, ?, ?)"
+  );
+  const updateAutomation = db.prepare(`
+        UPDATE worker_automations SET outcome = $outcome, detail = $detail,
+            last_run_at = max(coalesce(last_run_at, $stamp), $stamp),
+            last_success_at = CASE WHEN $outcome = 'succeeded'
+                THEN max(coalesce(last_run_at, $stamp), $stamp) ELSE last_success_at END
+        WHERE worker_id = $worker AND automation_id = $key
+    `);
+  function activeShift(stamp) {
+    return active.get({ now: stamp })?.id;
+  }
+  function requireLead(id, caller) {
+    const found = shift.get(id);
+    if (found?.lead_session_id !== caller)
+      throw new TaskBoardError(
+        "Only the registered Lead can manage this shift\u2019s cards.",
+        403
+      );
+    return found;
+  }
+  function readWorker(id) {
+    const worker = getWorker.get(id);
+    if (!worker) throw new TaskBoardError("Worker card not found.", 404);
+    return worker;
+  }
+  function requireAutomationOwner(id, caller) {
+    const worker = readWorker(id);
+    if (worker.worker_session_id !== caller)
+      throw new TaskBoardError("Only the worker can report its automation.", 403);
+    if (worker.hidden_at !== null)
+      throw new TaskBoardError("This worker card was removed.", 409);
+    return worker;
+  }
+  return {
+    fleetSnapshot() {
+      const state = stack.get();
+      const id = state.cards_shift_id;
+      const workers = [];
+      if (id !== null) {
+        const byWorker = /* @__PURE__ */ new Map();
+        const automations = currentAutomations.all(id);
+        for (const { worker_id, ...automation } of automations) {
+          const entries = byWorker.get(worker_id);
+          if (entries) entries.push(automation);
+          else byWorker.set(worker_id, [automation]);
+        }
+        const cards = currentWorkers.all(id);
+        for (const card of cards)
+          workers.push({ ...card, automations: byWorker.get(card.id) ?? [] });
+      }
+      return {
+        shift_id: id,
+        revision: state.fleet_revision,
+        off_shift: id !== activeShift(now()),
+        starts_at: state.starts_at,
+        timezone: state.timezone,
+        workers
+      };
+    },
+    resetFleetCards(caller, shiftId) {
+      return write(() => {
+        const stamp = now();
+        const activeId = activeShift(stamp);
+        if (shiftId === void 0 && activeId === void 0)
+          throw new TaskBoardError(
+            "Only the active shift can reset the worker cards.",
+            409
+          );
+        const id = fleetId(shiftId === void 0 ? activeId : shiftId);
+        const found = requireLead(id, caller);
+        if (found.cards_reset_at !== null) return id;
+        if (id !== activeId)
+          throw new TaskBoardError(
+            "Only the active shift can reset the worker cards.",
+            409
+          );
+        markReset.run(stamp, id);
+        selectStack.run(id);
+        return id;
+      });
+    },
+    registerFleetWorker(caller, session, name, shiftId) {
+      if (typeof session !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(session))
+        throw new TaskBoardError("A known worker chat is required.");
+      const title = workerText(name, 1, 120);
+      return write(() => {
+        const displayed = stack.get()?.cards_shift_id;
+        if (shiftId === void 0 && displayed === null)
+          throw new TaskBoardError(
+            "Display the active shift before registering a worker.",
+            409
+          );
+        const id = fleetId(shiftId === void 0 ? displayed : shiftId);
+        requireLead(id, caller);
+        const existing = findWorker.get(id, session);
+        if (existing) {
+          if (existing.hidden_at !== null)
+            throw new TaskBoardError("This worker card was removed.", 409);
+          return existing.id;
+        }
+        if (id !== displayed || id !== activeShift(now()))
+          throw new TaskBoardError(
+            "Display the active shift before registering a worker.",
+            409
+          );
+        const created = insertWorker.get(id, session, title)?.id;
+        bump.run(id);
+        return created;
+      });
+    },
+    updateFleetWorker(caller, worker, changes) {
+      const id = fleetId(worker);
+      if (changes.title === void 0 && changes.summary === void 0 && changes.status === void 0)
+        throw new TaskBoardError("Choose a worker card field to update.");
+      return write(() => {
+        const saved = readWorker(id);
+        if (saved.worker_session_id !== caller && saved.lead_session_id !== caller)
+          throw new TaskBoardError("This chat cannot update that worker card.", 403);
+        const title = changes.title === void 0 ? saved.title : workerText(changes.title, 1, 120);
+        const summary = changes.summary === void 0 ? saved.summary : workerText(changes.summary, 0, 600);
+        const status = changes.status === void 0 ? saved.status : changes.status;
+        if (status !== "running" && status !== "sleeping" && status !== "finished")
+          throw new TaskBoardError("Choose running, sleeping, or finished.", 400);
+        if (saved.hidden_at !== null || saved.status === "finished" && status !== "finished")
+          throw new TaskBoardError("This worker card cannot reopen.", 409);
+        if (status !== saved.status || title !== saved.title || summary !== saved.summary) {
+          update.run(title, summary, status, now(), id);
+          bump.run(saved.shift_id);
+        }
+        return id;
+      });
+    },
+    removeFleetWorker(caller, worker) {
+      const id = fleetId(worker);
+      return write(() => {
+        const saved = readWorker(id);
+        requireLead(saved.shift_id, caller);
+        if (saved.hidden_at === null) {
+          hide.run(now(), id);
+          bump.run(saved.shift_id);
+        }
+        return id;
+      });
+    },
+    registerFleetAutomation(caller, worker, automation, label) {
+      const id = fleetId(worker);
+      const key = automationKey(automation);
+      const title = workerText(label, 1, 120);
+      return write(() => {
+        const saved = requireAutomationOwner(id, caller);
+        const prior = findAutomation.get(id, key);
+        if (prior?.label === title) return key;
+        if (prior || saved.status === "finished")
+          throw new TaskBoardError("This automation cannot be registered.", 409);
+        insertAutomation.run(id, key, title);
+        bump.run(saved.shift_id);
+        return key;
+      });
+    },
+    reportFleetAutomation(caller, worker, automation, outcome, detail) {
+      const id = fleetId(worker);
+      const key = automationKey(automation);
+      if (outcome !== "succeeded" && outcome !== "failed")
+        throw new TaskBoardError("Choose a succeeded or failed automation outcome.");
+      const text = detail === void 0 ? null : workerText(detail, 0, 400);
+      return write(() => {
+        const saved = requireAutomationOwner(id, caller);
+        const result = updateAutomation.run({
+          worker: id,
+          key,
+          outcome,
+          detail: text,
+          stamp: now()
+        });
+        if (!result.changes)
+          throw new TaskBoardError(
+            "Register the automation before reporting a run.",
+            404
+          );
+        bump.run(saved.shift_id);
+        return key;
+      });
+    }
+  };
+}
+
 // service/coverage-lead-store.ts
 function prepareCoverageLeads(db, write, now) {
   const target = db.prepare(`
@@ -2649,7 +2959,8 @@ var MIGRATIONS = [
   "coverage.sql",
   "coverage-cancellation.sql",
   "coverage-edit.sql",
-  "coverage-lead.sql"
+  "coverage-lead.sql",
+  "coverage-fleet.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -2741,6 +3052,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     coverage.getCoverage
   );
   const coverageLeads = prepareCoverageLeads(database, writeCoverage, nowMilliseconds);
+  const coverageFleet = prepareCoverageFleet(database, writeCoverage, nowMilliseconds);
   const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -2940,6 +3252,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     ...cancellation,
     ...coverageEdits,
     ...coverageLeads,
+    ...coverageFleet,
+    fleetSnapshot: () => transact(database, "BEGIN", coverageFleet.fleetSnapshot),
     coverageDisplay: () => transact(database, "BEGIN", coverage.coverageDisplay),
     pendingCoverage: (allowWrites) => transact(database, "BEGIN", () => coverage.pendingCoverage(allowWrites)),
     onCallSnapshot(input = {}) {
@@ -3328,6 +3642,14 @@ function createBoardServer(board, token, directory, reportingToken, {
         const caller = reportingSession(request2);
         const { cpk } = await readTicket(request2);
         respond(response, 200, board.attachAgentChat(cpk, caller));
+      } else if (request2.method === "POST" && path.startsWith("/agent/fleet/")) {
+        const caller = reportingSession(request2);
+        const input = await readTicket(request2);
+        respond(
+          response,
+          200,
+          applyFleetAction(board, path.slice("/agent/fleet/".length), caller, input)
+        );
       } else if (request2.method === "POST" && path === "/agent/reports") {
         const caller = reportingSession(request2);
         respond(
@@ -3365,6 +3687,8 @@ function createBoardServer(board, token, directory, reportingToken, {
         respond(response, 200, publishedTicket(updated));
       } else if (request2.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true, instance_id: instanceId });
+      } else if (request2.method === "GET" && path === "/on-call/workers") {
+        respond(response, 200, board.fleetSnapshot());
       } else if (request2.method === "GET" && path === "/coverage/native") {
         if (!directory || !isAbsolute2(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);

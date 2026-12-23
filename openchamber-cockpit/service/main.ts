@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
+import { applyFleetAction } from './coverage-fleet-actions.ts';
 import {
     applyCoverageEditAction,
     armCoverageShift,
@@ -151,6 +152,14 @@ export function createBoardServer(
                 const caller = reportingSession(request);
                 const { cpk } = await readTicket(request);
                 respond(response, 200, board.attachAgentChat(cpk, caller));
+            } else if (request.method === 'POST' && path.startsWith('/agent/fleet/')) {
+                const caller = reportingSession(request);
+                const input = await readTicket(request);
+                respond(
+                    response,
+                    200,
+                    applyFleetAction(board, path.slice('/agent/fleet/'.length), caller, input),
+                );
             } else if (request.method === 'POST' && path === '/agent/reports') {
                 const caller = reportingSession(request);
                 respond(
@@ -188,6 +197,8 @@ export function createBoardServer(
                 respond(response, 200, publishedTicket(updated));
             } else if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true, instance_id: instanceId });
+            } else if (request.method === 'GET' && path === '/on-call/workers') {
+                respond(response, 200, board.fleetSnapshot());
             } else if (request.method === 'GET' && path === '/coverage/native') {
                 if (!directory || !isAbsolute(directory))
                     throw new TaskBoardError('Coverage is available in Desktop.', 503);

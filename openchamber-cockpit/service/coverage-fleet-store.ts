@@ -1,0 +1,322 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { FleetSnapshot, WorkerAutomation, WorkerCard } from '../contracts.ts';
+import { TaskBoardError } from './task-board-error.ts';
+
+interface WorkerRecord extends Omit<WorkerCard, 'automations'> {
+    shift_id: number;
+    worker_session_id: string;
+    lead_session_id: string;
+    hidden_at: number | null;
+}
+
+interface FleetState {
+    cards_shift_id: number | null;
+    fleet_revision: number;
+    starts_at: number | null;
+    timezone: string | null;
+}
+
+function fleetId(value: unknown) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+        throw new TaskBoardError('A valid shift or worker ID is required.');
+    return value;
+}
+
+function workerText(value: unknown, minimum: number, maximum: number) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (
+        typeof value !== 'string' ||
+        text.length < minimum ||
+        text.length > maximum ||
+        text.includes('\0')
+    )
+        throw new TaskBoardError(`Enter text between ${minimum} and ${maximum} characters.`);
+    return text;
+}
+
+function automationKey(value: unknown) {
+    if (typeof value !== 'string' || !/^[a-zA-Z0-9_.:-]{1,80}$/.test(value))
+        throw new TaskBoardError('A valid automation ID is required.');
+    return value;
+}
+
+export function prepareCoverageFleet(
+    db: DatabaseSync,
+    write: <T>(operation: () => T) => T,
+    now: () => number,
+) {
+    const stack = db.prepare(`
+        SELECT cards_shift_id, fleet_revision, shift.starts_at,
+            coalesce(shift.retained_timezone, original.timezone) AS timezone
+        FROM app_state LEFT JOIN coverage_shifts AS shift ON shift.id = cards_shift_id
+        LEFT JOIN coverage_windows AS original
+            ON original.id = shift.window_id AND original.revision = shift.window_revision
+        WHERE app_state.id = 1
+    `);
+    const active = db.prepare(`
+        SELECT shift.id FROM coverage_revision_shifts AS membership
+        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        JOIN coverage_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
+        WHERE shift.starts_at <= $now AND shift.ends_at > $now
+            AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+            AND window.staged_at IS NULL AND window.superseded_at IS NULL AND window.cancellation_requested_at IS NULL
+        ORDER BY shift.starts_at DESC LIMIT 1
+    `);
+    const shift = db.prepare(
+        'SELECT lead_session_id, cards_reset_at FROM coverage_shifts WHERE id = ?',
+    );
+    const markReset = db.prepare(
+        'UPDATE coverage_shifts SET cards_reset_at = ? WHERE id = ? AND cards_reset_at IS NULL',
+    );
+    const selectStack = db.prepare(
+        'UPDATE app_state SET cards_shift_id = ?, fleet_revision = fleet_revision + 1 WHERE id = 1',
+    );
+    const currentWorkers = db.prepare(`
+        SELECT id, title, summary, status, reported_at
+        FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
+    `);
+    const findWorker = db.prepare(
+        'SELECT id, hidden_at FROM fleet_runs WHERE shift_id = ? AND worker_session_id = ?',
+    );
+    const insertWorker = db.prepare(
+        'INSERT INTO fleet_runs (shift_id, worker_session_id, title) VALUES (?, ?, ?) RETURNING id',
+    );
+    const getWorker = db.prepare(`
+        SELECT worker.*, shift.lead_session_id FROM fleet_runs AS worker
+        JOIN coverage_shifts AS shift ON shift.id = worker.shift_id WHERE worker.id = ?
+    `);
+    const update = db.prepare(
+        'UPDATE fleet_runs SET title = ?, summary = ?, status = ?, reported_at = ? WHERE id = ?',
+    );
+    const hide = db.prepare('UPDATE fleet_runs SET hidden_at = ? WHERE id = ?');
+    const bump = db.prepare(
+        'UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?',
+    );
+    const currentAutomations = db.prepare(`
+        SELECT automation.* FROM worker_automations AS automation
+        JOIN fleet_runs AS worker ON worker.id = automation.worker_id
+        WHERE worker.shift_id = ? AND worker.hidden_at IS NULL
+        ORDER BY worker.id, automation.automation_id
+    `);
+    const findAutomation = db.prepare(
+        'SELECT label FROM worker_automations WHERE worker_id = ? AND automation_id = ?',
+    );
+    const insertAutomation = db.prepare(
+        'INSERT INTO worker_automations (worker_id, automation_id, label) VALUES (?, ?, ?)',
+    );
+    const updateAutomation = db.prepare(`
+        UPDATE worker_automations SET outcome = $outcome, detail = $detail,
+            last_run_at = max(coalesce(last_run_at, $stamp), $stamp),
+            last_success_at = CASE WHEN $outcome = 'succeeded'
+                THEN max(coalesce(last_run_at, $stamp), $stamp) ELSE last_success_at END
+        WHERE worker_id = $worker AND automation_id = $key
+    `);
+
+    function activeShift(stamp: number) {
+        return active.get({ now: stamp })?.id as number | undefined;
+    }
+
+    function requireLead(id: number, caller: string) {
+        const found = shift.get(id);
+        if (found?.lead_session_id !== caller)
+            throw new TaskBoardError(
+                'Only the registered Lead can manage this shift’s cards.',
+                403,
+            );
+        return found;
+    }
+
+    function readWorker(id: number) {
+        const worker = getWorker.get(id) as unknown as WorkerRecord | undefined;
+        if (!worker) throw new TaskBoardError('Worker card not found.', 404);
+        return worker;
+    }
+
+    function requireAutomationOwner(id: number, caller: string) {
+        const worker = readWorker(id);
+        if (worker.worker_session_id !== caller)
+            throw new TaskBoardError('Only the worker can report its automation.', 403);
+        if (worker.hidden_at !== null)
+            throw new TaskBoardError('This worker card was removed.', 409);
+        return worker;
+    }
+
+    return {
+        fleetSnapshot(): FleetSnapshot {
+            const state = stack.get() as unknown as FleetState;
+            const id = state.cards_shift_id;
+            const workers: WorkerCard[] = [];
+            if (id !== null) {
+                const byWorker = new Map<number, WorkerAutomation[]>();
+                const automations = currentAutomations.all(id) as unknown as Array<
+                    WorkerAutomation & { worker_id: number }
+                >;
+                for (const { worker_id, ...automation } of automations) {
+                    const entries = byWorker.get(worker_id);
+                    if (entries) entries.push(automation);
+                    else byWorker.set(worker_id, [automation]);
+                }
+                const cards = currentWorkers.all(id) as unknown as Omit<
+                    WorkerCard,
+                    'automations'
+                >[];
+                for (const card of cards)
+                    workers.push({ ...card, automations: byWorker.get(card.id) ?? [] });
+            }
+            return {
+                shift_id: id,
+                revision: state.fleet_revision,
+                off_shift: id !== activeShift(now()),
+                starts_at: state.starts_at,
+                timezone: state.timezone,
+                workers,
+            };
+        },
+        resetFleetCards(caller: string, shiftId?: unknown) {
+            return write(() => {
+                const stamp = now();
+                const activeId = activeShift(stamp);
+                if (shiftId === undefined && activeId === undefined)
+                    throw new TaskBoardError(
+                        'Only the active shift can reset the worker cards.',
+                        409,
+                    );
+                const id = fleetId(shiftId === undefined ? activeId : shiftId);
+                const found = requireLead(id, caller);
+                if (found.cards_reset_at !== null) return id;
+                if (id !== activeId)
+                    throw new TaskBoardError(
+                        'Only the active shift can reset the worker cards.',
+                        409,
+                    );
+                markReset.run(stamp, id);
+                selectStack.run(id);
+                return id;
+            });
+        },
+        registerFleetWorker(caller: string, session: unknown, name: unknown, shiftId?: unknown) {
+            if (typeof session !== 'string' || !/^ses_[a-z0-9_-]{1,120}$/i.test(session))
+                throw new TaskBoardError('A known worker chat is required.');
+            const title = workerText(name, 1, 120);
+            return write(() => {
+                const displayed = stack.get()?.cards_shift_id;
+                if (shiftId === undefined && displayed === null)
+                    throw new TaskBoardError(
+                        'Display the active shift before registering a worker.',
+                        409,
+                    );
+                const id = fleetId(shiftId === undefined ? displayed : shiftId);
+                requireLead(id, caller);
+                const existing = findWorker.get(id, session);
+                if (existing) {
+                    if (existing.hidden_at !== null)
+                        throw new TaskBoardError('This worker card was removed.', 409);
+                    return existing.id as number;
+                }
+                if (id !== displayed || id !== activeShift(now()))
+                    throw new TaskBoardError(
+                        'Display the active shift before registering a worker.',
+                        409,
+                    );
+                const created = insertWorker.get(id, session, title)?.id as number;
+                bump.run(id);
+                return created;
+            });
+        },
+        updateFleetWorker(caller: string, worker: unknown, changes: Record<string, unknown>) {
+            const id = fleetId(worker);
+            if (
+                changes.title === undefined &&
+                changes.summary === undefined &&
+                changes.status === undefined
+            )
+                throw new TaskBoardError('Choose a worker card field to update.');
+            return write(() => {
+                const saved = readWorker(id);
+                if (saved.worker_session_id !== caller && saved.lead_session_id !== caller)
+                    throw new TaskBoardError('This chat cannot update that worker card.', 403);
+                const title =
+                    changes.title === undefined ? saved.title : workerText(changes.title, 1, 120);
+                const summary =
+                    changes.summary === undefined
+                        ? saved.summary
+                        : workerText(changes.summary, 0, 600);
+                const status = changes.status === undefined ? saved.status : changes.status;
+                if (status !== 'running' && status !== 'sleeping' && status !== 'finished')
+                    throw new TaskBoardError('Choose running, sleeping, or finished.', 400);
+                if (
+                    saved.hidden_at !== null ||
+                    (saved.status === 'finished' && status !== 'finished')
+                )
+                    throw new TaskBoardError('This worker card cannot reopen.', 409);
+                if (status !== saved.status || title !== saved.title || summary !== saved.summary) {
+                    update.run(title, summary, status, now(), id);
+                    bump.run(saved.shift_id);
+                }
+                return id;
+            });
+        },
+        removeFleetWorker(caller: string, worker: unknown) {
+            const id = fleetId(worker);
+            return write(() => {
+                const saved = readWorker(id);
+                requireLead(saved.shift_id, caller);
+                if (saved.hidden_at === null) {
+                    hide.run(now(), id);
+                    bump.run(saved.shift_id);
+                }
+                return id;
+            });
+        },
+        registerFleetAutomation(
+            caller: string,
+            worker: unknown,
+            automation: unknown,
+            label: unknown,
+        ) {
+            const id = fleetId(worker);
+            const key = automationKey(automation);
+            const title = workerText(label, 1, 120);
+            return write(() => {
+                const saved = requireAutomationOwner(id, caller);
+                const prior = findAutomation.get(id, key);
+                if (prior?.label === title) return key;
+                if (prior || saved.status === 'finished')
+                    throw new TaskBoardError('This automation cannot be registered.', 409);
+                insertAutomation.run(id, key, title);
+                bump.run(saved.shift_id);
+                return key;
+            });
+        },
+        reportFleetAutomation(
+            caller: string,
+            worker: unknown,
+            automation: unknown,
+            outcome: unknown,
+            detail?: unknown,
+        ) {
+            const id = fleetId(worker);
+            const key = automationKey(automation);
+            if (outcome !== 'succeeded' && outcome !== 'failed')
+                throw new TaskBoardError('Choose a succeeded or failed automation outcome.');
+            const text = detail === undefined ? null : workerText(detail, 0, 400);
+            return write(() => {
+                const saved = requireAutomationOwner(id, caller);
+                const result = updateAutomation.run({
+                    worker: id,
+                    key,
+                    outcome,
+                    detail: text,
+                    stamp: now(),
+                });
+                if (!result.changes)
+                    throw new TaskBoardError(
+                        'Register the automation before reporting a run.',
+                        404,
+                    );
+                bump.run(saved.shift_id);
+                return key;
+            });
+        },
+    };
+}

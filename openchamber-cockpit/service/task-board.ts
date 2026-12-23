@@ -15,6 +15,7 @@ import type {
 import { parseTicketId } from '../ticket-key.ts';
 import { prepareCoverageCancellation } from './coverage-cancellation-store.ts';
 import { prepareCoverageEdits } from './coverage-edit-store.ts';
+import { prepareCoverageFleet } from './coverage-fleet-store.ts';
 import { prepareCoverageLeads } from './coverage-lead-store.ts';
 import { prepareCoverageStore } from './coverage-store.ts';
 import {
@@ -48,6 +49,7 @@ const MIGRATIONS = [
     'coverage-cancellation.sql',
     'coverage-edit.sql',
     'coverage-lead.sql',
+    'coverage-fleet.sql',
 ];
 
 type CommentBoard = 'task' | 'on_call';
@@ -163,6 +165,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         coverage.getCoverage,
     );
     const coverageLeads = prepareCoverageLeads(database, writeCoverage, nowMilliseconds);
+    const coverageFleet = prepareCoverageFleet(database, writeCoverage, nowMilliseconds);
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -387,6 +390,8 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         ...cancellation,
         ...coverageEdits,
         ...coverageLeads,
+        ...coverageFleet,
+        fleetSnapshot: () => transact(database, 'BEGIN', coverageFleet.fleetSnapshot),
         coverageDisplay: () => transact(database, 'BEGIN', coverage.coverageDisplay),
         pendingCoverage: (allowWrites: boolean) =>
             transact(database, 'BEGIN', () => coverage.pendingCoverage(allowWrites)),

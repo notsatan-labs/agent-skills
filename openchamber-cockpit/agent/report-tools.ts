@@ -1,4 +1,5 @@
 import { parseTicketId } from '../ticket-key.ts';
+import { fleetTools } from './fleet-tools.ts';
 import { type ReportingTool, reportRequest } from './reporting-client.ts';
 
 export const TICKET_KEY_INPUT = { type: 'string', description: 'Ticket key, such as CPK:42.' };
@@ -30,6 +31,7 @@ const SOURCES = {
 
 export function reportTools(endpoint: string): ReportingTool[] {
     return [
+        ...fleetTools(endpoint),
         {
             name: 'cpk_register_lead',
             description: 'Register this scheduled chat as the Lead for its coverage shift.',

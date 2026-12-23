@@ -89,6 +89,18 @@
                     </section>
                 </div>
             </div>
+            <section class="on-call-workers" id="on-call-workers" aria-labelledby="workers-heading" hidden>
+                <header>
+                    <h2 id="workers-heading">Workers</h2>
+                    <span id="worker-count"></span>
+                </header>
+                <p class="error" id="worker-error" role="alert" hidden></p>
+                <ul class="worker-cards" id="worker-cards"></ul>
+                <div class="worker-empty" id="worker-empty" hidden>
+                    <strong>No workers for this shift yet</strong>
+                    <span>Cards appear as the Lead starts workers. Existing tickets stay on the board.</span>
+                </div>
+            </section>
         </section>
     </main>
 

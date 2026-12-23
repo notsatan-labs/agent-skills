@@ -8,6 +8,7 @@ import {
     type CoverageReservation,
     type CoverageSetup,
     type CreatedTicket,
+    type FleetSnapshot,
     type OnCallReport,
     type OnCallSnapshot,
     PRIORITY_LABELS,
@@ -160,6 +161,7 @@ async function updateCoverageControls(coverage: CoverageDisplayWindow | null) {
 }
 const onCallView = connectOnCallView(
     () => request<CoverageDisplay>('GET', '/coverage/current'),
+    () => request<FleetSnapshot>('GET', '/on-call/workers'),
     (bucket, limit, cursor) =>
         request<OnCallSnapshot>('GET', '/on-call-board', undefined, {
             bucket,

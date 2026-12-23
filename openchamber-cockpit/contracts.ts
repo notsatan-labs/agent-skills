@@ -233,6 +233,33 @@ export interface CoverageDisplay {
     window: CoverageDisplayWindow | null;
 }
 
+export interface WorkerAutomation {
+    automation_id: string;
+    label: string;
+    outcome: 'succeeded' | 'failed' | null;
+    detail: string | null;
+    last_run_at: number | null;
+    last_success_at: number | null;
+}
+
+export interface WorkerCard {
+    id: number;
+    title: string;
+    summary: string;
+    status: 'running' | 'sleeping' | 'finished';
+    reported_at: number | null;
+    automations: WorkerAutomation[];
+}
+
+export interface FleetSnapshot {
+    shift_id: number | null;
+    revision: number;
+    off_shift: boolean;
+    starts_at: number | null;
+    timezone: string | null;
+    workers: WorkerCard[];
+}
+
 export interface OnCallReport extends OnCallCard, TicketComments {
     body_md: string;
     creator: string;

@@ -111,6 +111,89 @@ async function reportRequest(endpoint, context, method, path, input) {
   throw new Error(UNAVAILABLE);
 }
 
+// agent/fleet-tools.ts
+var ID = { type: "integer", minimum: 1 };
+var TITLE = { type: "string", minLength: 1, maxLength: 120 };
+var AUTOMATION = { type: "string", pattern: "^[a-zA-Z0-9_.:-]{1,80}$" };
+function fleetTools(endpoint) {
+  function tool(name, description, action, properties, required) {
+    return {
+      name,
+      description,
+      input: { type: "object", properties, required, additionalProperties: false },
+      options: { codemode: false },
+      async execute(input, context) {
+        const result = await reportRequest(
+          endpoint,
+          context,
+          "POST",
+          `/agent/fleet/${action}`,
+          input
+        );
+        return { content: JSON.stringify(result) };
+      }
+    };
+  }
+  return [
+    tool(
+      "cpk_reset_cards",
+      "Show the active shift\u2019s worker cards. Retries preserve its cards.",
+      "reset",
+      { shift_id: ID },
+      []
+    ),
+    tool(
+      "cpk_register_worker",
+      "Give an existing worker chat a card in your shift.",
+      "register-worker",
+      {
+        worker_session_id: { type: "string", pattern: "^ses_[a-zA-Z0-9_-]{1,120}$" },
+        title: TITLE,
+        shift_id: ID
+      },
+      ["worker_session_id", "title"]
+    ),
+    tool(
+      "cpk_update_card",
+      "Update a worker card\u2019s title, latest summary, or status.",
+      "update-worker",
+      {
+        worker_id: ID,
+        title: TITLE,
+        summary: { type: "string", maxLength: 600 },
+        status: { type: "string", enum: ["running", "sleeping", "finished"] }
+      },
+      ["worker_id"]
+    ),
+    tool(
+      "cpk_remove_worker_card",
+      "Hide this worker card without stopping its chat.",
+      "remove-worker",
+      { worker_id: ID },
+      ["worker_id"]
+    ),
+    tool(
+      "cpk_register_automation",
+      "Add a named automation to your worker card.",
+      "register-automation",
+      { worker_id: ID, automation_id: AUTOMATION, label: TITLE },
+      ["worker_id", "automation_id", "label"]
+    ),
+    tool(
+      "cpk_report_automation_run",
+      "Report the latest result of a registered automation.",
+      "report-automation",
+      {
+        worker_id: ID,
+        automation_id: AUTOMATION,
+        status: { type: "string", enum: ["succeeded", "failed"] },
+        detail: { type: "string", maxLength: 400 }
+      },
+      ["worker_id", "automation_id", "status"]
+    )
+  ];
+}
+
 // agent/report-tools.ts
 var TICKET_KEY_INPUT = { type: "string", description: "Ticket key, such as CPK:42." };
 function requireCpk(value) {
@@ -118,7 +201,7 @@ function requireCpk(value) {
   if (id === null) throw new Error("Enter a ticket key such as CPK:42.");
   return `CPK:${id}`;
 }
-var TITLE = { type: "string", minLength: 1, maxLength: 200 };
+var TITLE2 = { type: "string", minLength: 1, maxLength: 200 };
 var NOTES = { type: "string", maxLength: 8e3 };
 var STATUS = { type: "string", enum: ["fyi", "action_required"] };
 var SOURCES = {
@@ -138,6 +221,7 @@ var SOURCES = {
 };
 function reportTools(endpoint) {
   return [
+    ...fleetTools(endpoint),
     {
       name: "cpk_register_lead",
       description: "Register this scheduled chat as the Lead for its coverage shift.",
@@ -165,7 +249,7 @@ function reportTools(endpoint) {
       input: {
         type: "object",
         properties: {
-          title: TITLE,
+          title: TITLE2,
           body_md: NOTES,
           report_status: STATUS,
           sources: SOURCES,
@@ -230,7 +314,7 @@ function reportTools(endpoint) {
           changes: {
             type: "object",
             properties: {
-              title: TITLE,
+              title: TITLE2,
               body_md: NOTES,
               report_status: STATUS,
               sources: SOURCES,
