@@ -2,7 +2,6 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
-import { saveBoardExport } from './board-export.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
 import {
     publishReportingAddress,
@@ -204,14 +203,6 @@ export function createBoardServer(
                 );
             } else if (request.method === 'POST' && path === '/tickets') {
                 respond(response, 201, board.createTicket(await readTicket(request)));
-            } else if (request.method === 'POST' && path === '/exports') {
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Exports are available in Desktop.');
-                respond(
-                    response,
-                    201,
-                    await saveBoardExport(directory, await readTicket(request), board.exportData),
-                );
             } else if (request.method === 'POST' && comments) {
                 respond(
                     response,

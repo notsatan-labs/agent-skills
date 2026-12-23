@@ -16,7 +16,6 @@ import {
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
-import { connectExportDialog } from './export-dialog.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectReportViewer } from './report-viewer.ts';
 import { connectSourceEditor } from './source-editor.ts';
@@ -34,7 +33,6 @@ const priorityFilter = getElement('priority-filter', HTMLSelectElement);
 const boardFilters = { sprint_id: sprintFilter, tag_id: tagFilter, priority_rank: priorityFilter };
 const boardError = getElement('board-error', HTMLElement);
 const refreshButton = getElement('refresh', HTMLButtonElement);
-const exportBoardButton = getElement('export-board', HTMLButtonElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
 const discardButton = getElement('discard-draft', HTMLButtonElement);
 const findKey = getElement('find-key', HTMLInputElement);
@@ -78,7 +76,6 @@ const closeTicketButton = getElement('close-ticket', HTMLButtonElement);
 const saveActions = getElement('ticket-save-actions', HTMLElement);
 const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
-const exportTicketButton = getElement('export-ticket', HTMLButtonElement);
 const tagEditor = connectTagEditor();
 const sourceEditor = connectSourceEditor((url) => {
     void host.openUrl(url).catch((error) => {
@@ -93,10 +90,6 @@ const commentEditor = connectCommentEditor(
     (key, input) => request<TicketComments>('POST', `${ticketPath(key)}/comments`, input),
     (key) => request<TicketComments>('GET', ticketPath(key)),
     () => void refreshBoard(),
-);
-const showExportDialog = connectExportDialog(
-    (format, key) => request<{ path: string }>('POST', '/exports', { format, key }),
-    (path) => host.writeClipboard(path),
 );
 const showReport = connectReportViewer(
     (url) => host.openUrl(url),
@@ -400,7 +393,6 @@ async function refreshBoard(focus?: BoardFocus) {
         }
         newButton.disabled = false;
         findButton.disabled = false;
-        exportBoardButton.disabled = false;
         if (
             focus &&
             !dialog.open &&
@@ -667,8 +659,6 @@ window.setInterval(() => {
     }
 }, 60_000);
 refreshButton.addEventListener('click', () => void refreshBoard());
-exportBoardButton.addEventListener('click', () => showExportDialog());
-exportTicketButton.addEventListener('click', () => showExportDialog(editedTicket?.key));
 newButton.addEventListener('click', async () => {
     if (!snapshot) return;
     const opening = ++detailRequest;

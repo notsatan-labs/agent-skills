@@ -206,7 +206,6 @@ form footer { justify-content: flex-end; }
 .source-kind-badge { display: none; }
 .source-controls { display: flex; gap: 5px; }
 .source-open, .related-ticket { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
-#export-path { overflow-wrap: anywhere; }
 .related-ticket { flex: 1; min-width: 0; }
 .relationships:not([hidden]) { display: grid; gap: 5px; min-width: 0; }
 .source-meta { color: var(--oc-muted, #adab9d); font-size: .82rem; }

@@ -12,7 +12,6 @@ import type {
     TicketComments,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
-import type { BoardExport } from './board-export.ts';
 import {
     parseReportObservation,
     prepareOnCallReports,
@@ -553,26 +552,6 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                     insertEvent(id, 'edited', ['sessions'], ref as string);
                 }
                 return { key: `CPK:${id}`, attached };
-            });
-        },
-        exportData(key?: string): BoardExport {
-            return transact(database, 'BEGIN', () => {
-                const lanes = allLanes();
-                if (key !== undefined) {
-                    const ticket = detail(ticketId(key));
-                    return {
-                        lanes: lanes.filter(({ id }) => id === ticket.lane_id),
-                        sprints: ticket.sprints,
-                        tickets: [ticket],
-                    };
-                }
-                return {
-                    lanes,
-                    sprints: sprints.all(),
-                    tickets: [...readTickets.all(), ...readArchived.all()].map(({ id }) =>
-                        detail(id as number),
-                    ),
-                };
             });
         },
         commentAction(
