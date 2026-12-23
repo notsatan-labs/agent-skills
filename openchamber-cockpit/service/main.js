@@ -1038,6 +1038,19 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     }
     return affected.size > 0;
   }
+  const attachmentWrites = Object.entries({
+    tags: tags.replace,
+    sources: sources.replace,
+    links: replaceLinks,
+    sessions: sessions.replace
+  });
+  function replaceAttachments(id, input) {
+    const changed = [];
+    for (const [field, replace] of attachmentWrites) {
+      if (input[field] !== void 0 && replace(id, input[field])) changed.push(field);
+    }
+    return changed;
+  }
   function requireTask(id) {
     const ticket = readTicket2.get(id);
     if (!ticket) throw new TaskBoardError("Task ticket not found.", 404);
@@ -1220,17 +1233,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         };
       });
     },
-    createTicket({
-      title,
-      body_md = "",
-      lane_id,
-      sprint_id,
-      tags: requestedTags,
-      priority_rank = null,
-      sources: requestedSources,
-      links: requestedLinks,
-      sessions: requestedSessions
-    }) {
+    createTicket(input) {
+      const { title, body_md = "", lane_id, sprint_id, priority_rank = null } = input;
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
       const priority = priorityRank(priority_rank);
@@ -1241,10 +1245,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const id = row.id;
         insertPlacement.run(id, laneId, rank, priority);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
-        if (requestedTags !== void 0) tags.replace(id, requestedTags);
-        if (requestedSources !== void 0) sources.replace(id, requestedSources);
-        if (requestedLinks !== void 0) replaceLinks(id, requestedLinks);
-        if (requestedSessions !== void 0) sessions.replace(id, requestedSessions);
+        replaceAttachments(id, input);
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -1330,16 +1331,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const removed = changes.remove_sprint_id !== void 0 && sprints.clear(id, changes.remove_sprint_id);
         const assigned = changes.sprint_id !== void 0 && changes.sprint_id !== null && sprints.assign(id, changes.sprint_id);
         if (removed || assigned) fields.push("sprint_id");
-        if (changes.tags !== void 0 && tags.replace(id, changes.tags))
-          fields.push("tags");
-        if (changes.sources !== void 0 && sources.replace(id, changes.sources)) {
-          fields.push("sources");
-        }
-        if (changes.links !== void 0 && replaceLinks(id, changes.links))
-          fields.push("links");
-        if (changes.sessions !== void 0 && sessions.replace(id, changes.sessions)) {
-          fields.push("sessions");
-        }
+        fields.push(...replaceAttachments(id, changes));
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);

@@ -185,24 +185,18 @@ function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement 
     label.className = 'ticket-title';
     label.textContent = ticket.title;
     button.append(key, label);
-    const chips = ticket.tags.map(({ name }) => ({ name, isSprint: false }));
-    if (ticket.priority_rank !== null) {
-        chips.unshift({
-            name: `${PRIORITY_LABELS[ticket.priority_rank]} priority`,
-            isSprint: false,
-        });
-    }
-    if (sprint && ticket.sprint_ids.includes(sprint.id)) {
-        chips.unshift({ name: sprint.name, isSprint: true });
-    }
-    if (ticket.resolved) chips.unshift({ name: 'Resolved', isSprint: false });
-    if (ticket.approval_needed) chips.unshift({ name: 'Approval needed', isSprint: false });
-    for (const { name, isSprint } of chips) {
+    function appendChip(name: string, isSprint = false) {
         const chip = document.createElement('span');
         chip.className = isSprint ? 'ticket-chip sprint' : 'ticket-chip';
         chip.textContent = name;
         button.append(chip);
     }
+    if (ticket.approval_needed) appendChip('Approval needed');
+    if (ticket.resolved) appendChip('Resolved');
+    if (sprint && ticket.sprint_ids.includes(sprint.id)) appendChip(sprint.name, true);
+    if (ticket.priority_rank !== null)
+        appendChip(`${PRIORITY_LABELS[ticket.priority_rank]} priority`);
+    for (const { name } of ticket.tags) appendChip(name);
     button.addEventListener('click', () => void openTicket(ticket.key));
     card.append(button);
     return card;
