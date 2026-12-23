@@ -246,14 +246,29 @@ summary { cursor: pointer; }
     justify-content: space-between;
     gap: 10px;
     margin: -15px 0 22px;
-    border-bottom: 1px solid var(--oc-border, #383730);
+    container-type: inline-size;
 }
-#coverage-tabs { display: flex; flex-shrink: 0; gap: 22px; }
+#coverage-tabs {
+    display: flex;
+    flex-shrink: 0;
+    position: relative;
+    padding-block-end: 1px;
+}
+#coverage-tabs::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: 0;
+    inline-size: 100cqi;
+    block-size: 1px;
+    background: var(--oc-border, #383730);
+    pointer-events: none;
+}
 #coverage-tabs button {
     border: 0;
     border-bottom: 2px solid transparent;
     border-radius: 0;
-    padding: 7px 2px 13px;
+    padding: 9px 13px 13px;
     color: var(--oc-muted, #adab9d);
     white-space: nowrap;
 }
@@ -1050,7 +1065,7 @@ textarea { resize: vertical; }
         gap: 8px;
         margin-block-start: 0;
     }
-    #coverage-tabs { gap: 12px; }
+    #coverage-tabs button { padding-inline: 8px; }
     .coverage-nav > .actions { padding-block-end: 5px; }
     .coverage-nav > .actions > button { padding-inline: 8px; }
     .board-header .actions { column-gap: 5px; }

@@ -441,7 +441,7 @@ function renderBoard(next: TaskBoardSnapshot) {
     board.replaceChildren(...lanes);
     const archivedCount = next.archived.length;
     archive.hidden = archivedCount === 0;
-    archiveSummary.textContent = `Cockpit archive · ${archivedCount} ${archivedCount === 1 ? 'item' : 'items'}`;
+    archiveSummary.textContent = `Archive · ${archivedCount} ${archivedCount === 1 ? 'item' : 'items'}`;
     archiveTickets.replaceChildren(...next.archived.map((ticket) => renderCard(ticket, sprint)));
 }
 
