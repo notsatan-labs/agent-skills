@@ -91,6 +91,13 @@ export function connectCoverageForm(actions: CoverageActions) {
         });
     }
 
+    function syncDraftControls() {
+        const locked = Boolean(pending) || reservationUnconfirmed;
+        fields.disabled = locked;
+        save.textContent = locked ? 'Retry scheduling' : 'Save window';
+        close.textContent = locked ? 'Close' : 'Cancel';
+    }
+
     function showWindow(window: CoverageReservation | null, draft?: CoverageDraft) {
         const now = new Date(Date.now());
         const start = moveCalendarDate(today(), 'day', now.getHours() < 9 ? 0 : 1);
@@ -111,9 +118,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         business.checked = !continuous.checked;
         rangeStart = undefined;
         explicitDates = undefined;
-        fields.disabled = Boolean(window) || reservationUnconfirmed;
-        save.textContent = window || reservationUnconfirmed ? 'Retry scheduling' : 'Save window';
-        close.textContent = window || reservationUnconfirmed ? 'Close' : 'Cancel';
+        syncDraftControls();
         updateDates(startDay.value);
     }
 
@@ -231,11 +236,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         } finally {
             saving = false;
             close.disabled = false;
-            fields.disabled = Boolean(pending) || reservationUnconfirmed;
-            if (reservationUnconfirmed) {
-                save.textContent = 'Retry scheduling';
-                close.textContent = 'Close';
-            }
+            syncDraftControls();
             save.disabled = pending ? !hasPendingShifts(pending) : !allowNewCoverage;
             if (dialog.open && !error.hidden) (save.disabled ? close : save).focus();
         }
