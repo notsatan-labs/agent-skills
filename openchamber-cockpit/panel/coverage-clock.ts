@@ -12,13 +12,15 @@ export function coverageClock(window: CoverageDisplayWindow, now: number) {
     );
     if (active) {
         const elapsed = (now - active.starts_at) / (active.ends_at - active.starts_at);
-        return window.mode === 'continuous'
+        return (active.mode ?? window.mode) === 'continuous'
             ? { elapsed, label: 'You’re', value: 'On-Call' }
             : { elapsed, label: '', value: remainingTime(active.ends_at - now) };
     }
 
-    const calendar = new Intl.DateTimeFormat('sv-SE', { timeZone: window.timezone });
     const previous = window.shifts.findLast(({ ends_at }) => ends_at <= now);
+    const calendar = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: previous?.timezone ?? window.timezone,
+    });
     const atCutoff = previous && calendar.format(previous.ends_at) === calendar.format(now);
     const elapsed = atCutoff ? 1 : 0;
     const next = window.shifts.find(({ starts_at }) => starts_at > now);

@@ -1,11 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoverageDisplay, CoverageDisplayWindow } from '../contracts.ts';
-import { type CoveragePlan, coverageShifts, planCoverage } from './coverage-plan.ts';
+import {
+    type CoveragePlan,
+    coverageLauncherName,
+    coverageShifts,
+    planCoverage,
+} from './coverage-plan.ts';
 import { CHATS_DESTINATION } from './desktop-control.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
 // Every daily occurrence is a native task and is returned with its reservation state.
-const MAX_DAILY_SHIFTS = 366;
+export const MAX_DAILY_SHIFTS = 366;
 
 interface LauncherTarget {
     projectId: string;
@@ -13,13 +18,13 @@ interface LauncherTarget {
     promptDigest: string;
 }
 
-interface CoverageReceipt {
+export interface CoverageReceipt {
     taskId: string;
     nextRunAt: number | null;
     lastScheduledFor?: number | null;
 }
 
-interface SavedCoverageWindow extends CoveragePlan {
+export interface SavedCoverageWindow extends CoveragePlan {
     id: string;
     revision: number;
     project_id: string;
@@ -27,9 +32,10 @@ interface SavedCoverageWindow extends CoveragePlan {
     prompt_digest: string;
     cancellation_requested_at: number | null;
     cancelled_at: number | null;
+    effective_ends_at: number;
 }
 
-interface SavedCoverageShift {
+export interface SavedCoverageShift {
     id: number;
     occurrence: number;
     starts_at: number;
@@ -44,6 +50,29 @@ interface SavedCoverageShift {
     disable_attempted_at: number | null;
     disabled_at: number | null;
     missed_at: number | null;
+    launcher_name: string;
+}
+
+export function prepareCoverageOverlap(database: DatabaseSync) {
+    return database.prepare(`
+        SELECT 1 FROM coverage_windows AS window
+        WHERE id <> $id AND cancelled_at IS NULL AND superseded_at IS NULL
+            AND (
+                (starts_at < $ends AND ends_at > $starts)
+                OR EXISTS (SELECT 1 FROM coverage_revision_shifts AS membership
+                    JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+                    WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                        AND shift.starts_at < $ends AND shift.ends_at > $starts
+                        AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL)
+            )
+            AND (project_id = $project OR EXISTS (
+                SELECT 1 FROM coverage_revision_shifts AS membership
+                JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+                WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                    AND shift.attempted_at IS NOT NULL
+            ))
+        LIMIT 1
+    `);
 }
 
 export function prepareCoverageStore(
@@ -54,38 +83,66 @@ export function prepareCoverageStore(
     const readWindow = database.prepare(`
         SELECT id, revision, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time,
             starts_at, ends_at, project_id, model, prompt_digest, request_fields,
-            cancellation_requested_at, cancelled_at
-        FROM coverage_windows WHERE id = ? ORDER BY revision DESC LIMIT 1
+            cancellation_requested_at, cancelled_at, effective_ends_at
+        FROM coverage_effective_windows WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
+        ORDER BY revision DESC LIMIT 1
     `);
     const readShifts = database.prepare(`
         SELECT id, occurrence, starts_at, ends_at, attempted_at, rejected_at, acknowledged,
             acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for,
-            disable_attempted_at, disabled_at, missed_at
-        FROM coverage_shifts WHERE window_id = ? AND window_revision = ? ORDER BY occurrence
+            disable_attempted_at, disabled_at, missed_at, launcher_name
+        FROM coverage_shifts AS shift WHERE window_id = ? AND window_revision = ?
+            AND NOT EXISTS (SELECT 1 FROM coverage_edit_actions
+                WHERE next_shift_id = shift.id AND skipped_at IS NOT NULL)
+        ORDER BY starts_at, occurrence
     `);
     const displayWindow = database.prepare(`
-        SELECT id, revision, mode, timezone, starts_at, ends_at
-        FROM coverage_windows AS window WHERE ends_at > ? AND cancelled_at IS NULL
-            AND EXISTS (
-                SELECT 1 FROM coverage_shifts
-                WHERE window_id = window.id AND window_revision = window.revision
-                    AND native_task_id IS NOT NULL AND disabled_at IS NULL AND missed_at IS NULL
-            )
-        ORDER BY starts_at, revision DESC LIMIT 1
+        WITH candidates AS (
+            SELECT id, revision, mode, timezone, starts_at,
+                effective_ends_at AS ends_at,
+                EXISTS (
+                    SELECT 1 FROM coverage_revision_shifts AS membership
+                    JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+                    WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                        AND shift.starts_at <= $now AND shift.ends_at > $now
+                        AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+                ) AS active
+            FROM coverage_effective_windows AS window WHERE cancelled_at IS NULL
+                AND staged_at IS NULL AND superseded_at IS NULL
+                AND EXISTS (
+                    SELECT 1 FROM coverage_revision_shifts AS membership
+                    JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+                    WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                        AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+                )
+        )
+        SELECT id, revision, mode, timezone, starts_at, ends_at FROM candidates
+        WHERE ends_at > $now ORDER BY active DESC, starts_at, revision DESC LIMIT 1
     `);
     const displayShifts = database.prepare(`
-        SELECT starts_at, ends_at FROM coverage_shifts
-        WHERE window_id = ? AND window_revision = ? AND native_task_id IS NOT NULL
-            AND disabled_at IS NULL AND missed_at IS NULL
-        ORDER BY occurrence
+        SELECT shift.starts_at, shift.ends_at, coalesce(shift.retained_mode, original.mode) AS mode,
+            coalesce(shift.retained_timezone, original.timezone) AS timezone
+        FROM coverage_revision_shifts AS membership
+        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
+        WHERE membership.window_id = ? AND membership.window_revision = ? AND shift.native_task_id IS NOT NULL
+            AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+        ORDER BY shift.starts_at
     `);
     const pendingWindow = database.prepare(`
         SELECT id FROM coverage_windows AS window WHERE ends_at > ? AND cancellation_requested_at IS NULL
+            AND staged_at IS NULL AND superseded_at IS NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM coverage_windows AS draft
+                WHERE draft.id = window.id AND draft.staged_at IS NOT NULL
+            )
             AND EXISTS (
-                SELECT 1 FROM coverage_shifts
+                SELECT 1 FROM coverage_shifts AS shift
                 WHERE window_id = window.id AND window_revision = window.revision
                     AND native_task_id IS NULL
                     AND (attempted_at IS NOT NULL OR (? AND window.project_id = ? AND starts_at > ?))
+                    AND NOT EXISTS (SELECT 1 FROM coverage_edit_actions
+                        WHERE next_shift_id = shift.id AND skipped_at IS NOT NULL)
             )
         ORDER BY starts_at, revision DESC LIMIT 1
     `);
@@ -94,15 +151,11 @@ export function prepareCoverageStore(
         WHERE cancellation_requested_at IS NOT NULL AND cancelled_at IS NULL
         ORDER BY cancellation_requested_at, starts_at, id
     `);
-    const overlap = database.prepare(`
-        SELECT id FROM coverage_windows AS window WHERE starts_at < ? AND ends_at > ? AND cancelled_at IS NULL
-            AND (project_id = ? OR EXISTS (
-                SELECT 1 FROM coverage_shifts
-                WHERE window_id = window.id AND window_revision = window.revision
-                    AND attempted_at IS NOT NULL
-            ))
-        LIMIT 1
+    const pendingEdits = database.prepare(`
+        SELECT id, mode, timezone, starts_at, ends_at FROM coverage_windows
+        WHERE staged_at IS NOT NULL ORDER BY staged_at, id
     `);
+    const overlap = prepareCoverageOverlap(database);
     const insertWindow = database.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
@@ -110,8 +163,8 @@ export function prepareCoverageStore(
         ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertShift = database.prepare(`
-        INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at)
-        VALUES (?, 1, ?, ?, ?)
+        INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at, launcher_name)
+        VALUES (?, 1, ?, ?, ?, ?)
     `);
     const markAttempted = database.prepare(`
         UPDATE coverage_shifts SET attempted_at = ? WHERE id = ? AND attempted_at IS NULL
@@ -120,6 +173,11 @@ export function prepareCoverageStore(
                 WHERE window.id = coverage_shifts.window_id
                     AND window.revision = coverage_shifts.window_revision
                     AND window.cancellation_requested_at IS NULL
+                    AND window.staged_at IS NULL AND window.superseded_at IS NULL
+                    AND NOT EXISTS (
+                        SELECT 1 FROM coverage_windows AS draft
+                        WHERE draft.id = window.id AND draft.staged_at IS NOT NULL
+                    )
             )
     `);
     const markRejected = database.prepare(`
@@ -160,18 +218,23 @@ export function prepareCoverageStore(
             return {
                 window: pending ? getCoverage(pending.id as string) : null,
                 cancellations: pendingCancellation.all(),
+                edits: pendingEdits.all(),
             };
         },
         coverageDisplay(): CoverageDisplay {
             const revision = readRevision.get()?.coverage_revision as number;
-            const saved = displayWindow.get(now());
+            const saved = displayWindow.get({ now: now() });
             if (!saved) return { revision, window: null };
             const { revision: windowRevision, ...window } = saved;
             const shifts = displayShifts
                 .all(window.id, windowRevision)
-                .map(({ starts_at, ends_at }) => ({
+                .map(({ starts_at, ends_at, mode, timezone }) => ({
                     starts_at: starts_at as number,
                     ends_at: ends_at as number,
+                    ...(mode === window.mode
+                        ? {}
+                        : { mode: mode as CoverageDisplayWindow['mode'] }),
+                    ...(timezone === window.timezone ? {} : { timezone: timezone as string }),
                 }));
             return {
                 revision,
@@ -203,7 +266,14 @@ export function prepareCoverageStore(
                     return getCoverage(id);
                 }
                 const window = planCoverage(input, now());
-                if (overlap.get(window.ends_at, window.starts_at, target.projectId))
+                if (
+                    overlap.get({
+                        id,
+                        ends: window.ends_at,
+                        starts: window.starts_at,
+                        project: target.projectId,
+                    })
+                )
                     throw new TaskBoardError(
                         'A coverage window is already reserved for this time.',
                         409,
@@ -229,7 +299,14 @@ export function prepareCoverageStore(
                         throw new TaskBoardError(
                             'Reserve at most 366 daily coverage shifts at a time.',
                         );
-                    insertShift.run(id, ++occurrence, shift.starts_at, shift.ends_at);
+                    occurrence++;
+                    insertShift.run(
+                        id,
+                        occurrence,
+                        shift.starts_at,
+                        shift.ends_at,
+                        coverageLauncherName(id, 1, occurrence),
+                    );
                 }
                 bumpRevision.run();
                 return getCoverage(id);

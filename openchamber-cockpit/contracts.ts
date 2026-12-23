@@ -195,6 +195,7 @@ export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
 export interface CoverageSetup {
     window: CoverageReservation | null;
     cancellations: CoverageWindowSummary[];
+    edits: CoverageWindowSummary[];
     can_schedule: boolean;
 }
 
@@ -207,7 +208,7 @@ export interface CoverageWindowSummary {
 }
 
 export interface CoverageDisplayWindow extends CoverageWindowSummary {
-    shifts: { starts_at: number; ends_at: number }[];
+    shifts: { starts_at: number; ends_at: number; mode?: CoverageMode; timezone?: string }[];
 }
 
 export interface CoverageDisplay {

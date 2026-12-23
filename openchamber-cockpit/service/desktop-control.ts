@@ -157,14 +157,20 @@ async function verifyChatsScope(agent: Agent, port: number) {
 async function verifiedControl(
     directory: string,
     instanceId: string,
-    action: 'schedule.status' | 'schedule.create' | 'schedule.list' | 'schedule.toggle',
+    action:
+        | 'schedule.status'
+        | 'schedule.create'
+        | 'schedule.list'
+        | 'schedule.toggle'
+        | 'schedule.update',
     input: object,
     onWrite?: () => void,
     ownedTask?: { launcher: BoundCoverageLauncher; taskId: string },
 ) {
-    const writes = action === 'schedule.create' || action === 'schedule.toggle';
-    if (action === 'schedule.toggle' && (!ownedTask || !onWrite))
-        throw new Error('Disabling a native task requires a saved launcher and claim.');
+    const changesOwnedTask = action === 'schedule.toggle' || action === 'schedule.update';
+    const writes = action === 'schedule.create' || changesOwnedTask;
+    if (changesOwnedTask && (!ownedTask || !onWrite))
+        throw new Error('Changing a native task requires a saved launcher and claim.');
     let writeAttempted = false;
     async function check(port: number) {
         const agent = new Agent({ keepAlive: true, maxSockets: 1 });
@@ -208,7 +214,11 @@ async function verifiedControl(
                     MAX_SCHEDULE_LIST_BYTES,
                 );
                 const match = matchCoverageTask(listing, ownedTask.launcher, ownedTask.taskId);
-                if (observedCancellation(match, ownedTask.launcher.startsAt)) return {};
+                if (
+                    action === 'schedule.toggle' &&
+                    observedCancellation(match, ownedTask.launcher.startsAt)
+                )
+                    return {};
                 if (
                     match?.task.enabled !== true ||
                     !unstartedTaskState(match.state) ||
@@ -501,6 +511,41 @@ export async function disableCoverageLauncher(
     throw new TaskBoardError('Could not confirm the native launcher was disabled.', 503);
 }
 
+export async function moveCoverageLauncher(
+    directory: string,
+    instanceId: string,
+    launcher: BoundCoverageLauncher,
+    taskId: string,
+    startsAt: number,
+    claim?: () => void,
+) {
+    if (claim) {
+        if (launcher.projectId !== CHATS_DESTINATION)
+            throw new TaskBoardError(CHATS_UNVERIFIED, 409);
+        validateLauncherStart(launcher.startsAt);
+        validateLauncherStart(startsAt);
+        let attempted = false;
+        try {
+            await verifiedControl(
+                directory,
+                instanceId,
+                'schedule.update',
+                { projectId: launcher.projectId, taskId, ...oneTimeFields(startsAt) },
+                () => {
+                    validateLauncherStart(launcher.startsAt);
+                    validateLauncherStart(startsAt);
+                    claim();
+                    attempted = true;
+                },
+                { launcher, taskId },
+            );
+        } catch (error) {
+            if (!attempted) throw error;
+        }
+    }
+    return readCoverageLauncher(directory, instanceId, { ...launcher, startsAt }, taskId);
+}
+
 export async function readCoverageLauncher(
     directory: string,
     instanceId: string,
@@ -510,22 +555,40 @@ export async function readCoverageLauncher(
     const { projectId, startsAt } = launcher;
     try {
         const result = await verifiedControl(directory, instanceId, 'schedule.list', { projectId });
-        const match = matchCoverageTask(result, launcher, writtenId);
-        if (match) {
-            const { task, taskId, state } = match;
-            if (task.enabled === true && state?.nextRunAt === startsAt)
-                return { taskId, nextRunAt: startsAt };
-            if (
-                startsAt <= Date.now() &&
-                state?.lastScheduledFor === startsAt &&
-                typeof state.lastRunAt === 'number' &&
-                Number.isFinite(state.lastRunAt)
-            ) {
-                return { taskId, nextRunAt: null, lastScheduledFor: startsAt };
-            }
-        }
+        const receipt = observedLaunch(matchCoverageTask(result, launcher, writtenId), startsAt);
+        if (receipt) return receipt;
     } catch {
         // Even a second connection failure must not turn readback into another create.
     }
     throw new TaskBoardError(LAUNCHER_UNCONFIRMED, 503);
+}
+
+function observedLaunch(match: ReturnType<typeof matchCoverageTask>, startsAt: number) {
+    if (!match) return;
+    const { task, taskId, state } = match;
+    if (task.enabled === true && state?.nextRunAt === startsAt)
+        return { taskId, nextRunAt: startsAt };
+    if (
+        startsAt <= Date.now() &&
+        state?.lastScheduledFor === startsAt &&
+        typeof state.lastRunAt === 'number' &&
+        Number.isFinite(state.lastRunAt)
+    )
+        return { taskId, nextRunAt: null, lastScheduledFor: startsAt };
+}
+
+export async function readOriginalCoverageLauncher(
+    directory: string,
+    instanceId: string,
+    launcher: BoundCoverageLauncher,
+    taskId: string,
+) {
+    const listing = await verifiedControl(directory, instanceId, 'schedule.list', {
+        projectId: launcher.projectId,
+    });
+    const match = matchCoverageTask(listing, launcher, taskId);
+    if (observedLaunch(match, launcher.startsAt)) return 'retained';
+    const stopped = observedCancellation(match, launcher.startsAt);
+    if (stopped) return stopped;
+    throw new TaskBoardError('Could not verify the original native launcher.', 503);
 }

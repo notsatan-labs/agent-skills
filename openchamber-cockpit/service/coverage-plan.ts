@@ -14,6 +14,10 @@ interface CoverageShift {
     ends_at: number;
 }
 
+export function coverageLauncherName(id: string, revision: number, occurrence: number) {
+    return `On-Call launcher · ${id}:${revision}:${occurrence}`;
+}
+
 function coverageClock(timeZone: unknown) {
     if (
         typeof timeZone !== 'string' ||

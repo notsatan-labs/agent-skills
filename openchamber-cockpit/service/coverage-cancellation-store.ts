@@ -8,13 +8,19 @@ export function prepareCoverageCancellation(
     now: () => number,
 ) {
     const getWindow = db.prepare(`
-        SELECT revision, ends_at, cancellation_requested_at, cancelled_at
-        FROM coverage_windows WHERE id = ? ORDER BY revision DESC LIMIT 1
+        SELECT revision, effective_ends_at AS ends_at, cancellation_requested_at, cancelled_at,
+            EXISTS (SELECT 1 FROM coverage_windows AS draft
+                WHERE draft.id = window.id AND draft.staged_at IS NOT NULL) AS has_edit
+        FROM coverage_effective_windows AS window
+        WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
+        ORDER BY revision DESC LIMIT 1
     `);
     const hasActiveOrImminentShift = db.prepare(`
-        SELECT 1 FROM coverage_shifts
-        WHERE window_id = ? AND window_revision = ? AND starts_at <= ? AND ends_at > ?
-            AND attempted_at IS NOT NULL AND disabled_at IS NULL AND missed_at IS NULL LIMIT 1
+        SELECT 1 FROM coverage_revision_shifts AS membership
+        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        WHERE membership.window_id = ? AND membership.window_revision = ?
+            AND shift.starts_at <= ? AND shift.ends_at > ?
+            AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL LIMIT 1
     `);
     const request = db.prepare(`
         UPDATE coverage_windows SET cancellation_requested_at = ?
@@ -71,6 +77,11 @@ export function prepareCoverageCancellation(
                         409,
                     );
                 if (window.cancelled_at !== null) return;
+                if (window.has_edit)
+                    throw new TaskBoardError(
+                        'Check the pending edit before cancelling coverage.',
+                        409,
+                    );
                 const stamp = now();
                 if (window.cancellation_requested_at === null) {
                     if ((window.ends_at as number) <= stamp)

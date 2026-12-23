@@ -3,11 +3,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
 import {
+    applyCoverageEditAction,
     armCoverageShift,
     cancelCoverage,
+    coverageEditSnapshot,
     coverageSnapshot,
     disableCoverageShift,
     reserveCoverage,
+    reserveCoverageEdit,
 } from './coverage-launch.ts';
 import { planCoverage } from './coverage-plan.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
@@ -125,6 +128,13 @@ export function createBoardServer(
             const coverage = /^\/coverage\/([0-9a-f-]{36})$/.exec(path);
             const coverageShift = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)$/.exec(path);
             const coverageCancel = /^\/coverage\/([0-9a-f-]{36})\/cancel$/.exec(path);
+            const coverageEdit = /^\/coverage\/([0-9a-f-]{36})\/edit$/.exec(path);
+            const coverageEditDiscard =
+                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/discard$/.exec(path);
+            const coverageEditFinalize =
+                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/finalize$/.exec(path);
+            const coverageEditAction =
+                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
             const coverageDisable =
                 /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
             if (request.method === 'POST' && path === '/agent/attach-chat') {
@@ -174,6 +184,53 @@ export function createBoardServer(
                 respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
             } else if (request.method === 'POST' && path === '/coverage/preview') {
                 respond(response, 200, planCoverage(await readTicket(request), Date.now()));
+            } else if (coverageEdit && request.method === 'GET') {
+                respond(
+                    response,
+                    200,
+                    coverageEditSnapshot(board, coverageEdit[1], allowCoverageWrites),
+                );
+            } else if (coverageEdit && request.method === 'POST') {
+                respond(
+                    response,
+                    200,
+                    reserveCoverageEdit(
+                        board,
+                        coverageEdit[1],
+                        await readTicket(request),
+                        allowCoverageWrites,
+                    ),
+                );
+            } else if (coverageEditDiscard && request.method === 'POST') {
+                board.discardCoverageEdit(coverageEditDiscard[1], Number(coverageEditDiscard[2]));
+                respond(
+                    response,
+                    200,
+                    coverageEditSnapshot(board, coverageEditDiscard[1], allowCoverageWrites),
+                );
+            } else if (coverageEditFinalize && request.method === 'POST') {
+                board.publishCoverageEdit(coverageEditFinalize[1], Number(coverageEditFinalize[2]));
+                respond(
+                    response,
+                    200,
+                    coverageEditSnapshot(board, coverageEditFinalize[1], allowCoverageWrites),
+                );
+            } else if (coverageEditAction && request.method === 'POST') {
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                respond(
+                    response,
+                    200,
+                    await applyCoverageEditAction(
+                        board,
+                        directory,
+                        instanceId,
+                        coverageEditAction[1],
+                        Number(coverageEditAction[2]),
+                        Number(coverageEditAction[3]),
+                        allowCoverageWrites,
+                    ),
+                );
             } else if (request.method === 'POST' && coverageCancel) {
                 const { expected_revision } = await readTicket(request);
                 respond(
@@ -226,10 +283,11 @@ export function createBoardServer(
             } else if (request.method === 'GET' && path === '/coverage/current') {
                 respond(response, 200, board.coverageDisplay());
             } else if (request.method === 'GET' && path === '/coverage/pending') {
-                const { window, cancellations } = board.pendingCoverage(allowCoverageWrites);
+                const { window, cancellations, edits } = board.pendingCoverage(allowCoverageWrites);
                 respond(response, 200, {
                     window: window ? coverageSnapshot(window, allowCoverageWrites) : null,
                     cancellations,
+                    edits,
                     can_schedule: allowCoverageWrites,
                 });
             } else if (request.method === 'GET' && coverage) {

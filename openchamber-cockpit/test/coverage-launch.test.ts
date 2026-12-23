@@ -56,6 +56,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
         assert.deepEqual(await setup.json(), {
             window: null,
             cancellations: [],
+            edits: [],
             can_schedule: false,
         });
         const rejected = await fetch(`${previewOrigin}/coverage`, {

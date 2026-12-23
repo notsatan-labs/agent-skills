@@ -6,9 +6,117 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { scheduleCoverageLauncher } from '../service/desktop-control.ts';
+import {
+    launcherPromptDigest,
+    moveCoverageLauncher,
+    scheduleCoverageLauncher,
+} from '../service/desktop-control.ts';
 import { createBoardServer } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
+
+test('moving a launcher uses its saved ID and reconciles a lost reply by readback', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'coverage-move-'));
+    const directory = join(root, 'guest-data', 'cockpit');
+    mkdirSync(directory, { recursive: true });
+    const chats = join(root, 'chats');
+    const storageId = `path_${Buffer.from(chats.replaceAll('\\', '/')).toString('base64url')}`;
+    const startsAt = Date.parse('2027-01-01T09:00Z');
+    const movedTo = Date.parse('2027-01-02T10:00Z');
+    let now = startsAt - 60 * 60_000;
+    t.mock.method(Date, 'now', () => now);
+    const launcher = {
+        name: 'On-Call launcher · move fixture',
+        projectId: 'openchamber:chats',
+        model: 'fixture/model',
+        promptDigest: launcherPromptDigest('hi'),
+        startsAt,
+    };
+    const task = {
+        id: 'owned-task',
+        name: launcher.name,
+        enabled: true,
+        schedule: { kind: 'once', date: '2027-01-01', time: '09:00', timezone: 'UTC' },
+        execution: { prompt: 'hi', providerID: 'fixture', modelID: 'model' },
+        state: { nextRunAt: startsAt },
+    };
+    let claims = 0;
+    let updates = 0;
+    let hideReadback = false;
+    const desktop = createServer(async (req, res) => {
+        if (req.url === '/api/guests/cockpit/service/request') {
+            res.end(
+                JSON.stringify({ status: 200, body: JSON.stringify({ instance_id: 'fixture' }) }),
+            );
+            return;
+        }
+        if (req.url === `/api/projects/${storageId}/identity`) {
+            res.end(JSON.stringify({ projectId: storageId, identity: null }));
+            return;
+        }
+        let text = '';
+        for await (const chunk of req) text += chunk;
+        const { action, input } = JSON.parse(text);
+        if (action === 'projects.list') {
+            res.end(JSON.stringify({ projects: [{ id: launcher.projectId, path: chats }] }));
+        } else if (action === 'schedule.list') {
+            res.end(JSON.stringify({ tasks: hideReadback ? [] : [task] }));
+        } else {
+            assert.equal(action, 'schedule.update');
+            assert.equal(claims, 1);
+            assert.deepEqual(input, {
+                projectId: launcher.projectId,
+                taskId: task.id,
+                once: '2027-01-02',
+                time: '10:00',
+                timezone: 'UTC',
+            });
+            updates++;
+            task.schedule = { ...task.schedule, date: input.once, time: input.time };
+            task.state.nextRunAt = movedTo;
+            hideReadback = true;
+            req.socket.destroy();
+        }
+    });
+    desktop.listen(0, '127.0.0.1');
+    await once(desktop, 'listening');
+    t.after(async () => {
+        await new Promise<void>((resolve) => desktop.close(() => resolve()));
+        rmSync(root, { recursive: true, force: true });
+    });
+    writeFileSync(
+        join(root, 'settings.json'),
+        JSON.stringify({
+            desktopLocalPort: (desktop.address() as AddressInfo).port,
+        }),
+    );
+    const claim = () => {
+        claims++;
+    };
+    await assert.rejects(
+        moveCoverageLauncher(directory, 'fixture', launcher, 'another-task', movedTo, claim),
+        { status: 409 },
+    );
+    assert.equal(claims, 0);
+    now = startsAt - 10_000;
+    await assert.rejects(
+        moveCoverageLauncher(directory, 'fixture', launcher, task.id, movedTo, claim),
+        { status: 400 },
+    );
+    assert.equal(claims, 0);
+    assert.equal(updates, 0);
+    now = startsAt - 60 * 60_000;
+    await assert.rejects(
+        moveCoverageLauncher(directory, 'fixture', launcher, task.id, movedTo, claim),
+        { status: 503 },
+    );
+    assert.equal(updates, 1);
+    hideReadback = false;
+    assert.deepEqual(await moveCoverageLauncher(directory, 'fixture', launcher, task.id, movedTo), {
+        taskId: task.id,
+        nextRunAt: movedTo,
+    });
+    assert.equal(updates, 1);
+});
 
 test('coverage verifies Desktop identity, accepts a port override, and rediscovers a moved listener', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'coverage-desktop-'));
