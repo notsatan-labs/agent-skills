@@ -122,9 +122,13 @@
                     </label>
                     <button type="button" id="jump-to-approval" class="text-control approval-jump" hidden>Comment awaiting approval ↓</button>
                 </header>
-                <div class="ticket-fields">
+                <button id="toggle-ticket-details" type="button" aria-controls="ticket-fields" aria-expanded="false" hidden>
+                    <span id="ticket-disclosure-label">Add details</span>
+                    <span id="ticket-disclosure-sprint" class="source-meta" hidden></span>
+                </button>
+                <div class="ticket-fields" id="ticket-fields">
                     <div class="ticket-body">
-                        <section class="linked-work" aria-labelledby="linked-work-heading">
+                        <section class="linked-work" id="ticket-linked-work" aria-labelledby="linked-work-heading">
                             <h3 id="linked-work-heading">Linked work</h3>
                             <ul id="ticket-sources" class="ticket-sources" hidden></ul>
                             <details id="source-fields">
@@ -140,6 +144,7 @@
                         </section>
                         <details id="ticket-notes-section">
                             <summary>Notes<span id="ticket-notes-preview"></span><span id="ticket-notes-count"></span></summary>
+                            <label for="ticket-notes" class="quick-notes-label">Notes</label>
                             <textarea id="ticket-notes" name="body_md" aria-label="Notes" maxlength="8000" rows="4"></textarea>
                         </details>
                         <fieldset id="ticket-comments" class="comment-editor" hidden>
@@ -163,7 +168,7 @@
                         </div>
                         <input id="ticket-resolved" type="hidden">
                         <label>Priority <select id="ticket-priority"><option value="">No priority</option></select></label>
-                        <div class="tag-editor">
+                        <div class="tag-editor" id="ticket-tags">
                             <span class="saved-tag-label" id="saved-tag-label">Tags</span>
                             <div class="tag-entry" id="tag-entry">
                                 <label><span>Tags</span> <input id="tag-input" maxlength="40" placeholder="Add a tag" autocomplete="off"></label>

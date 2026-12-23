@@ -51,12 +51,18 @@ const archiveTickets = getElement('archive-tickets', HTMLElement);
 const dialog = getElement('ticket-dialog', HTMLDialogElement);
 const form = getElement('ticket-form', HTMLFormElement);
 const inputs = getElement('ticket-inputs', HTMLFieldSetElement);
+const ticketFields = getElement('ticket-fields', HTMLElement);
+const toggleDetails = getElement('toggle-ticket-details', HTMLButtonElement);
+const disclosureLabel = getElement('ticket-disclosure-label', HTMLElement);
+const disclosureSprint = getElement('ticket-disclosure-sprint', HTMLElement);
 const ticketHeading = getElement('ticket-heading', HTMLElement);
 const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
 const notesSection = getElement('ticket-notes-section', HTMLDetailsElement);
 const notesPreview = getElement('ticket-notes-preview', HTMLElement);
 const notesCount = getElement('ticket-notes-count', HTMLElement);
+const linkedWork = getElement('ticket-linked-work', HTMLElement);
+const tagFields = getElement('ticket-tags', HTMLElement);
 const laneInput = getElement('ticket-lane', HTMLInputElement);
 const statusMenu = getElement('ticket-status-menu', HTMLDetailsElement);
 const statusValue = getElement('ticket-status-value', HTMLElement);
@@ -217,6 +223,7 @@ class UnconfirmedCreateError extends Error {
 }
 
 class ResourceNotFoundError extends Error {}
+class InvalidTicketDraftError extends Error {}
 
 async function request<T>(
     method: 'GET' | 'POST' | 'PATCH',
@@ -253,6 +260,8 @@ async function request<T>(
             body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
                 ? body.error
                 : 'Could not complete the request.';
+        if (creatingTicket && (result.status === 400 || result.status === 404))
+            throw new InvalidTicketDraftError(message);
         if (result.status === 409) throw new TicketChangedError(message);
         if (result.status === 404) throw new ResourceNotFoundError(message);
         throw new Error(message);
@@ -699,6 +708,15 @@ function renderTicketStatus() {
     statusActions.replaceChildren(...laneButtons, resolution);
 }
 
+function showNewTicketDetails(open: boolean) {
+    ticketFields.hidden = !open;
+    toggleDetails.setAttribute('aria-expanded', String(open));
+    disclosureLabel.textContent = open ? 'Hide details' : 'Add details';
+    disclosureSprint.textContent =
+        open || !sprintSelect.value ? '' : (sprintSelect.selectedOptions[0]?.text ?? '');
+    disclosureSprint.hidden = !disclosureSprint.textContent;
+}
+
 function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     const fields = ticket ?? draft;
     editedTicket = ticket;
@@ -747,6 +765,24 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     renderSprintMembership();
     ticketHeading.textContent = ticket?.key ?? 'New ticket';
     dialog.dataset.editing = String(Boolean(ticket));
+    toggleDetails.hidden = Boolean(ticket);
+    if (ticket) {
+        notesSection.before(linkedWork);
+        tagFields.after(sprintMembership);
+        ticketFields.hidden = false;
+    } else {
+        ticketFields.append(linkedWork);
+        tagFields.before(sprintMembership);
+        showNewTicketDetails(
+            Boolean(
+                draft &&
+                    (draft.body_md ||
+                        draft.priority_rank ||
+                        draft.tags.length ||
+                        draft.sources.length),
+            ),
+        );
+    }
     ticketDetailsHeading.hidden = !ticket;
     closeTicketButton.hidden = !ticket;
     archiveField.hidden = !ticket;
@@ -920,6 +956,19 @@ archived.addEventListener('change', () => {
     archiveLabel.textContent = archived.checked ? 'Restore item' : 'Archive item';
 });
 notes.addEventListener('input', showNotesPreview);
+toggleDetails.addEventListener('click', () => showNewTicketDetails(ticketFields.hidden));
+form.addEventListener(
+    'invalid',
+    (event) => {
+        if (
+            ticketFields.hidden &&
+            event.target instanceof HTMLElement &&
+            ticketFields.contains(event.target)
+        )
+            showNewTicketDetails(true);
+    },
+    true,
+);
 form.addEventListener('input', showSaveActions);
 form.addEventListener('change', showSaveActions);
 form.addEventListener('click', showSaveActions);
@@ -1000,6 +1049,8 @@ async function saveTicket() {
     } catch (error) {
         checkButton.hidden = !(error instanceof UnconfirmedCreateError);
         reloadButton.hidden = !(error instanceof TicketChangedError);
+        if (ticketFields.hidden && draft.title.trim() && error instanceof InvalidTicketDraftError)
+            showNewTicketDetails(true);
         showError(
             ticketError,
             error instanceof TicketChangedError
