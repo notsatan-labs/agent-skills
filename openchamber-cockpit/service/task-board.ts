@@ -12,8 +12,16 @@ import type {
 import { activeSprints, prepareSprintStore } from './sprint-store.ts';
 import { prepareTagStore } from './tag-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
+import { prepareTicketSources } from './ticket-sources.ts';
 
-const MIGRATIONS = ['schema.sql', 'ticket-details.sql', 'sprints.sql', 'tags.sql', 'priority.sql'];
+const MIGRATIONS = [
+    'schema.sql',
+    'ticket-details.sql',
+    'sprints.sql',
+    'tags.sql',
+    'priority.sql',
+    'ticket-sources.sql',
+];
 
 function transact<T>(
     database: DatabaseSync,
@@ -104,6 +112,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
 
     const sprints = prepareSprintStore(database);
     const tags = prepareTagStore(database);
+    const sources = prepareTicketSources(database);
     const readRevision = database.prepare(
         'SELECT task_board_revision AS revision FROM app_state WHERE id = 1',
     );
@@ -185,6 +194,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             row_version: ticket.row_version as number,
             archived: ticket.archived === 1,
             sprints: sprints.forTicket(id),
+            sources: sources.forTicket(id),
             activity: readActivity.all(id).map((event) => ({
                 id: event.id as number,
                 kind: event.kind as TicketActivity['kind'],
@@ -271,6 +281,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             sprint_id,
             tags: requestedTags,
             priority_rank = null,
+            sources: requestedSources,
         }: Record<string, unknown>): CreatedTicket {
             const name = ticketTitle(title);
             const notes = ticketNotes(body_md);
@@ -283,6 +294,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 insertPlacement.run(id, laneId, rank, priority);
                 if (sprint_id !== undefined && sprint_id !== null) sprints.assign(id, sprint_id);
                 if (requestedTags !== undefined) tags.replace(id, requestedTags);
+                if (requestedSources !== undefined) sources.replace(id, requestedSources);
                 insertEvent.run(id, 'created', '[]');
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
@@ -358,6 +370,9 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 if (removed || assigned) fields.push('sprint_id');
                 if (changes.tags !== undefined && tags.replace(id, changes.tags))
                     fields.push('tags');
+                if (changes.sources !== undefined && sources.replace(id, changes.sources)) {
+                    fields.push('sources');
+                }
                 if (fields.length === 0) return detail(id, previous);
                 const rank =
                     laneId === previous.lane_id

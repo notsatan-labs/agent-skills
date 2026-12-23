@@ -11,6 +11,20 @@ export interface Tag {
 export const PRIORITY_LABELS = { 1: 'Low', 2: 'Medium', 3: 'High' } as const;
 export type PriorityRank = keyof typeof PRIORITY_LABELS;
 
+export const SOURCE_LABELS = {
+    jira: 'Jira',
+    pr: 'Pull request',
+    confluence: 'Confluence',
+} as const;
+export const MAX_TICKET_SOURCES = 12;
+
+export interface TicketSource {
+    kind: keyof typeof SOURCE_LABELS;
+    url: string;
+    title: string | null;
+    context: string | null;
+}
+
 export interface TaskCard {
     key: string;
     title: string;
@@ -69,6 +83,7 @@ export interface TaskTicket extends TaskCard {
     row_version: number;
     archived: boolean;
     sprints: Sprint[];
+    sources: TicketSource[];
     activity: TicketActivity[];
 }
 

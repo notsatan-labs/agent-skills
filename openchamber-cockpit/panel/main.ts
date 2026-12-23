@@ -8,8 +8,10 @@ import {
     type TaskBoardSnapshot,
     type TaskLane,
     type TaskTicket,
+    type TicketSource,
 } from '../contracts.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
+import { connectSourceEditor } from './source-editor.ts';
 import { connectSprintForm } from './sprint-form.ts';
 import { connectTagEditor } from './tag-editor.ts';
 
@@ -37,6 +39,7 @@ const inputs = getElement('ticket-inputs', HTMLFieldSetElement);
 const ticketHeading = getElement('ticket-heading', HTMLElement);
 const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
+const notesSection = getElement('ticket-notes-section', HTMLDetailsElement);
 const laneSelect = getElement('ticket-lane', HTMLSelectElement);
 const sprintField = getElement('ticket-sprint-field', HTMLElement);
 const sprintSelect = getElement('ticket-sprint', HTMLSelectElement);
@@ -55,6 +58,11 @@ const cancelButton = getElement('cancel-ticket', HTMLButtonElement);
 const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
 const tagEditor = connectTagEditor();
+const sourceEditor = connectSourceEditor((url) => {
+    void host.openUrl(url).catch((error) => {
+        showError(ticketError, errorMessage(error, 'Could not open the link.'));
+    });
+});
 
 for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
     priority.add(new Option(label, rank));
@@ -69,6 +77,7 @@ interface TicketDraft {
     remove_sprint_id?: number;
     tags: string[];
     priority_rank: number | null;
+    sources: TicketSource[];
 }
 
 type BoardFocus = { laneId: string } | { ticketKey: string };
@@ -387,6 +396,7 @@ function readDraft(): TicketDraft {
         lane_id: laneSelect.value,
         tags: tagEditor.values(),
         priority_rank: priority.value ? Number(priority.value) : null,
+        sources: sourceEditor.values(),
     };
     const selection = sprintSelect.value;
     if (editedTicket && selection === originalSprintValue) return draft;
@@ -407,6 +417,8 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     form.reset();
     title.value = fields?.title ?? '';
     notes.value = fields?.body_md ?? '';
+    notesSection.open = !ticket;
+    sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
     priority.value = String(fields?.priority_rank ?? '');
     tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? []);
     laneSelect.replaceChildren(
@@ -455,6 +467,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
                 sprint_id: 'sprint',
                 tags: 'tags',
                 priority_rank: 'priority',
+                sources: 'linked work',
             };
             const fields = event.changed_fields.map((field) => labels[field] ?? field).join(', ');
             entry.textContent = `${event.kind === 'created' ? 'Created' : `Updated ${fields}`} · ${when}`;
@@ -558,6 +571,7 @@ findKey.addEventListener('keydown', (event) => {
 });
 cancelButton.addEventListener('click', () => dialog.close());
 checkButton.addEventListener('click', () => {
+    if (!sourceEditor.applyPending()) return;
     setRecoveredDraft(readDraft());
     newButton.disabled = true;
     dialog.close();
@@ -589,7 +603,13 @@ dialog.addEventListener('cancel', (event) => {
 });
 
 async function saveTicket() {
-    if (saveButton.disabled || !form.reportValidity() || !tagEditor.addPending()) return;
+    if (
+        saveButton.disabled ||
+        !sourceEditor.applyPending() ||
+        !form.reportValidity() ||
+        !tagEditor.addPending()
+    )
+        return;
     const draft = readDraft();
     showError(ticketError);
     saveButton.disabled = true;

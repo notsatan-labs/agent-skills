@@ -115,4 +115,22 @@ test('the loopback service authenticates and commits only valid tickets', async 
     const differentPriority = await fetch(`${origin}/task-board?priority_rank=1`, { headers });
     assert.deepEqual((await differentPriority.json()).tickets, []);
     assert.equal((await fetch(`${origin}/task-board?priority_rank=4`, { headers })).status, 400);
+
+    const fullTicket = await fetch(`${origin}/tickets`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+            title: '字'.repeat(200),
+            body_md: '字'.repeat(8000),
+            lane_id: 'backlog',
+            tags: Array.from({ length: 12 }, (_, index) => `${index}字`.padEnd(40, '字')),
+            sources: Array.from({ length: 12 }, (_, index) => ({
+                kind: 'jira',
+                url: `https://tracker.example.test/browse/TEST-${index}?q=`.padEnd(2048, 'a'),
+                title: '字'.repeat(200),
+                context: '字'.repeat(160),
+            })),
+        }),
+    });
+    assert.equal(fullTicket.status, 201);
 });

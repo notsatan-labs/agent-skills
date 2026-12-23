@@ -57,7 +57,26 @@
             <fieldset id="ticket-inputs" class="editor-fields">
                 <label>Title <input id="ticket-title" name="title" maxlength="200" required autofocus></label>
                 <div class="ticket-fields">
-                    <label>Notes <textarea id="ticket-notes" name="body_md" maxlength="8000" rows="4"></textarea></label>
+                    <div class="ticket-body">
+                        <section aria-labelledby="linked-work-heading">
+                            <h3 id="linked-work-heading">Linked work</h3>
+                            <ul id="ticket-sources" class="ticket-sources" hidden></ul>
+                            <details id="source-fields">
+                                <summary id="source-summary">Add link</summary>
+                                <div class="source-entry">
+                                    <label>Type <select id="source-kind"></select></label>
+                                    <label>URL <input id="source-url" type="url" maxlength="2048" autocomplete="off"></label>
+                                    <label>Link title <input id="source-title" maxlength="200"></label>
+                                    <label>Repository or site <input id="source-context" maxlength="160"></label>
+                                    <button type="button" id="save-source">Apply link</button>
+                                </div>
+                            </details>
+                        </section>
+                        <details id="ticket-notes-section">
+                            <summary>Notes</summary>
+                            <textarea id="ticket-notes" name="body_md" aria-label="Notes" maxlength="8000" rows="4"></textarea>
+                        </details>
+                    </div>
                     <div class="ticket-details">
                         <label>Lane <select id="ticket-lane" name="lane_id"></select></label>
                         <div class="ticket-sprint" id="ticket-sprint-field" hidden>

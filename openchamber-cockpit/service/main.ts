@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
-const MAX_BODY_BYTES = 64_000;
+const MAX_BODY_BYTES = 128_000; // Fits a full ticket with JSON-escaped notes and source metadata.
 
 function respond(response: ServerResponse, status: number, data: object): void {
     response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

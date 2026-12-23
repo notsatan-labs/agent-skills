@@ -256,8 +256,116 @@ function prepareTagStore(database) {
   };
 }
 
+// contracts.ts
+var SOURCE_LABELS = {
+  jira: "Jira",
+  pr: "Pull request",
+  confluence: "Confluence"
+};
+var MAX_TICKET_SOURCES = 12;
+
+// source-url.ts
+function normalizeSourceUrl(value, kind) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!/^https?:\/\//i.test(text) || text.length > 2048 || text.includes("\\")) return null;
+  for (const character of text) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) return null;
+  }
+  const url = URL.parse(text);
+  if (!url || url.username || url.password) return null;
+  const { hostname, pathname } = url;
+  const jiraIssue = kind === "jira" && /\/browse\/[A-Z][A-Z0-9_]*-\d+\/?$/i.test(pathname);
+  const pullRequest = kind === "pr" && (hostname === "github.com" && /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(pathname) || /\/-\/merge_requests\/\d+\/?$/.test(pathname) || hostname === "bitbucket.org" && /^\/[^/]+\/[^/]+\/pull-requests\/\d+\/?$/.test(pathname));
+  const wikiPage = kind === "confluence" && pathname.match(/^(.*\/wiki\/spaces\/[^/]+\/pages\/\d+)(?:\/[^/]*)?\/?$/);
+  if (jiraIssue || pullRequest || wikiPage) {
+    url.pathname = wikiPage ? wikiPage[1] : pathname.replace(/\/$/, "");
+    url.search = url.search.slice(1).split("&").filter((part) => !part.startsWith("utm_")).join("&");
+  }
+  return url.href.length <= 2048 ? url.href : null;
+}
+
+// service/ticket-sources.ts
+function optionalText(value, limit, field) {
+  if (value == null) return null;
+  if (typeof value !== "string" || value.trim().length > limit || value.includes("\0")) {
+    throw new TaskBoardError(`Use at most ${limit} characters for a link's ${field}.`);
+  }
+  return value.trim() || null;
+}
+function parseSources(input) {
+  if (!Array.isArray(input) || input.length > MAX_TICKET_SOURCES) {
+    throw new TaskBoardError(`Use at most ${MAX_TICKET_SOURCES} linked work items per ticket.`);
+  }
+  const sources = /* @__PURE__ */ new Map();
+  for (const value of input) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new TaskBoardError("Each linked work item must be a link.");
+    }
+    const { kind, url, title, context } = value;
+    if (typeof kind !== "string" || !Object.hasOwn(SOURCE_LABELS, kind)) {
+      throw new TaskBoardError("Choose Jira, Pull request, or Confluence for each link.");
+    }
+    const sourceKind = kind;
+    const normalized = normalizeSourceUrl(url, sourceKind);
+    if (!normalized) {
+      throw new TaskBoardError(
+        "Enter an HTTP or HTTPS URL without credentials (at most 2,048 characters)."
+      );
+    }
+    sources.set(normalized, {
+      kind: sourceKind,
+      url: normalized,
+      title: optionalText(title, 200, "title"),
+      context: optionalText(context, 160, "context")
+    });
+  }
+  return sources;
+}
+function prepareTicketSources(database) {
+  const read = database.prepare(`
+        SELECT kind, url, title, context FROM ticket_sources WHERE ticket_id = ? ORDER BY id
+    `);
+  const remove = database.prepare("DELETE FROM ticket_sources WHERE ticket_id = ? AND url = ?");
+  const save = database.prepare(`
+        INSERT INTO ticket_sources(ticket_id, kind, url, title, context) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(ticket_id, url) DO UPDATE
+        SET kind = excluded.kind, title = excluded.title, context = excluded.context
+        WHERE kind IS NOT excluded.kind OR title IS NOT excluded.title OR context IS NOT excluded.context
+    `);
+  return {
+    forTicket: (ticketId2) => read.all(ticketId2).map(({ kind, url, title, context }) => ({
+      kind,
+      url,
+      title,
+      context
+    })),
+    replace(ticketId2, input) {
+      const sources = parseSources(input);
+      let changed = false;
+      for (const { url } of read.all(ticketId2)) {
+        if (!sources.has(url)) {
+          remove.run(ticketId2, url);
+          changed = true;
+        }
+      }
+      for (const { kind, url, title, context } of sources.values()) {
+        if (save.run(ticketId2, kind, url, title, context).changes > 0) changed = true;
+      }
+      return changed;
+    }
+  };
+}
+
 // service/task-board.ts
-var MIGRATIONS = ["schema.sql", "ticket-details.sql", "sprints.sql", "tags.sql", "priority.sql"];
+var MIGRATIONS = [
+  "schema.sql",
+  "ticket-details.sql",
+  "sprints.sql",
+  "tags.sql",
+  "priority.sql",
+  "ticket-sources.sql"
+];
 function transact(database, begin, operation) {
   database.exec(begin);
   try {
@@ -327,6 +435,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   }
   const sprints = prepareSprintStore(database);
   const tags = prepareTagStore(database);
+  const sources = prepareTicketSources(database);
   const readRevision = database.prepare(
     "SELECT task_board_revision AS revision FROM app_state WHERE id = 1"
   );
@@ -406,6 +515,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       row_version: ticket.row_version,
       archived: ticket.archived === 1,
       sprints: sprints.forTicket(id),
+      sources: sources.forTicket(id),
       activity: readActivity.all(id).map((event) => ({
         id: event.id,
         kind: event.kind,
@@ -474,7 +584,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       lane_id,
       sprint_id,
       tags: requestedTags,
-      priority_rank = null
+      priority_rank = null,
+      sources: requestedSources
     }) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
@@ -487,6 +598,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         insertPlacement.run(id, laneId, rank, priority);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
         if (requestedTags !== void 0) tags.replace(id, requestedTags);
+        if (requestedSources !== void 0) sources.replace(id, requestedSources);
         insertEvent.run(id, "created", "[]");
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -537,6 +649,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (removed || assigned) fields.push("sprint_id");
         if (changes.tags !== void 0 && tags.replace(id, changes.tags))
           fields.push("tags");
+        if (changes.sources !== void 0 && sources.replace(id, changes.sources)) {
+          fields.push("sources");
+        }
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);
@@ -580,7 +695,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
 }
 
 // service/main.ts
-var MAX_BODY_BYTES = 64e3;
+var MAX_BODY_BYTES = 128e3;
 function respond(response, status, data) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(data));
