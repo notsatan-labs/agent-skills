@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
+import { planCoverage } from './coverage-plan.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
 import {
     publishReportingAddress,
@@ -157,6 +158,8 @@ export function createBoardServer(
                 if (!directory || !isAbsolute(directory))
                     throw new TaskBoardError('Coverage is available in Desktop.', 503);
                 respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
+            } else if (request.method === 'POST' && path === '/coverage/preview') {
+                respond(response, 200, planCoverage(await readTicket(request), Date.now()));
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');
                 respond(
