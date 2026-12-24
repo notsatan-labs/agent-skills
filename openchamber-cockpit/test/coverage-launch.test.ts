@@ -46,7 +46,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     const rendered = join(directory, 'rendered-prompts');
     mkdirSync(templates);
     writeFileSync(join(templates, 'prompt-lead.md'), 'Watch {{SOURCE}}.');
-    writeFileSync(join(templates, 'secrets.yaml'), 'SOURCE: "Initial feed"\n');
+    writeFileSync(join(templates, '.env'), 'SOURCE="Initial feed"\n');
     const chats = join(root, 'chats');
     const chatsStorageId = `path_${Buffer.from(chats.replaceAll('\\', '/')).toString('base64url')}`;
     const config = join(directory, 'coverage-launcher.json');
@@ -186,7 +186,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     assert.equal((await save()).status, 200);
     assert.equal((await pending()).id, id);
     assert.deepEqual(actions, []);
-    writeFileSync(join(templates, 'secrets.yaml'), 'SOURCE: "Updated feed"\n');
+    writeFileSync(join(templates, '.env'), 'SOURCE="Updated feed"\n');
     assert.equal((await arm()).status, 404);
     assert.equal(board.getCoverage(id).shifts[0].attempted_at, null);
     assert.ok(board.getCoverage(id).shifts[0].rejected_at);

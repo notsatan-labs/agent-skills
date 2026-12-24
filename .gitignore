@@ -33,3 +33,10 @@ password.**
 host_vars/
 
 /openchamber-cockpit/node_modules/
+
+# Private On-Call settings and their editor backups
+/prompts/.env*
+/prompts/..env.*
+!/prompts/.env.example
+/prompts/secrets.yaml*
+/prompts/.secrets.yaml.*

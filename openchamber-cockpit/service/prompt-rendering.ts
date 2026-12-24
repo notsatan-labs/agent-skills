@@ -14,13 +14,12 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { parseDocument } from 'yaml';
+import { parseEnv } from 'node:util';
 import { TaskBoardError } from './task-board-error.ts';
 
 const maxFileBytes = 64 * 1024;
 const templateName = /^(?:architecture|prompt-[a-z0-9-]{1,80})\.md$/;
 const workerBase = 'prompt-worker.md';
-const keyName = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const placeholder = /\{\{([A-Za-z_][A-Za-z0-9_.-]*)\}\}/g;
 
 function entries(directory: string) {
@@ -49,40 +48,6 @@ function readInput(directory: string, name: string) {
     }
 }
 
-function promptValues(directory: string, hasSettings: boolean) {
-    if (!hasSettings) return new Map<string, unknown>();
-    const source = readInput(directory, 'secrets.yaml');
-    try {
-        const document = parseDocument(source, {
-            prettyErrors: false,
-            uniqueKeys: true,
-            merge: false,
-            intAsBigInt: true,
-        });
-        if (document.errors.length || document.warnings.length) throw new Error();
-        if (document.contents === null) return new Map<string, unknown>();
-        const values: unknown = document.toJS({ maxAliasCount: 0, mapAsMap: true });
-        if (!(values instanceof Map)) throw new Error();
-        for (const [key, value] of values) {
-            if (
-                typeof key !== 'string' ||
-                !keyName.test(key) ||
-                (typeof value !== 'string' &&
-                    typeof value !== 'boolean' &&
-                    typeof value !== 'bigint' &&
-                    !(typeof value === 'number' && Number.isFinite(value)))
-            )
-                throw new Error();
-        }
-        return values as Map<string, unknown>;
-    } catch {
-        throw new TaskBoardError(
-            'Use flat YAML with named keys and scalar values in prompts/secrets.yaml.',
-            503,
-        );
-    }
-}
-
 function removeOldFiles(directory: string, keep: ReadonlySet<string>) {
     for (const file of entries(directory)) {
         if (templateName.test(file.name) && !file.isDirectory() && !keep.has(file.name))
@@ -105,10 +70,9 @@ export function renderPrompts(directory: string) {
             return null;
         }
 
-        const values = promptValues(
-            source,
-            inputs.some(({ name }) => name === 'secrets.yaml'),
-        );
+        const values: NodeJS.Dict<string> = inputs.some(({ name }) => name === '.env')
+            ? parseEnv(readInput(source, '.env'))
+            : {};
         const templates = new Map(names.map((name) => [name, readInput(source, name).trim()]));
         const base = names.some((name) => name.startsWith('prompt-worker-'))
             ? readInput(source, workerBase).trim()
@@ -121,9 +85,9 @@ export function renderPrompts(directory: string) {
             const text = worker ? `${base}\n\n${template}` : template;
             let bytes = Buffer.byteLength(text);
             const final = text.replaceAll(placeholder, (match, key: string) => {
-                if (!values.has(key))
+                const value = Object.hasOwn(values, key) ? values[key] : undefined;
+                if (value === undefined)
                     throw new TaskBoardError(`Missing prompt key ${key} for ${name}.`, 503);
-                const value = String(values.get(key));
                 bytes += Buffer.byteLength(value) - match.length;
                 if (bytes > 2 * maxFileBytes)
                     throw new TaskBoardError(`Rendered prompt ${name} is too large.`, 503);

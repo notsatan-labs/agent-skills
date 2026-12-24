@@ -56,10 +56,11 @@ test('the installed bundle replaces prompt drafts on each startup', async (t) =>
         copyFileSync(new URL(file, serviceDirectory), join(directory, file));
     const { startBoardService }: Pick<typeof import('../service/main.ts'), 'startBoardService'> =
         await import(pathToFileURL(bundle).href);
+    const originalAlertSource = process.env.ALERT_SOURCE;
     write('prompt-worker.md', 'Check the assigned source.\n');
     write('prompt-worker-alerts.md', 'Read {{ALERT_SOURCE}}.\n');
     write('prompt-worker-logs.md', 'Read {{LOG_SOURCE}}.\n');
-    write('secrets.yaml', 'ALERT_SOURCE: "First alert feed"\nLOG_SOURCE: "Log feed"\n');
+    write('.env', 'ALERT_SOURCE="Feed #001"\nLOG_SOURCE=00123\n');
     async function startAndRead() {
         const server = startBoardService(directory, 0, 'dashboard');
         try {
@@ -70,13 +71,17 @@ test('the installed bundle replaces prompt drafts on each startup', async (t) =>
         }
     }
 
-    assert.equal(await startAndRead(), 'Check the assigned source.\n\nRead First alert feed.\n');
-    write('secrets.yaml', 'ALERT_SOURCE: "$& {{LOG_SOURCE}}"\nLOG_SOURCE: "Log feed"\n');
-    assert.equal(await startAndRead(), 'Check the assigned source.\n\nRead $& {{LOG_SOURCE}}.\n');
+    assert.equal(await startAndRead(), 'Check the assigned source.\n\nRead Feed #001.\n');
+    write('.env', 'ALERT_SOURCE="$& $HOME {{LOG_SOURCE}}"\nLOG_SOURCE=00123\n');
+    assert.equal(
+        await startAndRead(),
+        'Check the assigned source.\n\nRead $& $HOME {{LOG_SOURCE}}.\n',
+    );
     assert.equal(
         readFileSync(join(output, 'prompt-worker-logs.md'), 'utf8'),
-        'Check the assigned source.\n\nRead Log feed.\n',
+        'Check the assigned source.\n\nRead 00123.\n',
     );
+    assert.equal(process.env.ALERT_SOURCE, originalAlertSource);
     assert.equal(
         readFileSync(join(source, 'prompt-worker-alerts.md'), 'utf8'),
         'Read {{ALERT_SOURCE}}.\n',
@@ -97,7 +102,7 @@ test('a new coverage reservation refreshes prompts and does not use stale output
         board.close();
     });
     write('prompt-lead.md', 'Watch {{SOURCE}}.');
-    write('secrets.yaml', 'SOURCE: "First feed"\n');
+    write('.env', 'SOURCE="First feed"\n');
     writeFileSync(
         join(directory, 'coverage-launcher.json'),
         JSON.stringify({
@@ -120,7 +125,7 @@ test('a new coverage reservation refreshes prompts and does not use stale output
         launcherPromptDigest(`Read the prepared prompt in ${output}.`),
     );
 
-    write('secrets.yaml', 'OTHER: "DO_NOT_ECHO_VALUE"\n');
+    write('.env', 'OTHER="DO_NOT_ECHO_VALUE"\n');
     const next = {
         ...coverage,
         id: '978341cb-b864-4286-b4e0-9029b850366c',
@@ -170,7 +175,8 @@ test('only the active registered Lead can rebuild and recover the prompt directo
         await close(service);
         board.close();
     });
-    write('prompt-lead.md', 'Lead prompt.');
+    write('prompt-lead.md', 'Lead watches {{SOURCE}}.');
+    write('.env', 'SOURCE="Lead feed"\n');
     const tools = reportTools(file);
     const call = (name: string, sessionID: string) => {
         const tool = tools.find((entry) => entry.name === name);
@@ -189,7 +195,7 @@ test('only the active registered Lead can rebuild and recover the prompt directo
         prompts_dir: output,
         files: ['prompt-lead.md'],
     });
-    assert.equal(readFileSync(join(output, 'prompt-lead.md'), 'utf8'), 'Lead prompt.\n');
+    assert.equal(readFileSync(join(output, 'prompt-lead.md'), 'utf8'), 'Lead watches Lead feed.\n');
     now = new Date(shift.ends_at);
     await assert.rejects(refresh(leadSessionId), /active shift/);
 });
