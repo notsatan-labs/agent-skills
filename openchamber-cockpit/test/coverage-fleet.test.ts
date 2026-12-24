@@ -19,6 +19,7 @@ function fixture(t: TestContext) {
         '435f6546-3ccb-4c56-ae57-bd8bef48a92d',
         {
             mode: 'business_hours',
+            date_range: true,
             timezone: 'UTC',
             starts_on: '2027-01-01',
             starts_at_time: '09:00',

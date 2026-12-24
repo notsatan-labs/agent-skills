@@ -115,7 +115,7 @@ export function planCoverage(
     if (input.starts_now !== undefined && typeof input.starts_now !== 'boolean') {
         throw new TaskBoardError('Start now must be true or false.');
     }
-    if (input.date_range !== undefined && typeof input.date_range !== 'boolean') {
+    if (typeof input.date_range !== 'boolean') {
         throw new TaskBoardError('Choose Single day or Date range.');
     }
     const clock = coverageClock(input.timezone);
@@ -127,10 +127,13 @@ export function planCoverage(
     if (start.instant <= now || start.instant >= end.instant || start.day > end.day) {
         throw new TaskBoardError('Coverage must start in the future and end after it starts.');
     }
+    if (!input.date_range && start.day !== end.day) {
+        throw new TaskBoardError('Choose Date range for coverage across multiple dates.');
+    }
     const plan: CoveragePlan = {
         mode: input.mode,
         timezone: clock.resolvedOptions().timeZone,
-        date_range: input.date_range === true || start.day !== end.day,
+        date_range: input.date_range,
         starts_on: start.day,
         ends_on: end.day,
         starts_at_time: start.time,

@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CoverageEditState } from '../contracts.ts';
 import {
-    CHATS_DESTINATION,
     coverageLauncherTarget,
     disableCoverageLauncher,
     launcherPromptDigest,
@@ -78,10 +77,7 @@ export function coverageSnapshot(
 ) {
     return {
         ...window,
-        can_schedule:
-            allowWrites &&
-            window.project_id === CHATS_DESTINATION &&
-            window.cancellation_requested_at === null,
+        can_schedule: allowWrites && window.cancellation_requested_at === null,
     };
 }
 

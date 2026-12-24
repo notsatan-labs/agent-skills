@@ -7,7 +7,7 @@ interface ShiftTime {
 }
 
 interface SavedLauncher extends ShiftTime {
-    effective_ends_at?: number;
+    effective_ends_at: number;
     attempted_at: number | null;
     native_task_id: string | null;
 }
@@ -20,13 +20,10 @@ export function planFutureLaunchers<Saved extends SavedLauncher>(
     if (requested.some(({ starts_at }) => starts_at <= now))
         throw new TaskBoardError('Edited launch times must be in the future.');
     const active = stored.find(
-        ({ starts_at, ends_at, effective_ends_at, attempted_at }) =>
-            attempted_at !== null && starts_at <= now && now < (effective_ends_at ?? ends_at),
+        ({ starts_at, effective_ends_at, attempted_at }) =>
+            attempted_at !== null && starts_at <= now && now < effective_ends_at,
     );
-    if (
-        active &&
-        requested.some(({ starts_at }) => starts_at < (active.effective_ends_at ?? active.ends_at))
-    )
+    if (active && requested.some(({ starts_at }) => starts_at < active.effective_ends_at))
         throw new TaskBoardError('New shifts must start after the current shift ends.', 409);
     if (
         stored.some(

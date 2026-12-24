@@ -24,6 +24,7 @@ test('back-to-back shifts require ending the active shift before cancelling the 
         '54cf42d3-fda0-4ddf-b2aa-b31b3b098418',
         {
             mode: 'business_hours',
+            date_range: true,
             timezone: 'UTC',
             starts_on: '2027-01-01',
             starts_at_time: '09:00',
@@ -44,6 +45,7 @@ test('back-to-back shifts require ending the active shift before cancelling the 
     board.registerCoverageLead(first.id, `launcher-${first.id}`, 'ses_fixture-lead');
     const revision = board.reserveCoverageEdit(window.id, window.revision, {
         mode: 'continuous',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '17:00',
@@ -96,6 +98,7 @@ for (const [scenario, outcome, cancelWindow, attach] of [
             '54cf42d3-fda0-4ddf-b2aa-b31b3b098418',
             {
                 mode: 'business_hours',
+                date_range: true,
                 timezone: 'UTC',
                 starts_on: '2027-01-01',
                 starts_at_time: '09:00',
@@ -288,6 +291,7 @@ for (const [scenario, outcome, cancelWindow, attach] of [
         } else if (outcome === 'accepted') {
             const revision = board.reserveCoverageEdit(window.id, window.revision, {
                 mode: 'continuous',
+                date_range: true,
                 timezone: 'UTC',
                 starts_on: '2027-01-01',
                 starts_at_time: '15:00',

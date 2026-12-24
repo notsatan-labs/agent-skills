@@ -33,6 +33,7 @@ test('cancelling a future window reconciles a lost disable reply by saved task I
         id,
         {
             mode: 'business_hours',
+            date_range: true,
             timezone: 'UTC',
             starts_on: '2027-01-01',
             starts_at_time: '09:00',

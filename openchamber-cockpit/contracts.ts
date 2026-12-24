@@ -166,7 +166,7 @@ export type CoverageMode = 'business_hours' | 'continuous';
 export interface CoverageDraft {
     mode: CoverageMode;
     timezone: string;
-    date_range?: boolean;
+    date_range: boolean;
     starts_on: string;
     ends_on: string;
     starts_at_time: string;
@@ -181,7 +181,7 @@ export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
     revision: number;
     starts_at: number;
     ends_at: number;
-    effective_ends_at?: number;
+    effective_ends_at: number;
     can_schedule: boolean;
     cancellation_requested_at: number | null;
     cancelled_at: number | null;
@@ -191,7 +191,7 @@ export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
         occurrence: number;
         starts_at: number;
         ends_at: number;
-        effective_ends_at?: number;
+        effective_ends_at: number;
         attempted_at: number | null;
         native_task_id: string | null;
         disabled_at: number | null;

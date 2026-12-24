@@ -40,7 +40,7 @@ export interface SavedCoverageShift {
     occurrence: number;
     starts_at: number;
     ends_at: number;
-    effective_ends_at?: number;
+    effective_ends_at: number;
     attempted_at: number | null;
     rejected_at: number | null;
     acknowledged: 0 | 1;
@@ -66,12 +66,6 @@ export function prepareCoverageOverlap(database: DatabaseSync) {
                         AND shift.starts_at < $ends AND shift.ends_at > $starts
                         AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL)
             )
-            AND (project_id = $project OR EXISTS (
-                SELECT 1 FROM coverage_revision_shifts AS membership
-                JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-                WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-                    AND shift.attempted_at IS NOT NULL
-            ))
         LIMIT 1
     `);
 }
@@ -138,7 +132,7 @@ export function prepareCoverageStore(
                 SELECT 1 FROM coverage_shifts AS shift
                 WHERE window_id = window.id AND window_revision = window.revision
                     AND native_task_id IS NULL
-                    AND (attempted_at IS NOT NULL OR (? AND window.project_id = ? AND starts_at > ?))
+                    AND (attempted_at IS NOT NULL OR (? AND starts_at > ?))
                     AND NOT EXISTS (SELECT 1 FROM coverage_edit_actions
                         WHERE next_shift_id = shift.id AND skipped_at IS NOT NULL)
             )
@@ -227,7 +221,7 @@ export function prepareCoverageStore(
         getCoverage,
         pendingCoverage(allowWrites: boolean) {
             const time = now();
-            const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
+            const pending = pendingWindow.get(time, Number(allowWrites), time);
             const previous = previousCoverage.get() as
                 | (Omit<PreviousCoverage, 'date_range'> & { date_range: 0 | 1 })
                 | undefined;
@@ -266,6 +260,8 @@ export function prepareCoverageStore(
         reserveCoverage(id: string, input: Record<string, unknown>, target: LauncherTarget) {
             if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
                 throw new TaskBoardError('A valid coverage reservation ID is required.');
+            if (target.projectId !== CHATS_DESTINATION)
+                throw new TaskBoardError('Choose the Desktop Chats destination for coverage.', 409);
             const requestFields = JSON.stringify([
                 input.mode,
                 input.timezone,
@@ -280,11 +276,9 @@ export function prepareCoverageStore(
             return write(() => {
                 const priorWindow = readWindow.get(id);
                 if (priorWindow) {
-                    const dateRange =
-                        input.date_range === true || priorWindow.starts_on !== priorWindow.ends_on;
                     if (
                         priorWindow.request_fields !== requestFields ||
-                        Boolean(priorWindow.date_range) !== dateRange
+                        Boolean(priorWindow.date_range) !== input.date_range
                     )
                         throw new TaskBoardError(
                             'This coverage reservation already has different settings.',
@@ -298,7 +292,6 @@ export function prepareCoverageStore(
                         id,
                         ends: window.ends_at,
                         starts: window.starts_at,
-                        project: target.projectId,
                     })
                 )
                     throw new TaskBoardError(

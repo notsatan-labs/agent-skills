@@ -234,7 +234,7 @@ CREATE TABLE coverage_windows (
         CHECK (superseded_at IS NULL OR (staged_at IS NULL AND superseded_at >= 0)),
     wind_down_cancel_shift_id INTEGER REFERENCES coverage_shifts(id)
         CHECK (wind_down_cancel_shift_id IS NULL OR cancellation_requested_at IS NOT NULL),
-    date_range INTEGER NOT NULL DEFAULT 0
+    date_range INTEGER NOT NULL
         CHECK (date_range IN (0, 1)),
     PRIMARY KEY (id, revision)
 ) STRICT;
@@ -265,8 +265,8 @@ CREATE TABLE coverage_shifts (
             missed_at IS NULL OR
             (native_task_id IS NOT NULL AND disabled_at IS NULL AND missed_at >= starts_at)
         ),
-    launcher_name TEXT
-        CHECK (launcher_name IS NULL OR length(launcher_name) BETWEEN 1 AND 80),
+    launcher_name TEXT NOT NULL
+        CHECK (length(launcher_name) BETWEEN 1 AND 80),
     retained_mode TEXT
         CHECK (retained_mode IS NULL OR retained_mode IN ('continuous', 'business_hours')),
     retained_timezone TEXT,

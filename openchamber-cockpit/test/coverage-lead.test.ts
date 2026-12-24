@@ -24,6 +24,7 @@ test('a scheduled Lead registers only its verified chat and exact retries are sa
         '0f6e0913-4c00-4c0d-8824-86ba37b4358d',
         {
             mode: 'continuous',
+            date_range: true,
             timezone: 'UTC',
             starts_on: '2027-01-01',
             starts_at_time: '09:00',

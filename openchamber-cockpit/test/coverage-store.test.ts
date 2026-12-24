@@ -12,13 +12,14 @@ test('restarting preserves the Start now reservation and never grants a second n
     const id = 'c122ce18-a692-477c-a0d3-1bfe637aa6f5';
     const window = {
         mode: 'continuous',
+        date_range: true,
         starts_now: true,
         ends_on: '2026-11-02',
         ends_at_time: '08:00',
         timezone: 'America/New_York',
     };
     const target = {
-        projectId: 'fixture-project',
+        projectId: 'openchamber:chats',
         model: 'fixture/model',
         promptDigest: 'a'.repeat(64),
     };
@@ -78,12 +79,13 @@ test('an oversized daily reservation leaves no partially materialized window', (
     t.after(() => board.close());
     const id = '2ade775d-bb50-4556-90fc-b6e99ed05361';
     const target = {
-        projectId: 'fixture-project',
+        projectId: 'openchamber:chats',
         model: 'fixture/model',
         promptDigest: 'a'.repeat(64),
     };
     const input = {
         mode: 'business_hours',
+        date_range: true,
         starts_on: '2027-01-02',
         starts_at_time: '09:00',
         ends_on: '2028-01-04',

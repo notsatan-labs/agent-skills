@@ -25,6 +25,7 @@ const projectId = 'openchamber:chats';
 const coverage = {
     id: '6bc6c3a1-4543-4c51-8d45-c1da74213f34',
     mode: 'continuous',
+    date_range: true,
     timezone: 'UTC',
     starts_on: '2027-01-01',
     starts_at_time: '09:00',

@@ -150,11 +150,8 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
         const now = Date.now();
         const hasEdit = pendingEdits.has(target.id);
         editOption.textContent = hasEdit ? 'Finish coverage edit…' : 'Edit coverage…';
-        const effectiveEnd = window?.effective_ends_at ?? window?.ends_at;
         editCoverage.disabled =
-            ending ||
-            (!hasEdit &&
-                (!window?.can_schedule || effectiveEnd === undefined || effectiveEnd <= now));
+            ending || (!hasEdit && (!window?.can_schedule || window.effective_ends_at <= now));
         let active = renderHeader(target, now);
         if (window) {
             const cutoff = window.wind_down;
@@ -181,7 +178,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
                         ...shift,
                         ...current,
                         ends_at: Math.min(
-                            shift.effective_ends_at ?? shift.ends_at,
+                            shift.effective_ends_at,
                             current?.ends_at ?? shift.ends_at,
                         ),
                         planned_ends_at: shift.ends_at,
@@ -191,7 +188,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
             if (retained && !remaining.some(({ starts_at }) => starts_at === retained.starts_at))
                 remaining.push(retained);
             active = renderHeader(
-                { ...window, ends_at: effectiveEnd ?? window.ends_at, shifts: remaining },
+                { ...window, ends_at: window.effective_ends_at, shifts: remaining },
                 now,
             );
         }

@@ -674,7 +674,7 @@ async function matchingLauncher(directory, launcher) {
 function coverageSnapshot({ prompt_digest: _digest, ...window }, allowWrites) {
   return {
     ...window,
-    can_schedule: allowWrites && window.project_id === CHATS_DESTINATION && window.cancellation_requested_at === null
+    can_schedule: allowWrites && window.cancellation_requested_at === null
   };
 }
 async function reserveCoverage(board, directory, input, allowWrites) {
@@ -1042,7 +1042,7 @@ function planCoverage(input, now) {
   if (input.starts_now !== void 0 && typeof input.starts_now !== "boolean") {
     throw new TaskBoardError("Start now must be true or false.");
   }
-  if (input.date_range !== void 0 && typeof input.date_range !== "boolean") {
+  if (typeof input.date_range !== "boolean") {
     throw new TaskBoardError("Choose Single day or Date range.");
   }
   const clock = coverageClock(input.timezone);
@@ -1052,10 +1052,13 @@ function planCoverage(input, now) {
   if (start.instant <= now || start.instant >= end.instant || start.day > end.day) {
     throw new TaskBoardError("Coverage must start in the future and end after it starts.");
   }
+  if (!input.date_range && start.day !== end.day) {
+    throw new TaskBoardError("Choose Date range for coverage across multiple dates.");
+  }
   const plan = {
     mode: input.mode,
     timezone: clock.resolvedOptions().timeZone,
-    date_range: input.date_range === true || start.day !== end.day,
+    date_range: input.date_range,
     starts_on: start.day,
     ends_on: end.day,
     starts_at_time: start.time,
@@ -1287,9 +1290,9 @@ function planFutureLaunchers(stored, requested, now) {
   if (requested.some(({ starts_at }) => starts_at <= now))
     throw new TaskBoardError("Edited launch times must be in the future.");
   const active = stored.find(
-    ({ starts_at, ends_at, effective_ends_at, attempted_at }) => attempted_at !== null && starts_at <= now && now < (effective_ends_at ?? ends_at)
+    ({ starts_at, effective_ends_at, attempted_at }) => attempted_at !== null && starts_at <= now && now < effective_ends_at
   );
-  if (active && requested.some(({ starts_at }) => starts_at < (active.effective_ends_at ?? active.ends_at)))
+  if (active && requested.some(({ starts_at }) => starts_at < active.effective_ends_at))
     throw new TaskBoardError("New shifts must start after the current shift ends.", 409);
   if (stored.some(
     ({ attempted_at, native_task_id }) => attempted_at !== null && native_task_id === null
@@ -1337,12 +1340,6 @@ function prepareCoverageOverlap(database) {
                         AND shift.starts_at < $ends AND shift.ends_at > $starts
                         AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL)
             )
-            AND (project_id = $project OR EXISTS (
-                SELECT 1 FROM coverage_revision_shifts AS membership
-                JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-                WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-                    AND shift.attempted_at IS NOT NULL
-            ))
         LIMIT 1
     `);
 }
@@ -1404,7 +1401,7 @@ function prepareCoverageStore(database, write, now) {
                 SELECT 1 FROM coverage_shifts AS shift
                 WHERE window_id = window.id AND window_revision = window.revision
                     AND native_task_id IS NULL
-                    AND (attempted_at IS NOT NULL OR (? AND window.project_id = ? AND starts_at > ?))
+                    AND (attempted_at IS NOT NULL OR (? AND starts_at > ?))
                     AND NOT EXISTS (SELECT 1 FROM coverage_edit_actions
                         WHERE next_shift_id = shift.id AND skipped_at IS NOT NULL)
             )
@@ -1491,7 +1488,7 @@ function prepareCoverageStore(database, write, now) {
     getCoverage,
     pendingCoverage(allowWrites) {
       const time = now();
-      const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
+      const pending = pendingWindow.get(time, Number(allowWrites), time);
       const previous = previousCoverage.get();
       return {
         window: pending ? getCoverage(pending.id) : null,
@@ -1520,6 +1517,8 @@ function prepareCoverageStore(database, write, now) {
     reserveCoverage(id, input, target) {
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
         throw new TaskBoardError("A valid coverage reservation ID is required.");
+      if (target.projectId !== CHATS_DESTINATION)
+        throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
       const requestFields = JSON.stringify([
         input.mode,
         input.timezone,
@@ -1534,8 +1533,7 @@ function prepareCoverageStore(database, write, now) {
       return write(() => {
         const priorWindow = readWindow.get(id);
         if (priorWindow) {
-          const dateRange = input.date_range === true || priorWindow.starts_on !== priorWindow.ends_on;
-          if (priorWindow.request_fields !== requestFields || Boolean(priorWindow.date_range) !== dateRange)
+          if (priorWindow.request_fields !== requestFields || Boolean(priorWindow.date_range) !== input.date_range)
             throw new TaskBoardError(
               "This coverage reservation already has different settings.",
               409
@@ -1546,8 +1544,7 @@ function prepareCoverageStore(database, write, now) {
         if (overlap.get({
           id,
           ends: window.ends_at,
-          starts: window.starts_at,
-          project: target.projectId
+          starts: window.starts_at
         }))
           throw new TaskBoardError(
             "A coverage window is already reserved for this time.",
@@ -1967,9 +1964,7 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
         input.starts_at_time,
         input.ends_on,
         input.ends_at_time,
-        input.starts_now ?? false,
-        false
-        // Preserve the stored identity of existing one-time edits.
+        input.starts_now ?? false
       ]);
       return write(() => {
         const saved = readCoverage(id);
@@ -1981,8 +1976,7 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
           );
         const pending = draft.get(id);
         if (pending) {
-          const dateRange = input.date_range === true || pending.starts_on !== pending.ends_on;
-          if (pending.request_fields === requestFields && Boolean(pending.date_range) === dateRange)
+          if (pending.request_fields === requestFields && Boolean(pending.date_range) === input.date_range)
             return pending.revision;
           throw new TaskBoardError(
             "Check the pending edit before changing these settings.",
@@ -1996,8 +1990,7 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
         if (overlap.get({
           id,
           ends: updated.ends_at,
-          starts: updated.starts_at,
-          project: project_id
+          starts: updated.starts_at
         }))
           throw new TaskBoardError(
             "A coverage window is already reserved for this time.",
@@ -2037,7 +2030,7 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
             id,
             revision,
             occurrence,
-            launcher_name: (action === "arm" ? void 0 : prior?.launcher_name) ?? coverageLauncherName(id, revision, occurrence),
+            launcher_name: action === "arm" ? coverageLauncherName(id, revision, occurrence) : prior.launcher_name,
             attempted_at: receipt2?.attempted_at ?? null,
             acknowledged: receipt2?.acknowledged ?? 0,
             acknowledged_task_id: receipt2?.acknowledged_task_id ?? null,

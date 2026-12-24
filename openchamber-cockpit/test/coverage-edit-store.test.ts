@@ -26,6 +26,7 @@ test('reserving a future edit keeps the published schedule and saves owned actio
     const id = '8feb91f2-6c88-42ca-a73b-bddd596194bd';
     const original = {
         mode: 'business_hours',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '09:00',
@@ -241,6 +242,7 @@ test('a read-only service rejects new coverage edit reservations', async (t) => 
     assert.equal(board.getCoverageEdit(id), null);
     const draft = {
         mode: 'continuous',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '09:00',
@@ -271,6 +273,7 @@ test('an edit waits for an overlapping old launcher to be retired before arming 
     const id = 'c7420fba-79ad-42e4-9d35-cccf73ef7d5d';
     const draft = {
         mode: 'business_hours',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '09:00',
@@ -312,6 +315,7 @@ test('an unsent edit can be discarded without making a stale revision reusable',
     const id = '84a1b445-367b-4526-a1a0-b537974c5532';
     const draft = {
         mode: 'business_hours',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '09:00',
@@ -356,6 +360,7 @@ test('a partially applied edit preserves an original whose unsent move expired',
     const id = '85170d35-9981-4a6c-97a3-dc3443f3613c';
     const draft = {
         mode: 'business_hours',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '09:00',
@@ -413,6 +418,7 @@ test('a kept launcher can still be edited or cancelled after the revised dates e
     const id = '631c2bf9-b5b0-4bde-9ab1-85add739414f';
     const draft = {
         mode: 'continuous',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-03',
         starts_at_time: '09:00',
@@ -472,6 +478,7 @@ test('the dashboard publishes a moved launcher by exact readback after restart',
     const id = '663805f9-8410-4790-b9d5-40aa55a4d74b';
     const draft = {
         mode: 'continuous',
+        date_range: true,
         timezone: 'UTC',
         starts_on: '2027-01-01',
         starts_at_time: '09:00',

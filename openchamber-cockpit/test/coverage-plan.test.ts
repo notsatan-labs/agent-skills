@@ -6,6 +6,7 @@ test('daily coverage clips the boundary days and follows the saved zone through 
     const coverage = planCoverage(
         {
             mode: 'business_hours',
+            date_range: true,
             starts_on: '2026-03-07',
             starts_at_time: '10:30',
             ends_on: '2026-03-09',
@@ -32,6 +33,7 @@ test('continuous coverage is a single shift and Start now chooses a future nativ
     const coverage = planCoverage(
         {
             mode: 'continuous',
+            date_range: true,
             starts_now: true,
             ends_on: '2026-11-02',
             ends_at_time: '08:00',
@@ -52,6 +54,7 @@ test('coverage rejects an ambiguous local boundary instead of silently moving it
             planCoverage(
                 {
                     mode: 'continuous',
+                    date_range: true,
                     starts_on: '2026-11-01',
                     starts_at_time: '01:30',
                     ends_on: '2026-11-01',

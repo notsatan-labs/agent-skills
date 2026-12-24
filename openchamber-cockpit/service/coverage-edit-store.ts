@@ -414,7 +414,6 @@ export function prepareCoverageEdits(
                 input.ends_on,
                 input.ends_at_time,
                 input.starts_now ?? false,
-                false, // Preserve the stored identity of existing one-time edits.
             ]);
             return write(() => {
                 const saved = readCoverage(id);
@@ -426,11 +425,9 @@ export function prepareCoverageEdits(
                     );
                 const pending = draft.get(id);
                 if (pending) {
-                    const dateRange =
-                        input.date_range === true || pending.starts_on !== pending.ends_on;
                     if (
                         pending.request_fields === requestFields &&
-                        Boolean(pending.date_range) === dateRange
+                        Boolean(pending.date_range) === input.date_range
                     )
                         return pending.revision as number;
                     throw new TaskBoardError(
@@ -451,7 +448,6 @@ export function prepareCoverageEdits(
                         id,
                         ends: updated.ends_at,
                         starts: updated.starts_at,
-                        project: project_id,
                     })
                 )
                     throw new TaskBoardError(
@@ -493,8 +489,9 @@ export function prepareCoverageEdits(
                         revision,
                         occurrence,
                         launcher_name:
-                            (action === 'arm' ? undefined : prior?.launcher_name) ??
-                            coverageLauncherName(id, revision, occurrence),
+                            action === 'arm'
+                                ? coverageLauncherName(id, revision, occurrence)
+                                : prior.launcher_name,
                         attempted_at: receipt?.attempted_at ?? null,
                         acknowledged: receipt?.acknowledged ?? 0,
                         acknowledged_task_id: receipt?.acknowledged_task_id ?? null,

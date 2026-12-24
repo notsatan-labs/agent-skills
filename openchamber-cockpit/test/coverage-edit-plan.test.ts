@@ -10,12 +10,14 @@ const saved = [
     {
         starts_at: first,
         ends_at: first + 8 * hour,
+        effective_ends_at: first + 8 * hour,
         native_task_id: 'first',
         attempted_at: now - hour,
     },
     {
         starts_at: next,
         ends_at: next + 8 * hour,
+        effective_ends_at: next + 8 * hour,
         native_task_id: 'second',
         attempted_at: now - hour,
     },
@@ -44,6 +46,7 @@ test('an unmatched unsent occurrence does not need a native disable', () => {
         ...saved[0],
         starts_at: adding + 24 * hour,
         ends_at: adding + 25 * hour,
+        effective_ends_at: adding + 25 * hour,
         native_task_id: 'removed',
     };
     const plan = planFutureLaunchers([saved[0], unsent, removed], [saved[0]], now);
@@ -58,6 +61,7 @@ test('a future launcher cannot overlap the retained active shift', () => {
     const active = {
         starts_at: now - hour,
         ends_at: now + hour,
+        effective_ends_at: now + hour,
         native_task_id: 'active',
         attempted_at: now - 2 * hour,
     };
@@ -93,7 +97,11 @@ test('an imminent or unconfirmed launcher blocks a native write for the edit', (
 });
 
 test('a kept launcher cannot outlive its proposed cutoff and overlap the next launch', () => {
-    const continuous = { ...saved[0], ends_at: next + 8 * hour };
+    const continuous = {
+        ...saved[0],
+        ends_at: next + 8 * hour,
+        effective_ends_at: next + 8 * hour,
+    };
     assert.throws(
         () =>
             planFutureLaunchers(

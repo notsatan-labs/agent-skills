@@ -43,7 +43,7 @@ function hasPendingShifts(window: CoverageReservation) {
 function editableDates(saved: CoverageReservation): CoverageDraft {
     const now = Date.now();
     if (saved.starts_at > now) return { ...saved, starts_now: false };
-    const savedEnd = saved.effective_ends_at ?? saved.ends_at;
+    const savedEnd = saved.effective_ends_at;
     const next = saved.shifts.find(({ starts_at }) => starts_at > now);
     const start =
         next?.starts_at ?? Math.max(savedEnd, Math.ceil((now + 60_000) / 60_000) * 60_000);
@@ -68,7 +68,7 @@ function editableDates(saved: CoverageReservation): CoverageDraft {
     return {
         mode: saved.mode,
         timezone: saved.timezone,
-        date_range: saved.date_range,
+        date_range: saved.date_range || starts_on !== ends_on,
         starts_on,
         starts_at_time,
         ends_on,
@@ -211,7 +211,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         endTime.value = values.ends_at_time;
         setStartNow(draft?.starts_now ?? false);
         startNowOption.hidden = Boolean(editing);
-        range.checked = values.date_range === true || startDay.value !== endDay.value;
+        range.checked = values.date_range;
         single.checked = !range.checked;
         continuous.checked = values.mode === 'continuous';
         business.checked = !continuous.checked;
@@ -282,7 +282,7 @@ export function connectCoverageForm(actions: CoverageActions) {
                 window,
                 window
                     ? undefined
-                    : (draft ?? newCoverageDraft(Date.now(), machineZone(), previous ?? null)),
+                    : (draft ?? newCoverageDraft(Date.now(), machineZone(), previous)),
             );
             save.disabled = window ? !hasPendingShifts(window) : !allowNewCoverage;
             if (window) describeProgress(window);
@@ -362,8 +362,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         const sameDraft =
             values.mode === draft.mode &&
             values.timezone === draft.timezone &&
-            values.date_range ===
-                (draft.date_range === true || draft.starts_on !== draft.ends_on) &&
+            values.date_range === draft.date_range &&
             values.starts_on === draft.starts_on &&
             values.starts_at_time === draft.starts_at_time &&
             values.ends_on === draft.ends_on &&

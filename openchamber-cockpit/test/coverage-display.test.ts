@@ -13,13 +13,14 @@ test('the dashboard selects an unexpired confirmed window and omits unconfirmed 
         id,
         {
             mode: 'business_hours',
+            date_range: true,
             timezone: 'UTC',
             starts_on: '2027-01-01',
             starts_at_time: '09:00',
             ends_on: '2027-01-02',
             ends_at_time: '17:00',
         },
-        { projectId: 'display-fixture', model: 'fixture/model', promptDigest: 'a'.repeat(64) },
+        { projectId: 'openchamber:chats', model: 'fixture/model', promptDigest: 'a'.repeat(64) },
     );
     assert.equal(board.coverageDisplay().window, null);
     const first = window.shifts[0];

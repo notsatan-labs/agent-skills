@@ -31,6 +31,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     const input = {
         id,
         mode: 'business_hours',
+        date_range: true,
         starts_on: '2027-01-01',
         starts_at_time: '09:00',
         timezone: 'UTC',
@@ -53,11 +54,6 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     writeFileSync(config, JSON.stringify(target));
 
     let board = openTaskBoard(path);
-    const legacy = board.reserveCoverage('60e4175a-9c4b-4fce-9817-4e802650a15b', input, {
-        projectId: 'path_legacy',
-        model: target.model,
-        promptDigest: 'a'.repeat(64),
-    });
     const preview = createBoardServer(board, 'dashboard', directory, 'reporter');
     const previewOrigin = `http://127.0.0.1:${await listen(preview)}`;
     try {
@@ -179,9 +175,6 @@ test('coverage retries reconcile only their reserved shift and leave later shift
         (await (await fetch(`${origin}/coverage/pending`, { headers })).json()).can_schedule,
         true,
     );
-    const legacyLookup = await fetch(`${origin}/coverage/${legacy.id}`, { headers });
-    assert.equal(legacyLookup.status, 200);
-    assert.equal((await legacyLookup.json()).can_schedule, false);
     const { token } = readReportingAddress(reportingFile(directory));
     assert.equal((await save(`Bearer ${token}`)).status, 403);
     assert.equal((await save()).status, 200);
