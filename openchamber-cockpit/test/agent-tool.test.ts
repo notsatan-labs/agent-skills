@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import plugin, { type attachChatTool } from '../agent/index.ts';
+import plugin from '../agent/index.ts';
+import type { ReportingTool } from '../agent/tools.ts';
 import { startBoardService } from '../service/main.ts';
 import { reportingFile } from '../service/reporting-address.ts';
 import { openTaskBoard } from '../service/task-board.ts';
@@ -28,7 +29,7 @@ test('the native tool stays with its managed profile after Desktop adopts its wo
 
     const endpoint = reportingFile(directory);
     async function registeredTool(file: string) {
-        let tool: ReturnType<typeof attachChatTool> | undefined;
+        let tool: ReportingTool | undefined;
         const context: Parameters<typeof plugin.setup>[0] & {
             options: { reporting_file: string };
         } = {

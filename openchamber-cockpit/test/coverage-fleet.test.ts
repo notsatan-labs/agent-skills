@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { reportTools } from '../agent/report-tools.ts';
+import { reportTools } from '../agent/tools.ts';
 import type { FleetSnapshot } from '../contracts.ts';
 import { createBoardServer } from '../service/main.ts';
 import { publishReportingAddress, reportingFile } from '../service/reporting-address.ts';
