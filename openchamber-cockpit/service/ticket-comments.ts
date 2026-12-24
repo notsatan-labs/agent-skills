@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import type { TicketComment } from '../contracts.ts';
-import { TaskBoardError } from './task-board-error.ts';
+import { isSessionId, TaskBoardError } from './task-board-error.ts';
 
 function commentBody(value: unknown): string {
     if (typeof value !== 'string' || !value.trim() || value.length > 8000 || value.includes('\0')) {
@@ -75,7 +75,7 @@ export function prepareTicketComments(database: DatabaseSync) {
     return {
         forTicket: (ticket: number) => all.all(ticket).map(commentRow),
         draft(ticket: number, author: string, input: Record<string, unknown>) {
-            if (!/^ses_[a-z0-9_-]{1,120}$/i.test(author)) {
+            if (!isSessionId(author)) {
                 throw new TaskBoardError('A known agent chat is required.', 403);
             }
             const body = commentBody(input.body_md);

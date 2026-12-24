@@ -25,7 +25,7 @@ import {
     reportingFile,
 } from './reporting-address.ts';
 import { openTaskBoard } from './task-board.ts';
-import { TaskBoardError } from './task-board-error.ts';
+import { isSessionId, TaskBoardError } from './task-board-error.ts';
 import { publishedComments } from './ticket-comments.ts';
 
 const MAX_BODY_BYTES = 128_000; // Fits a full ticket with JSON-escaped notes and source metadata.
@@ -37,7 +37,7 @@ function respond(response: ServerResponse, status: number, data: object): void {
 
 function reportingSession(request: IncomingMessage) {
     const caller = request.headers['x-reporting-session'];
-    if (typeof caller !== 'string' || !/^ses_[a-z0-9_-]{1,120}$/i.test(caller)) {
+    if (!isSessionId(caller)) {
         throw new TaskBoardError('A known agent chat is required.', 403);
     }
     return caller;
@@ -107,6 +107,10 @@ export function createBoardServer(
     const expected = Buffer.from(`Bearer ${token}`);
     const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : undefined;
     const instanceId = randomUUID();
+    const requireDesktopDir = (message = 'Coverage is available in Desktop.') => {
+        if (!directory || !isAbsolute(directory)) throw new TaskBoardError(message, 503);
+        return directory;
+    };
 
     return createServer({ requestTimeout: 15_000 }, async (request, response) => {
         const provided = Buffer.from(request.headers.authorization ?? '');
@@ -145,31 +149,27 @@ export function createBoardServer(
                 path,
             );
             const coverageEdit = /^\/coverage\/([0-9a-f-]{36})\/edit$/.exec(path);
-            const coverageEditDiscard =
-                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/discard$/.exec(path);
-            const coverageEditFinalize =
-                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/finalize$/.exec(path);
+            const coverageEditStep =
+                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/(discard|finalize)$/.exec(path);
             const coverageEditAction =
                 /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
             const coverageDisable =
                 /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
             if (request.method === 'POST' && path === '/agent/coverage/register-lead') {
                 const caller = reportingSession(request);
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                requireDesktopDir();
                 const { shift_id } = await readTicket(request);
                 respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
             } else if (request.method === 'POST' && path === '/agent/coverage/render-prompts') {
                 const caller = reportingSession(request);
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('On-Call prompts are available in Desktop.', 503);
+                const dir = requireDesktopDir('On-Call prompts are available in Desktop.');
                 const { shift_id } = await readTicket(request);
                 const shift = board.leadCandidate(shift_id, caller);
                 if (shift.lead_session_id !== caller)
                     throw new TaskBoardError('Only the registered Lead can render prompts.', 403);
                 if (!shift.active)
                     throw new TaskBoardError('Only the active shift can render prompts.', 409);
-                const prepared = renderPrompts(directory);
+                const prepared = renderPrompts(dir);
                 if (!prepared)
                     throw new TaskBoardError('No On-Call prompt templates are configured.', 503);
                 respond(response, 200, prepared);
@@ -212,22 +212,19 @@ export function createBoardServer(
                     pending: comment.pending_token !== null,
                 });
             } else if (request.method === 'PATCH' && agentReport) {
-                const caller = reportingSession(request);
+                reportingSession(request);
                 const { expected_detail_revision, changes } = await readTicket(request);
-                const updated = board.updateReport(
-                    decodeURIComponent(agentReport[1]),
-                    { ...permittedReportChanges(changes), expected_detail_revision },
-                    caller,
-                );
+                const updated = board.updateReport(decodeURIComponent(agentReport[1]), {
+                    ...permittedReportChanges(changes),
+                    expected_detail_revision,
+                });
                 respond(response, 200, publishedTicket(updated));
             } else if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true, instance_id: instanceId });
             } else if (request.method === 'GET' && path === '/on-call/workers') {
                 respond(response, 200, board.fleetSnapshot());
             } else if (request.method === 'GET' && path === '/coverage/native') {
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
-                respond(response, 200, await desktopSchedulerStatus(directory));
+                respond(response, 200, await desktopSchedulerStatus(requireDesktopDir()));
             } else if (request.method === 'POST' && path === '/coverage/preview') {
                 respond(response, 200, planCoverage(await readTicket(request), Date.now()));
             } else if (coverageEdit && request.method === 'GET') {
@@ -238,21 +235,18 @@ export function createBoardServer(
                     200,
                     reserveCoverageEdit(board, coverageEdit[1], await readTicket(request)),
                 );
-            } else if (coverageEditDiscard && request.method === 'POST') {
-                board.discardCoverageEdit(coverageEditDiscard[1], Number(coverageEditDiscard[2]));
-                respond(response, 200, coverageEditSnapshot(board, coverageEditDiscard[1]));
-            } else if (coverageEditFinalize && request.method === 'POST') {
-                board.publishCoverageEdit(coverageEditFinalize[1], Number(coverageEditFinalize[2]));
-                respond(response, 200, coverageEditSnapshot(board, coverageEditFinalize[1]));
+            } else if (coverageEditStep && request.method === 'POST') {
+                const [, id, rev, step] = coverageEditStep;
+                if (step === 'discard') board.discardCoverageEdit(id, Number(rev));
+                else board.publishCoverageEdit(id, Number(rev));
+                respond(response, 200, coverageEditSnapshot(board, id));
             } else if (coverageEditAction && request.method === 'POST') {
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
                 respond(
                     response,
                     200,
                     await applyCoverageEditAction(
                         board,
-                        directory,
+                        requireDesktopDir(),
                         coverageEditAction[1],
                         Number(coverageEditAction[2]),
                         Number(coverageEditAction[3]),
@@ -261,15 +255,14 @@ export function createBoardServer(
             } else if (request.method === 'GET' && windDown) {
                 respond(response, 200, board.readWindDown(windDown[1], Number(windDown[2])));
             } else if (request.method === 'POST' && windDown) {
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                const dir = requireDesktopDir();
                 const { expected_revision } = await readTicket(request);
                 respond(
                     response,
                     200,
                     await endCoverageShift(
                         board,
-                        directory,
+                        dir,
                         windDown[1],
                         Number(windDown[2]),
                         expected_revision,
@@ -281,13 +274,12 @@ export function createBoardServer(
                 if (active_shift_id !== undefined) {
                     if (typeof active_shift_id !== 'number')
                         throw new TaskBoardError('A valid coverage shift ID is required.');
-                    if (!directory || !isAbsolute(directory))
-                        throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                    const dir = requireDesktopDir();
                     if (board.getCoverage(id).project_id !== CHATS_DESTINATION)
                         throw new TaskBoardError('This coverage is not in Desktop Chats.', 409);
                     await endCoverageShift(
                         board,
-                        directory,
+                        dir,
                         id,
                         active_shift_id,
                         expected_revision,
@@ -301,32 +293,29 @@ export function createBoardServer(
                 }
                 respond(response, 200, managedCoverage(board, id));
             } else if (request.method === 'POST' && coverageDisable) {
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
                 respond(
                     response,
                     200,
                     await disableCoverageShift(
                         board,
-                        directory,
+                        requireDesktopDir(),
                         coverageDisable[1],
                         Number(coverageDisable[2]),
                     ),
                 );
             } else if (request.method === 'POST' && (path === '/coverage' || coverageShift)) {
-                if (!directory || !isAbsolute(directory))
-                    throw new TaskBoardError('Coverage is available in Desktop.', 503);
+                const dir = requireDesktopDir();
                 respond(
                     response,
                     200,
                     coverageShift
                         ? await armCoverageShift(
                               board,
-                              directory,
+                              dir,
                               coverageShift[1],
                               Number(coverageShift[2]),
                           )
-                        : await reserveCoverage(board, directory, await readTicket(request)),
+                        : await reserveCoverage(board, dir, await readTicket(request)),
                 );
             } else if (request.method === 'GET' && path === '/coverage/current') {
                 respond(response, 200, board.coverageDisplay());

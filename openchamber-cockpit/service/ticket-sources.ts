@@ -55,12 +55,7 @@ export function prepareTicketSources(database: DatabaseSync) {
 
     return {
         forTicket: (ticketId: number): TicketSource[] =>
-            read.all(ticketId).map(({ kind, url, title, context }) => ({
-                kind: kind as TicketSource['kind'],
-                url: url as string,
-                title: title as string | null,
-                context: context as string | null,
-            })),
+            read.all(ticketId).map((row) => ({ ...(row as unknown as TicketSource) })),
         replace(ticketId: number, input: unknown): boolean {
             const sources = parseSources(input);
             let changed = false;

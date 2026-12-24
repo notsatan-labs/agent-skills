@@ -55,7 +55,6 @@ CREATE TABLE ticket_events (
     id INTEGER PRIMARY KEY,
     ticket_id INTEGER NOT NULL REFERENCES tickets(id),
     kind TEXT NOT NULL,
-    actor TEXT NOT NULL,
     created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
     changed_fields TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
@@ -99,13 +98,11 @@ CREATE TABLE sprint_memberships (
     placement_board TEXT NOT NULL DEFAULT 'task' CHECK (placement_board = 'task'),
     sprint_id INTEGER NOT NULL REFERENCES sprints(id),
     joined_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
-    removed_at INTEGER,
     PRIMARY KEY (ticket_id, sprint_id),
     FOREIGN KEY (ticket_id, placement_board) REFERENCES ticket_placements(ticket_id, board)
 ) STRICT;
 
-CREATE INDEX live_sprint_memberships ON sprint_memberships(sprint_id, ticket_id)
-    WHERE removed_at IS NULL;
+CREATE INDEX sprint_memberships_by_sprint ON sprint_memberships(sprint_id, ticket_id);
 
 CREATE TABLE tags (
     id INTEGER PRIMARY KEY,
@@ -147,7 +144,6 @@ CREATE TABLE ticket_links (
     from_ticket INTEGER NOT NULL REFERENCES tickets(id),
     to_ticket INTEGER NOT NULL REFERENCES tickets(id),
     kind TEXT NOT NULL CHECK (kind IN ('related', 'blocks', 'parent')),
-    actor TEXT NOT NULL,
     created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
     PRIMARY KEY (from_ticket, to_ticket, kind),
     CHECK (from_ticket <> to_ticket),
@@ -159,20 +155,9 @@ CREATE INDEX ticket_links_to ON ticket_links(to_ticket, from_ticket);
 CREATE TABLE ticket_sessions (
     ticket_id INTEGER NOT NULL REFERENCES tickets(id),
     session_ref TEXT NOT NULL,
-    availability TEXT NOT NULL CHECK (availability IN ('available', 'unavailable', 'deleted')),
     created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
-    updated_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
     PRIMARY KEY (ticket_id, session_ref)
 ) STRICT;
-
-CREATE TRIGGER ticket_sessions_modified
-AFTER UPDATE OF availability ON ticket_sessions
-WHEN OLD.availability IS NOT NEW.availability
-BEGIN
-    UPDATE ticket_sessions
-    SET updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-    WHERE ticket_id = NEW.ticket_id AND session_ref = NEW.session_ref;
-END;
 
 CREATE TABLE ticket_comments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

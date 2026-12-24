@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { FleetSnapshot, WorkerAutomation, WorkerCard } from '../contracts.ts';
 import { requirePositiveInt } from './coverage-store.ts';
-import { TaskBoardError } from './task-board-error.ts';
+import { isSessionId, TaskBoardError } from './task-board-error.ts';
 
 interface WorkerRecord extends Omit<WorkerCard, 'automations'> {
     shift_id: number;
@@ -192,8 +192,7 @@ export function prepareCoverageFleet(
             });
         },
         registerFleetWorker(caller: string, session: unknown, name: unknown, shiftId?: unknown) {
-            if (typeof session !== 'string' || !/^ses_[a-z0-9_-]{1,120}$/i.test(session))
-                throw new TaskBoardError('A known worker chat is required.');
+            if (!isSessionId(session)) throw new TaskBoardError('A known worker chat is required.');
             const title = workerText(name, 1, 120);
             return write(() => {
                 const displayed = stack.get()?.cards_shift_id;

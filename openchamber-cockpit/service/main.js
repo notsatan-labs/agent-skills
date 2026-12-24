@@ -11,6 +11,9 @@ var TaskBoardError = class extends Error {
     this.status = status;
   }
 };
+function isSessionId(value) {
+  return typeof value === "string" && /^ses_[a-z0-9_-]{1,120}$/i.test(value);
+}
 
 // service/coverage-plan.ts
 var DAY = 864e5;
@@ -18,9 +21,9 @@ var MINUTE = 6e4;
 function coverageLauncherName(id, revision, occurrence) {
   return `On-Call launcher \xB7 ${id}:${revision}:${occurrence}`;
 }
-function coverageClock(timeZone) {
+function timezoneFormatter(timeZone, message, includeTime = false) {
   if (typeof timeZone !== "string" || !timeZone || timeZone.length > 100 || /^[+-]/.test(timeZone)) {
-    throw new TaskBoardError("Choose a valid coverage timezone.");
+    throw new TaskBoardError(message);
   }
   try {
     return new Intl.DateTimeFormat("en-CA", {
@@ -30,14 +33,23 @@ function coverageClock(timeZone) {
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23"
+      ...includeTime ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } : {}
     });
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
-    throw new TaskBoardError("Choose a valid coverage timezone.");
+    throw new TaskBoardError(message);
   }
+}
+function parseCalendarDate(value, formatMessage, validMessage) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000"))
+    throw new TaskBoardError(formatMessage);
+  const parsed = Date.parse(`${value}T00:00:00.000Z`);
+  if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value)
+    throw new TaskBoardError(validMessage);
+  return value;
+}
+function coverageClock(timeZone) {
+  return timezoneFormatter(timeZone, "Choose a valid coverage timezone.", true);
 }
 function wallClock(clock, instant) {
   const fields = Object.fromEntries(
@@ -49,16 +61,15 @@ function wallClock(clock, instant) {
   };
 }
 function minuteOnDay(clock, day, time) {
-  if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith("0000")) {
-    throw new TaskBoardError("Enter a coverage date as YYYY-MM-DD.");
-  }
+  const validDay = parseCalendarDate(
+    day,
+    "Enter a coverage date as YYYY-MM-DD.",
+    "Choose a valid coverage date."
+  );
   if (typeof time !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
     throw new TaskBoardError("Enter a coverage time as HH:MM.");
   }
-  const local = Date.parse(`${day}T${time}:00Z`);
-  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 10) !== day) {
-    throw new TaskBoardError("Choose a valid coverage date.");
-  }
+  const local = Date.parse(`${validDay}T${time}:00Z`);
   const offsets = new Set(
     [local - DAY, local, local + DAY].map((instant) => {
       const wall = wallClock(clock, instant);
@@ -67,14 +78,14 @@ function minuteOnDay(clock, day, time) {
   );
   const matches = [...offsets].filter(Number.isFinite).map((offset) => local - offset).filter((instant) => {
     const wall = wallClock(clock, instant);
-    return wall.day === day && wall.time === time;
+    return wall.day === validDay && wall.time === time;
   });
   if (matches.length !== 1) {
     throw new TaskBoardError(
       "This coverage time is skipped or repeated in the saved timezone."
     );
   }
-  return { day, time, instant: matches[0] };
+  return { day: validDay, time, instant: matches[0] };
 }
 function* coverageShifts(plan) {
   if (plan.mode === "continuous") {
@@ -1245,8 +1256,7 @@ function prepareCoverageFleet(db, write, now) {
       });
     },
     registerFleetWorker(caller, session, name, shiftId) {
-      if (typeof session !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(session))
-        throw new TaskBoardError("A known worker chat is required.");
+      if (!isSessionId(session)) throw new TaskBoardError("A known worker chat is required.");
       const title = workerText(name, 1, 120);
       return write(() => {
         const displayed = stack.get()?.cards_shift_id;
@@ -2411,55 +2421,27 @@ function prepareOnCallReports(database) {
 
 // service/sprint-store.ts
 var DAY2 = 864e5;
-function calendarDate(value) {
-  if (typeof value !== "string" || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value) || value.startsWith("0000")) {
-    throw new TaskBoardError("Enter dates as YYYY-MM-DD.");
-  }
-  const date = /* @__PURE__ */ new Date(`${value}T00:00:00.000Z`);
-  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
-    throw new TaskBoardError("Choose a valid calendar date.");
-  }
-  return value;
-}
-function datesInTimezone(timeZone) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    calendar: "iso8601",
-    numberingSystem: "latn",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  });
-}
+var SPRINT_COLUMNS = "id, name, starts_on, ends_on, timezone, row_version";
 function sprintFields(input) {
   const { name, timezone } = input;
-  if (typeof name !== "string" || !name.trim() || name.trim().length > 60 || name.includes("\0")) {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  if (!trimmed || trimmed.length > 60 || typeof name === "string" && name.includes("\0")) {
     throw new TaskBoardError("Enter a sprint name between 1 and 60 characters.");
   }
-  const startsOn = calendarDate(input.starts_on);
-  const endsOn = calendarDate(input.ends_on);
+  const startsOn = parseCalendarDate(
+    input.starts_on,
+    "Enter dates as YYYY-MM-DD.",
+    "Choose a valid calendar date."
+  );
+  const endsOn = parseCalendarDate(
+    input.ends_on,
+    "Enter dates as YYYY-MM-DD.",
+    "Choose a valid calendar date."
+  );
   if (endsOn < startsOn)
     throw new TaskBoardError("The sprint must end on or after its start date.");
-  if (typeof timezone !== "string" || !timezone || timezone.length > 100 || /^[+-]/.test(timezone)) {
-    throw new TaskBoardError("Choose a valid sprint timezone.");
-  }
-  try {
-    const zone = datesInTimezone(timezone).resolvedOptions().timeZone;
-    return { name: name.trim(), starts_on: startsOn, ends_on: endsOn, timezone: zone };
-  } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    throw new TaskBoardError("Choose a valid sprint timezone.");
-  }
-}
-function sprintRow(row) {
-  return {
-    id: row.id,
-    name: row.name,
-    starts_on: row.starts_on,
-    ends_on: row.ends_on,
-    timezone: row.timezone,
-    row_version: row.row_version
-  };
+  const zone = timezoneFormatter(timezone, "Choose a valid sprint timezone.").resolvedOptions().timeZone;
+  return { name: trimmed, starts_on: startsOn, ends_on: endsOn, timezone: zone };
 }
 function activeSprints(sprints, now) {
   const dates = /* @__PURE__ */ new Map();
@@ -2468,7 +2450,7 @@ function activeSprints(sprints, now) {
     let today = dates.get(sprint.timezone);
     if (today === void 0) {
       const parts = Object.fromEntries(
-        datesInTimezone(sprint.timezone).formatToParts(now).map(({ type, value }) => [type, value])
+        timezoneFormatter(sprint.timezone, "Choose a valid sprint timezone.").formatToParts(now).map(({ type, value }) => [type, value])
       );
       today = `${parts.year.padStart(4, "0")}-${parts.month}-${parts.day}`;
       dates.set(sprint.timezone, today);
@@ -2486,51 +2468,45 @@ function activeSprints(sprints, now) {
 }
 function prepareSprintStore(database) {
   const readAll = database.prepare(
-    "SELECT id, name, starts_on, ends_on, timezone, row_version FROM sprints ORDER BY starts_on DESC, id DESC"
+    `SELECT ${SPRINT_COLUMNS} FROM sprints ORDER BY starts_on DESC, id DESC`
   );
-  const readOne = database.prepare(
-    "SELECT id, name, starts_on, ends_on, timezone, row_version FROM sprints WHERE id = ?"
-  );
+  const readOne = database.prepare(`SELECT ${SPRINT_COLUMNS} FROM sprints WHERE id = ?`);
   const readTicketSprints = database.prepare(`
         SELECT sprints.id, sprints.name, sprints.starts_on, sprints.ends_on, sprints.timezone, sprints.row_version
         FROM sprint_memberships AS membership JOIN sprints ON sprints.id = membership.sprint_id
-        WHERE membership.ticket_id = ? AND membership.removed_at IS NULL
+        WHERE membership.ticket_id = ?
         ORDER BY sprints.starts_on DESC, sprints.id DESC
     `);
   const readMemberships = database.prepare(
-    "SELECT ticket_id, sprint_id FROM sprint_memberships WHERE removed_at IS NULL"
+    "SELECT ticket_id, sprint_id FROM sprint_memberships ORDER BY ticket_id, sprint_id"
   );
   const insert = database.prepare(`
         INSERT INTO sprints(name, starts_on, ends_on, timezone) VALUES (?, ?, ?, ?)
-        RETURNING id, name, starts_on, ends_on, timezone, row_version
+        RETURNING ${SPRINT_COLUMNS}
     `);
   const edit = database.prepare(`
         UPDATE sprints
         SET name = ?, starts_on = ?, ends_on = ?, timezone = ?, row_version = row_version + 1
         WHERE id = ?
-        RETURNING id, name, starts_on, ends_on, timezone, row_version
+        RETURNING ${SPRINT_COLUMNS}
     `);
   const assign = database.prepare(`
         INSERT INTO sprint_memberships(ticket_id, sprint_id) VALUES (?, ?)
-        ON CONFLICT(ticket_id, sprint_id) DO UPDATE SET removed_at = NULL
-        WHERE sprint_memberships.removed_at IS NOT NULL
+        ON CONFLICT(ticket_id, sprint_id) DO NOTHING
     `);
-  const remove = database.prepare(`
-        UPDATE sprint_memberships SET removed_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
-        WHERE ticket_id = ? AND sprint_id = ? AND removed_at IS NULL
-    `);
+  const remove = database.prepare(
+    "DELETE FROM sprint_memberships WHERE ticket_id = ? AND sprint_id = ?"
+  );
   function requireSprint(id) {
-    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) {
-      throw new TaskBoardError("Choose a sprint from the Task board.");
-    }
-    const row = readOne.get(id);
+    const sprintId = requirePositiveInt(id, "Choose a sprint from the Task board.");
+    const row = readOne.get(sprintId);
     if (!row) throw new TaskBoardError("Sprint not found.", 404);
-    return sprintRow(row);
+    return { ...row };
   }
   return {
-    all: () => readAll.all().map(sprintRow),
+    all: () => readAll.all().map((row) => ({ ...row })),
     require: requireSprint,
-    forTicket: (id) => readTicketSprints.all(id).map(sprintRow),
+    forTicket: (id) => readTicketSprints.all(id).map((row) => ({ ...row })),
     membershipIds() {
       const memberships = /* @__PURE__ */ new Map();
       for (const row of readMemberships.all()) {
@@ -2546,7 +2522,7 @@ function prepareSprintStore(database) {
       const { name, starts_on, ends_on, timezone } = sprintFields(input);
       const row = insert.get(name, starts_on, ends_on, timezone);
       if (!row) throw new Error("The database did not return the new sprint.");
-      return sprintRow(row);
+      return { ...row };
     },
     update(id, input) {
       const previous = requireSprint(id);
@@ -2562,11 +2538,10 @@ function prepareSprintStore(database) {
       const { name, starts_on, ends_on, timezone } = sprintFields(input);
       const row = edit.get(name, starts_on, ends_on, timezone, previous.id);
       if (!row) throw new Error("The database did not return the updated sprint.");
-      return sprintRow(row);
+      return { ...row };
     },
     assign(ticketId2, sprintId) {
-      const sprint = requireSprint(sprintId);
-      return assign.run(ticketId2, sprint.id).changes === 1;
+      return assign.run(ticketId2, requireSprint(sprintId).id).changes === 1;
     },
     clear(ticketId2, sprintId) {
       return remove.run(ticketId2, requireSprint(sprintId).id).changes === 1;
@@ -2714,7 +2689,7 @@ function prepareTicketComments(database) {
   return {
     forTicket: (ticket) => all.all(ticket).map(commentRow),
     draft(ticket, author, input) {
-      if (!/^ses_[a-z0-9_-]{1,120}$/i.test(author)) {
+      if (!isSessionId(author)) {
         throw new TaskBoardError("A known agent chat is required.", 403);
       }
       const body = commentBody(input.body_md);
@@ -2816,7 +2791,7 @@ function prepareTicketLinks(database) {
         SELECT count(*) AS total FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
     `);
   const insert = database.prepare(`
-        INSERT INTO ticket_links(from_ticket, to_ticket, kind, actor) VALUES (?, ?, ?, 'human')
+        INSERT INTO ticket_links(from_ticket, to_ticket, kind) VALUES (?, ?, ?)
     `);
   const remove = database.prepare(`
         DELETE FROM ticket_links WHERE from_ticket = ? AND to_ticket = ? AND kind = ?
@@ -2886,32 +2861,6 @@ function prepareTicketLinks(database) {
         affected.add(other);
       }
       return affected;
-    }
-  };
-}
-
-// service/ticket-sessions.ts
-function prepareTicketSessions(database) {
-  const read = database.prepare(`
-        SELECT session_ref, availability, created_at FROM ticket_sessions
-        WHERE ticket_id = ? ORDER BY created_at, session_ref
-    `);
-  const attach = database.prepare(`
-        INSERT INTO ticket_sessions (ticket_id, session_ref, availability) VALUES (?, ?, 'available')
-        ON CONFLICT (ticket_id, session_ref) DO UPDATE SET availability = 'available'
-        WHERE availability <> 'available'
-    `);
-  return {
-    forTicket: (id) => read.all(id).map(({ session_ref, availability, created_at }) => ({
-      session_ref,
-      availability,
-      linked_at: created_at
-    })),
-    attach(id, ref) {
-      if (typeof ref !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(ref)) {
-        throw new TaskBoardError("Invalid chat reference.");
-      }
-      return attach.run(id, ref).changes > 0;
     }
   };
 }
@@ -2992,12 +2941,7 @@ function prepareTicketSources(database) {
         WHERE kind IS NOT excluded.kind OR title IS NOT excluded.title OR context IS NOT excluded.context
     `);
   return {
-    forTicket: (ticketId2) => read.all(ticketId2).map(({ kind, url, title, context }) => ({
-      kind,
-      url,
-      title,
-      context
-    })),
+    forTicket: (ticketId2) => read.all(ticketId2).map((row) => ({ ...row })),
     replace(ticketId2, input) {
       const sources = parseSources(input);
       let changed = false;
@@ -3032,11 +2976,15 @@ function ticketId(key) {
   if (id === null) throw new TaskBoardError("Enter a ticket key such as CPK:42.");
   return id;
 }
-function ticketTitle(value) {
-  if (typeof value !== "string" || !value.trim() || value.trim().length > 200 || value.includes("\0")) {
-    throw new TaskBoardError("Enter a title between 1 and 200 characters.");
+function requiredText(value, max, message) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (!trimmed || trimmed.length > max || typeof value === "string" && value.includes("\0")) {
+    throw new TaskBoardError(message);
   }
-  return value.trim();
+  return trimmed;
+}
+function ticketTitle(value) {
+  return requiredText(value, 200, "Enter a title between 1 and 200 characters.");
 }
 function ticketNotes(value) {
   if (typeof value !== "string" || value.length > 8e3) {
@@ -3066,15 +3014,20 @@ function taskCard({
     approval_needed: approval_needed === 1
   };
 }
+function changedFieldNames(prior, values) {
+  return Object.entries(values).filter(([name, value]) => prior[name] !== value).map(([name]) => name);
+}
 function requiredRow(row) {
   if (!row) throw new Error("SQLite query did not return the expected row.");
   return row;
 }
 function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const database = new DatabaseSync(path, { enableForeignKeyConstraints: true, timeout: 5e3 });
+  const read = (operation) => transact(database, "BEGIN", operation);
+  const write = (operation) => transact(database, "BEGIN IMMEDIATE", operation);
   try {
     database.exec("PRAGMA journal_mode = WAL");
-    transact(database, "BEGIN IMMEDIATE", () => {
+    write(() => {
       const initialized = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_state'").get();
       if (!initialized)
         database.exec(readFileSync3(new URL("schema.sql", import.meta.url), "utf8"));
@@ -3087,19 +3040,17 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const tags = prepareTagStore(database);
   const sources = prepareTicketSources(database);
   const links = prepareTicketLinks(database);
-  const sessions = prepareTicketSessions(database);
   const comments = prepareTicketComments(database);
   const reports = prepareOnCallReports(database);
-  const writeCoverage = (operation) => transact(database, "BEGIN IMMEDIATE", operation);
   const nowMilliseconds = () => now().getTime();
-  const coverage = prepareCoverageStore(database, writeCoverage, nowMilliseconds);
+  const coverage = prepareCoverageStore(database, write, nowMilliseconds);
   const coverageEdits = prepareCoverageEdits(
     database,
-    writeCoverage,
+    write,
     nowMilliseconds,
     coverage.getCoverage
   );
-  const coverageFleet = prepareCoverageFleet(database, writeCoverage, nowMilliseconds);
+  const coverageFleet = prepareCoverageFleet(database, write, nowMilliseconds);
   const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -3110,11 +3061,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         tickets.id, 'CPK:' || tickets.id AS key, tickets.title, tickets.origin, placement.lane_id,
         placement.priority_rank, tickets.resolved_at IS NOT NULL AS resolved,
         ${awaitingApproval}, ${publishedComments2},
-        (
-            SELECT availability FROM ticket_sessions WHERE ticket_id = tickets.id
-            ORDER BY CASE availability WHEN 'available' THEN 0 WHEN 'unavailable' THEN 1 ELSE 2 END
-            LIMIT 1
-        ) AS chat_availability,
+        CASE WHEN EXISTS (SELECT 1 FROM ticket_sessions WHERE ticket_id = tickets.id)
+            THEN 'available' END AS chat_availability,
         (
             SELECT 'CPK:' || from_ticket FROM ticket_links
             WHERE to_ticket = tickets.id AND kind = 'blocks' ORDER BY from_ticket LIMIT 1
@@ -3151,6 +3099,14 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         SELECT id, kind, created_at, changed_fields FROM ticket_events
         WHERE ticket_id = ? ORDER BY id DESC LIMIT 50
     `);
+  const readSessions = database.prepare(`
+        SELECT session_ref, created_at FROM ticket_sessions
+        WHERE ticket_id = ? ORDER BY created_at, session_ref
+    `);
+  const attachSession = database.prepare(`
+        INSERT INTO ticket_sessions (ticket_id, session_ref) VALUES (?, ?)
+        ON CONFLICT (ticket_id, session_ref) DO NOTHING
+    `);
   const findLane = database.prepare("SELECT id FROM task_board_lanes WHERE id = ?");
   const nextLaneRank = database.prepare(`
         SELECT coalesce(max(sort_rank), 0) + 1 AS rank FROM ticket_placements
@@ -3169,7 +3125,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         VALUES (?, 'task', ?, ?, ?)
     `);
   const writeEvent = database.prepare(`
-        INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields) VALUES (?, ?, ?, ?)
+        INSERT INTO ticket_events (ticket_id, kind, changed_fields) VALUES (?, ?, ?)
     `);
   const bumpRevision = database.prepare(
     "UPDATE app_state SET task_board_revision = task_board_revision + 1 WHERE id = 1"
@@ -3197,8 +3153,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const bumpDetail = database.prepare(
     "UPDATE tickets SET detail_revision = detail_revision + 1 WHERE id = ?"
   );
-  function insertEvent(id, kind, fields, actor = "human") {
-    writeEvent.run(id, kind, actor, JSON.stringify(fields));
+  function insertEvent(id, kind, fields) {
+    writeEvent.run(id, kind, JSON.stringify(fields));
   }
   function replaceLinks(id, requested) {
     const affected = links.replace(id, requested);
@@ -3207,18 +3163,6 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       insertEvent(other, "edited", ["links"]);
     }
     return affected.size > 0;
-  }
-  const attachmentWrites = Object.entries({
-    tags: tags.replace,
-    sources: sources.replace,
-    links: replaceLinks
-  });
-  function replaceAttachments(id, input) {
-    const changed = [];
-    for (const [field, replace] of attachmentWrites) {
-      if (input[field] !== void 0 && replace(id, input[field])) changed.push(field);
-    }
-    return changed;
   }
   function requireTask(id) {
     const ticket = readTicket2.get(id);
@@ -3243,6 +3187,13 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     if (board === "on_call" && approvalChanged) reports.bumpRevision();
     return current;
   }
+  function sessionsForTicket(id) {
+    return readSessions.all(id).map(({ session_ref, created_at }) => ({
+      session_ref,
+      availability: "available",
+      linked_at: created_at
+    }));
+  }
   function activity(id) {
     return readActivity.all(id).map((event) => ({
       id: event.id,
@@ -3251,38 +3202,36 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       changed_fields: JSON.parse(event.changed_fields)
     }));
   }
+  function sharedDetail(id, row) {
+    return {
+      body_md: row.body_md,
+      row_version: row.row_version,
+      archived: row.archived === 1,
+      sources: sources.forTicket(id),
+      links: links.forTicket(id),
+      sessions: sessionsForTicket(id),
+      ...commentSnapshot(id, row),
+      activity: activity(id)
+    };
+  }
   function reportDetail(id, report = reports.require(id)) {
     return {
       ...reportCard(report),
-      body_md: report.body_md,
+      ...sharedDetail(id, report),
       creator: report.creator,
       created_at: report.created_at,
       observation: report.observed_at === null ? null : {
         observed_at: report.observed_at,
         trigger_id: report.trigger_id,
         finding_key: report.finding_key
-      },
-      row_version: report.row_version,
-      archived: report.archived === 1,
-      sources: sources.forTicket(id),
-      links: links.forTicket(id),
-      sessions: sessions.forTicket(id),
-      ...commentSnapshot(id, report),
-      activity: activity(id)
+      }
     };
   }
   function detail(id, ticket = requireTask(id)) {
     return {
       ...taskCard(ticket, tags.forTicket(id)),
-      body_md: ticket.body_md,
-      row_version: ticket.row_version,
-      archived: ticket.archived === 1,
-      sprints: sprints.forTicket(id),
-      sources: sources.forTicket(id),
-      links: links.forTicket(id),
-      sessions: sessions.forTicket(id),
-      ...commentSnapshot(id, ticket),
-      activity: activity(id)
+      ...sharedDetail(id, ticket),
+      sprints: sprints.forTicket(id)
     };
   }
   function lane(value) {
@@ -3291,19 +3240,14 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     }
     return value;
   }
-  function allLanes() {
-    return readLanes.all().map(({ id, name }) => ({ id, name }));
-  }
   return {
     ...coverage,
     ...coverageEdits,
     ...coverageFleet,
-    fleetSnapshot: () => transact(database, "BEGIN", coverageFleet.fleetSnapshot),
-    coverageDisplay: () => transact(database, "BEGIN", coverage.coverageDisplay),
-    pendingCoverage: () => transact(database, "BEGIN", () => coverage.pendingCoverage()),
-    onCallSnapshot(input = {}) {
-      return transact(database, "BEGIN", () => reports.snapshot(input));
-    },
+    fleetSnapshot: () => read(coverageFleet.fleetSnapshot),
+    coverageDisplay: () => read(coverage.coverageDisplay),
+    pendingCoverage: () => read(() => coverage.pendingCoverage()),
+    onCallSnapshot: (input = {}) => read(() => reports.snapshot(input)),
     createReport(input, actor = "human") {
       const title = ticketTitle(input.title);
       const notes = ticketNotes(input.body_md === void 0 ? "" : input.body_md);
@@ -3312,7 +3256,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         input.priority_rank === void 0 ? null : input.priority_rank
       );
       const observation = parseReportObservation(input.observation);
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const { id } = requiredRow(
           insertReportTicket.get(
             actor === "human" ? "manual" : "agent",
@@ -3326,18 +3270,18 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         );
         reports.place(id, status, priority);
         if (input.sources !== void 0) sources.replace(id, input.sources);
-        insertEvent(id, "created", [], actor);
+        insertEvent(id, "created", []);
         reports.bumpRevision();
         return reportDetail(id);
       });
     },
     getReport(key) {
       const id = ticketId(key);
-      return transact(database, "BEGIN", () => reportDetail(id));
+      return read(() => reportDetail(id));
     },
-    updateReport(key, changes, actor = "human") {
+    updateReport(key, changes) {
       const id = ticketId(key);
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const prior = reports.require(id);
         if (!Number.isSafeInteger(changes.expected_detail_revision)) {
           throw new TaskBoardError("A report revision is required.");
@@ -3364,7 +3308,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (typeof resolved !== "boolean" || typeof archived !== "boolean") {
           throw new TaskBoardError("Report status and archive flags must be boolean.");
         }
-        const values = {
+        const fields = changedFieldNames(prior, {
           title,
           body_md: notes,
           bucket,
@@ -3372,8 +3316,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
           priority_rank: priority,
           resolved: Number(resolved),
           archived: Number(archived)
-        };
-        const fields = Object.entries(values).filter(([name, value]) => prior[name] !== value).map(([name]) => name);
+        });
         if (changes.sources !== void 0 && sources.replace(id, changes.sources))
           fields.push("sources");
         if (fields.length === 0) return reportDetail(id, prior);
@@ -3383,7 +3326,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         )) {
           reports.updatePlacement(id, prior, bucket, status, priority, archived);
         }
-        insertEvent(id, "edited", fields, actor);
+        insertEvent(id, "edited", fields);
         reports.bumpRevision();
         return reportDetail(id);
       });
@@ -3393,7 +3336,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       tag_id,
       priority_rank = null
     } = {}) {
-      return transact(database, "BEGIN", () => {
+      return read(() => {
         const selectedPriority = priorityRank(priority_rank);
         const allSprints = sprints.all();
         const active = activeSprints(allSprints, now());
@@ -3421,7 +3364,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const inSprint = summarySprint === null ? 0 : open.filter((card) => card.sprint_ids.includes(summarySprint)).length;
         return {
           revision: requiredRow(readRevision.get()).revision,
-          lanes: allLanes(),
+          lanes: readLanes.all().map(({ id, name }) => ({ id, name })),
           tickets: cards.filter(visible),
           archived: readArchived.all().map(boardCard).filter(matchesFilters).filter(visible),
           tags: boardTags.labels,
@@ -3441,17 +3384,15 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       const name = ticketTitle(title);
       const notes = ticketNotes(body_md);
       const priority = priorityRank(priority_rank);
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const laneId = "backlog";
         const rank = requiredRow(nextLaneRank.get(laneId)).rank;
         const row = requiredRow(insertTicket.get(name, notes));
         const id = row.id;
         insertPlacement.run(id, laneId, rank, priority);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
-        replaceAttachments(id, {
-          tags: input.tags,
-          sources: input.sources
-        });
+        if (input.tags !== void 0) tags.replace(id, input.tags);
+        if (input.sources !== void 0) sources.replace(id, input.sources);
         insertEvent(id, "created", []);
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
@@ -3459,33 +3400,33 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     },
     getTicket(key) {
       const id = ticketId(key);
-      return transact(database, "BEGIN", () => detail(id));
+      return read(() => detail(id));
     },
     getReportingTicket(key) {
       const id = ticketId(key);
-      return transact(database, "BEGIN", () => {
+      return read(() => {
         const task = readTicket2.get(id);
         return task ? detail(id, task) : reportDetail(id);
       });
     },
     attachAgentChat(key, ref) {
-      const id = parseTicketId(key);
-      if (id === null) throw new TaskBoardError("Enter a ticket key such as CPK:42.");
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      const id = ticketId(key);
+      return write(() => {
         const isTask = !!readTicket2.get(id);
         if (!isTask) reports.require(id);
-        const attached = sessions.attach(id, ref);
+        if (!isSessionId(ref)) throw new TaskBoardError("Invalid chat reference.");
+        const attached = attachSession.run(id, ref).changes > 0;
         if (attached) {
           bumpDetail.run(id);
           if (isTask) bumpRevision.run();
-          insertEvent(id, "edited", ["sessions"], ref);
+          insertEvent(id, "edited", ["sessions"]);
         }
         return { key: `CPK:${id}`, attached };
       });
     },
     commentAction(key, input, board = "task") {
       const id = ticketId(key);
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const prior = commentTicket(id, board);
         const changed = comments.humanAction(id, input);
         return commentSnapshot(id, changed ? noteCommentChange(id, prior, board) : prior);
@@ -3493,7 +3434,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     },
     draftComment(key, author, input, board = "task") {
       const id = ticketId(key);
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const prior = commentTicket(id, board);
         const result = comments.draft(id, author, input);
         if (result.changed) noteCommentChange(id, prior, board);
@@ -3502,7 +3443,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     },
     updateTicket(key, changes) {
       const id = ticketId(key);
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const previous = requireTask(id);
         if (!Number.isSafeInteger(changes.expected_row_version)) {
           throw new TaskBoardError("A ticket revision is required.");
@@ -3522,15 +3463,14 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         if (typeof resolved !== "boolean" || typeof archived !== "boolean") {
           throw new TaskBoardError("Ticket status and archive flags must be boolean.");
         }
-        const values = {
+        const fields = changedFieldNames(previous, {
           title,
           body_md: notes,
           lane_id: laneId,
           resolved: Number(resolved),
           archived: Number(archived),
           priority_rank: priority
-        };
-        const fields = Object.entries(values).filter(([name, value]) => previous[name] !== value).map(([name]) => name);
+        });
         if (changes.remove_sprint_id !== void 0 && changes.remove_sprint_id === changes.sprint_id) {
           throw new TaskBoardError(
             "A sprint cannot be added and removed in the same edit."
@@ -3539,7 +3479,12 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const removed = changes.remove_sprint_id !== void 0 && sprints.clear(id, changes.remove_sprint_id);
         const assigned = changes.sprint_id !== void 0 && changes.sprint_id !== null && sprints.assign(id, changes.sprint_id);
         if (removed || assigned) fields.push("sprint_id");
-        fields.push(...replaceAttachments(id, changes));
+        if (changes.tags !== void 0 && tags.replace(id, changes.tags))
+          fields.push("tags");
+        if (changes.sources !== void 0 && sources.replace(id, changes.sources))
+          fields.push("sources");
+        if (changes.links !== void 0 && replaceLinks(id, changes.links))
+          fields.push("links");
         if (fields.length === 0) return detail(id, previous);
         const rank = laneId === previous.lane_id ? previous.sort_rank : requiredRow(nextLaneRank.get(laneId)).rank;
         updateContent.run(title, notes, Number(resolved), id);
@@ -3552,25 +3497,22 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       });
     },
     renameLane(id, value) {
-      if (typeof value !== "string" || !value.trim() || value.trim().length > 60 || value.includes("\0")) {
-        throw new TaskBoardError("Enter a lane name between 1 and 60 characters.");
-      }
-      const name = value.trim();
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      const name = requiredText(value, 60, "Enter a lane name between 1 and 60 characters.");
+      return write(() => {
         if (!findLane.get(id)) throw new TaskBoardError("Task board lane not found.", 404);
         if (updateLane.run(name, id, name).changes === 1) bumpRevision.run();
         return { id, name };
       });
     },
     createSprint(input) {
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const created = sprints.create(input);
         bumpRevision.run();
         return created;
       });
     },
     updateSprint(id, input) {
-      return transact(database, "BEGIN IMMEDIATE", () => {
+      return write(() => {
         const edited = sprints.update(id, input);
         bumpRevision.run();
         return edited;
@@ -3590,7 +3532,7 @@ function respond(response, status, data) {
 }
 function reportingSession(request) {
   const caller = request.headers["x-reporting-session"];
-  if (typeof caller !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(caller)) {
+  if (!isSessionId(caller)) {
     throw new TaskBoardError("A known agent chat is required.", 403);
   }
   return caller;
@@ -3646,6 +3588,10 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
   const expected = Buffer.from(`Bearer ${token}`);
   const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : void 0;
   const instanceId = randomUUID3();
+  const requireDesktopDir = (message = "Coverage is available in Desktop.") => {
+    if (!directory || !isAbsolute(directory)) throw new TaskBoardError(message, 503);
+    return directory;
+  };
   return createServer({ requestTimeout: 15e3 }, async (request, response) => {
     const provided = Buffer.from(request.headers.authorization ?? "");
     const matches = (bearer) => provided.length === bearer.length && timingSafeEqual(provided, bearer);
@@ -3681,27 +3627,24 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
         path
       );
       const coverageEdit = /^\/coverage\/([0-9a-f-]{36})\/edit$/.exec(path);
-      const coverageEditDiscard = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/discard$/.exec(path);
-      const coverageEditFinalize = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/finalize$/.exec(path);
+      const coverageEditStep = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/(discard|finalize)$/.exec(path);
       const coverageEditAction = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
       const coverageDisable = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
       if (request.method === "POST" && path === "/agent/coverage/register-lead") {
         const caller = reportingSession(request);
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        requireDesktopDir();
         const { shift_id } = await readTicket(request);
         respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
       } else if (request.method === "POST" && path === "/agent/coverage/render-prompts") {
         const caller = reportingSession(request);
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("On-Call prompts are available in Desktop.", 503);
+        const dir = requireDesktopDir("On-Call prompts are available in Desktop.");
         const { shift_id } = await readTicket(request);
         const shift = board.leadCandidate(shift_id, caller);
         if (shift.lead_session_id !== caller)
           throw new TaskBoardError("Only the registered Lead can render prompts.", 403);
         if (!shift.active)
           throw new TaskBoardError("Only the active shift can render prompts.", 409);
-        const prepared = renderPrompts(directory);
+        const prepared = renderPrompts(dir);
         if (!prepared)
           throw new TaskBoardError("No On-Call prompt templates are configured.", 503);
         respond(response, 200, prepared);
@@ -3744,22 +3687,19 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
           pending: comment.pending_token !== null
         });
       } else if (request.method === "PATCH" && agentReport) {
-        const caller = reportingSession(request);
+        reportingSession(request);
         const { expected_detail_revision, changes } = await readTicket(request);
-        const updated = board.updateReport(
-          decodeURIComponent(agentReport[1]),
-          { ...permittedReportChanges(changes), expected_detail_revision },
-          caller
-        );
+        const updated = board.updateReport(decodeURIComponent(agentReport[1]), {
+          ...permittedReportChanges(changes),
+          expected_detail_revision
+        });
         respond(response, 200, publishedTicket(updated));
       } else if (request.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true, instance_id: instanceId });
       } else if (request.method === "GET" && path === "/on-call/workers") {
         respond(response, 200, board.fleetSnapshot());
       } else if (request.method === "GET" && path === "/coverage/native") {
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("Coverage is available in Desktop.", 503);
-        respond(response, 200, await desktopSchedulerStatus(directory));
+        respond(response, 200, await desktopSchedulerStatus(requireDesktopDir()));
       } else if (request.method === "POST" && path === "/coverage/preview") {
         respond(response, 200, planCoverage(await readTicket(request), Date.now()));
       } else if (coverageEdit && request.method === "GET") {
@@ -3770,21 +3710,18 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
           200,
           reserveCoverageEdit(board, coverageEdit[1], await readTicket(request))
         );
-      } else if (coverageEditDiscard && request.method === "POST") {
-        board.discardCoverageEdit(coverageEditDiscard[1], Number(coverageEditDiscard[2]));
-        respond(response, 200, coverageEditSnapshot(board, coverageEditDiscard[1]));
-      } else if (coverageEditFinalize && request.method === "POST") {
-        board.publishCoverageEdit(coverageEditFinalize[1], Number(coverageEditFinalize[2]));
-        respond(response, 200, coverageEditSnapshot(board, coverageEditFinalize[1]));
+      } else if (coverageEditStep && request.method === "POST") {
+        const [, id, rev, step] = coverageEditStep;
+        if (step === "discard") board.discardCoverageEdit(id, Number(rev));
+        else board.publishCoverageEdit(id, Number(rev));
+        respond(response, 200, coverageEditSnapshot(board, id));
       } else if (coverageEditAction && request.method === "POST") {
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(
           response,
           200,
           await applyCoverageEditAction(
             board,
-            directory,
+            requireDesktopDir(),
             coverageEditAction[1],
             Number(coverageEditAction[2]),
             Number(coverageEditAction[3])
@@ -3793,15 +3730,14 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
       } else if (request.method === "GET" && windDown) {
         respond(response, 200, board.readWindDown(windDown[1], Number(windDown[2])));
       } else if (request.method === "POST" && windDown) {
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        const dir = requireDesktopDir();
         const { expected_revision } = await readTicket(request);
         respond(
           response,
           200,
           await endCoverageShift(
             board,
-            directory,
+            dir,
             windDown[1],
             Number(windDown[2]),
             expected_revision
@@ -3813,13 +3749,12 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
         if (active_shift_id !== void 0) {
           if (typeof active_shift_id !== "number")
             throw new TaskBoardError("A valid coverage shift ID is required.");
-          if (!directory || !isAbsolute(directory))
-            throw new TaskBoardError("Coverage is available in Desktop.", 503);
+          const dir = requireDesktopDir();
           if (board.getCoverage(id).project_id !== CHATS_DESTINATION)
             throw new TaskBoardError("This coverage is not in Desktop Chats.", 409);
           await endCoverageShift(
             board,
-            directory,
+            dir,
             id,
             active_shift_id,
             expected_revision,
@@ -3833,30 +3768,27 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
         }
         respond(response, 200, managedCoverage(board, id));
       } else if (request.method === "POST" && coverageDisable) {
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(
           response,
           200,
           await disableCoverageShift(
             board,
-            directory,
+            requireDesktopDir(),
             coverageDisable[1],
             Number(coverageDisable[2])
           )
         );
       } else if (request.method === "POST" && (path === "/coverage" || coverageShift)) {
-        if (!directory || !isAbsolute(directory))
-          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        const dir = requireDesktopDir();
         respond(
           response,
           200,
           coverageShift ? await armCoverageShift(
             board,
-            directory,
+            dir,
             coverageShift[1],
             Number(coverageShift[2])
-          ) : await reserveCoverage(board, directory, await readTicket(request))
+          ) : await reserveCoverage(board, dir, await readTicket(request))
         );
       } else if (request.method === "GET" && path === "/coverage/current") {
         respond(response, 200, board.coverageDisplay());

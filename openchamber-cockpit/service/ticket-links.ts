@@ -36,7 +36,7 @@ export function prepareTicketLinks(database: DatabaseSync) {
         SELECT count(*) AS total FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
     `);
     const insert = database.prepare(`
-        INSERT INTO ticket_links(from_ticket, to_ticket, kind, actor) VALUES (?, ?, ?, 'human')
+        INSERT INTO ticket_links(from_ticket, to_ticket, kind) VALUES (?, ?, ?)
     `);
     const remove = database.prepare(`
         DELETE FROM ticket_links WHERE from_ticket = ? AND to_ticket = ? AND kind = ?

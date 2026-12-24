@@ -8,3 +8,7 @@ export class TaskBoardError extends Error {
         this.status = status;
     }
 }
+
+export function isSessionId(value: unknown): value is string {
+    return typeof value === 'string' && /^ses_[a-z0-9_-]{1,120}$/i.test(value);
+}

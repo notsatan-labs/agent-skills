@@ -19,14 +19,18 @@ export function coverageLauncherName(id: string, revision: number, occurrence: n
     return `On-Call launcher · ${id}:${revision}:${occurrence}`;
 }
 
-function coverageClock(timeZone: unknown) {
+export function timezoneFormatter(
+    timeZone: unknown,
+    message: string,
+    includeTime = false,
+): Intl.DateTimeFormat {
     if (
         typeof timeZone !== 'string' ||
         !timeZone ||
         timeZone.length > 100 ||
         /^[+-]/.test(timeZone)
     ) {
-        throw new TaskBoardError('Choose a valid coverage timezone.');
+        throw new TaskBoardError(message);
     }
     try {
         return new Intl.DateTimeFormat('en-CA', {
@@ -36,14 +40,25 @@ function coverageClock(timeZone: unknown) {
             year: 'numeric',
             month: '2-digit',
             day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hourCycle: 'h23',
+            ...(includeTime ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : {}),
         });
     } catch (error) {
         if (!(error instanceof RangeError)) throw error;
-        throw new TaskBoardError('Choose a valid coverage timezone.');
+        throw new TaskBoardError(message);
     }
+}
+
+export function parseCalendarDate(value: unknown, formatMessage: string, validMessage: string) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000'))
+        throw new TaskBoardError(formatMessage);
+    const parsed = Date.parse(`${value}T00:00:00.000Z`);
+    if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value)
+        throw new TaskBoardError(validMessage);
+    return value;
+}
+
+function coverageClock(timeZone: unknown) {
+    return timezoneFormatter(timeZone, 'Choose a valid coverage timezone.', true);
 }
 
 function wallClock(clock: Intl.DateTimeFormat, instant: number) {
@@ -57,16 +72,15 @@ function wallClock(clock: Intl.DateTimeFormat, instant: number) {
 }
 
 function minuteOnDay(clock: Intl.DateTimeFormat, day: unknown, time: unknown) {
-    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day.startsWith('0000')) {
-        throw new TaskBoardError('Enter a coverage date as YYYY-MM-DD.');
-    }
+    const validDay = parseCalendarDate(
+        day,
+        'Enter a coverage date as YYYY-MM-DD.',
+        'Choose a valid coverage date.',
+    );
     if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
         throw new TaskBoardError('Enter a coverage time as HH:MM.');
     }
-    const local = Date.parse(`${day}T${time}:00Z`);
-    if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 10) !== day) {
-        throw new TaskBoardError('Choose a valid coverage date.');
-    }
+    const local = Date.parse(`${validDay}T${time}:00Z`);
     // Compare offsets on each side of a transition and require an exact local-time match.
     const offsets = new Set(
         [local - DAY, local, local + DAY].map((instant) => {
@@ -79,14 +93,14 @@ function minuteOnDay(clock: Intl.DateTimeFormat, day: unknown, time: unknown) {
         .map((offset) => local - offset)
         .filter((instant) => {
             const wall = wallClock(clock, instant);
-            return wall.day === day && wall.time === time;
+            return wall.day === validDay && wall.time === time;
         });
     if (matches.length !== 1) {
         throw new TaskBoardError(
             'This coverage time is skipped or repeated in the saved timezone.',
         );
     }
-    return { day, time, instant: matches[0] };
+    return { day: validDay, time, instant: matches[0] };
 }
 
 export function* coverageShifts(plan: CoveragePlan): Generator<CoverageShift> {
