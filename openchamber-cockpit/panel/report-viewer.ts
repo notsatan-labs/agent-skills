@@ -6,7 +6,7 @@ import {
     type TicketComments,
 } from '../contracts.ts';
 import { connectCommentEditor } from './comment-editor.ts';
-import { errorMessage, getElement, showError, TicketChangedError } from './dom.ts';
+import { errorMessage, getElement, populateSelect, showError, TicketChangedError } from './dom.ts';
 
 type ReportFields = Pick<
     OnCallReport,
@@ -48,8 +48,7 @@ export function connectReportViewer(
     let restoreFocus: (() => void) | undefined;
     let current: OnCallReport | undefined;
     let saving = false;
-    for (const [rank, label] of Object.entries(PRIORITY_LABELS))
-        priority.add(new Option(label, rank));
+    populateSelect(priority, Object.entries(PRIORITY_LABELS));
     getElement('close-report', HTMLButtonElement).addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
         if (dialog.open) return;
@@ -116,7 +115,7 @@ export function connectReportViewer(
 
     function populate(values: ReportFields) {
         titleInput.value = values.title;
-        bodyInput.value = values.body_md.replace(/\r\n?/g, '\n');
+        bodyInput.value = values.body_md;
         bucket.value = values.bucket;
         status.value = values.report_status;
         priority.value = values.priority_rank?.toString() ?? '';

@@ -324,7 +324,6 @@ export function connectOnCallView(
             const focused = document.activeElement;
             const returnFocus = !showOnCall && (nav.contains(focused) || onCall.contains(focused));
             nav.hidden = !showOnCall;
-            refresh.hidden = !showOnCall;
             tasks.setAttribute('role', showOnCall ? 'tabpanel' : 'region');
             const controls = updateCoverageControls(next);
             if (!showOnCall) {

@@ -5,7 +5,7 @@ import type {
     WindDownReceipt,
 } from '../contracts.ts';
 import { activeCoverageShift, coverageHours } from './coverage-clock.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, positionCoverageDialog, showError } from './dom.ts';
 
 interface CoverageSettingsActions {
     openEdit: (trigger: HTMLButtonElement, id: string) => Promise<void>;
@@ -152,7 +152,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
         editOption.textContent = hasEdit ? 'Finish coverage edit…' : 'Edit coverage…';
         editCoverage.disabled =
             ending || (!hasEdit && (!window?.can_schedule || window.effective_ends_at <= now));
-        let active = renderHeader(target, now);
+        let display = target;
         if (window) {
             const cutoff = window.wind_down;
             const confirmed = target.shifts.map((shift) =>
@@ -187,11 +187,9 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
             const retained = activeCoverageShift({ ...target, shifts: confirmed }, now);
             if (retained && !remaining.some(({ starts_at }) => starts_at === retained.starts_at))
                 remaining.push(retained);
-            active = renderHeader(
-                { ...window, ends_at: window.effective_ends_at, shifts: remaining },
-                now,
-            );
+            display = { ...window, ends_at: window.effective_ends_at, shifts: remaining };
         }
+        const active = renderHeader(display, now);
         renderWindDown(window, active);
         showCancel.disabled = true;
         cancelOption.textContent = 'Cancel this coverage window…';
@@ -224,11 +222,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
         }
     }
 
-    function positionMenu() {
-        const { bottom, right } = launcher.getBoundingClientRect();
-        menu.style.setProperty('--coverage-top', `${bottom + 8}px`);
-        menu.style.setProperty('--coverage-right', `${innerWidth - right}px`);
-    }
+    const positionMenu = () => positionCoverageDialog(menu, launcher, 8);
 
     async function openSettings(trigger: HTMLButtonElement, target: CoverageDisplayWindow) {
         if (menu.open || confirmation.open) return;
@@ -499,7 +493,6 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
                 if (buttons.delete(key)) continue;
                 const button = document.createElement('button');
                 button.type = 'button';
-                button.dataset.windowId = window.id;
                 button.dataset.recoveryId = key;
                 button.textContent = `${isEdit ? 'Finish coverage edit' : 'Check cancellation'} · ${dateRange(window)}`;
                 button.setAttribute('aria-haspopup', 'dialog');

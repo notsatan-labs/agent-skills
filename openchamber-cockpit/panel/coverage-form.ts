@@ -6,7 +6,7 @@ import type {
 } from '../contracts.ts';
 import { connectCoverageCalendar } from './coverage-calendar.ts';
 import { coverageDay, newCoverageDraft } from './coverage-defaults.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, positionCoverageDialog, showError } from './dom.ts';
 
 interface CoverageActions {
     readSetup: () => Promise<CoverageSetup>;
@@ -196,7 +196,8 @@ export function connectCoverageForm(actions: CoverageActions) {
             : window
               ? 'Finish setting coverage'
               : 'Add On-Call';
-        const values = window ?? draft ?? newCoverageDraft(Date.now(), machineZone(), null);
+        const values = window ?? draft;
+        if (!values) throw new Error('Coverage values are required.');
         if (!zones.has(values.timezone)) {
             zones.add(values.timezone);
             timezone.add(new Option(values.timezone.replaceAll('_', ' '), values.timezone));
@@ -210,21 +211,15 @@ export function connectCoverageForm(actions: CoverageActions) {
         endTime.value = values.ends_at_time;
         setStartNow(draft?.starts_now ?? false);
         startNowOption.hidden = Boolean(editing);
-        range.checked = values.date_range;
-        single.checked = !range.checked;
-        continuous.checked = values.mode === 'continuous';
-        business.checked = !continuous.checked;
+        (values.date_range ? range : single).checked = true;
+        (values.mode === 'continuous' ? continuous : business).checked = true;
         rangeStart = undefined;
         explicitDates = undefined;
         syncDraftControls();
         updateDates(startDay.value);
     }
 
-    function positionDialog() {
-        const { bottom, right } = launcher.getBoundingClientRect();
-        dialog.style.setProperty('--coverage-top', `${bottom + 9}px`);
-        dialog.style.setProperty('--coverage-right', `${window.innerWidth - right}px`);
-    }
+    const positionDialog = () => positionCoverageDialog(dialog, launcher, 9);
 
     function describeProgress(window: CoverageReservation) {
         const confirmed = window.shifts.filter(({ native_task_id }) => native_task_id !== null);

@@ -5,7 +5,7 @@ import {
     type TicketLinkInput,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
-import { getElement } from './dom.ts';
+import { getElement, populateSelect, reportFieldError } from './dom.ts';
 
 type DraftLink = TicketLinkInput & { title?: string };
 
@@ -19,9 +19,7 @@ export function connectRelationshipEditor(openTicket: (key: string) => void) {
     let links: DraftLink[] = [];
     let currentKey: string | undefined;
 
-    for (const [value, label] of Object.entries(RELATION_LABELS)) {
-        kind.add(new Option(label, value));
-    }
+    populateSelect(kind, Object.entries(RELATION_LABELS));
 
     function render() {
         list.hidden = links.length === 0;
@@ -64,11 +62,7 @@ export function connectRelationshipEditor(openTicket: (key: string) => void) {
         );
     }
 
-    function inputError(message: string) {
-        fields.open = true;
-        input.setCustomValidity(message);
-        return input.reportValidity();
-    }
+    const inputError = (message: string) => reportFieldError(fields, input, message);
 
     function applyPending() {
         if (!input.value.trim()) return true;

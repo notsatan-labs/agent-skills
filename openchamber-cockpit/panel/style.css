@@ -62,7 +62,7 @@ h1 { font-size: 2rem; letter-spacing: -.04em; line-height: 1.15; margin: 0; }
     color: var(--oc-muted, #adab9d);
 }
 .board-header .actions > select { width: auto; field-sizing: content; max-width: 13rem; }
-#refresh { display: inline-flex; align-items: center; gap: 5px; }
+#refresh, #refresh-on-call { display: inline-flex; align-items: center; gap: 5px; }
 main:has(#coverage-nav:not([hidden])) #refresh { display: none; }
 .refresh-trigger { position: relative; }
 .refresh-outline {
@@ -276,11 +276,6 @@ summary { cursor: pointer; }
     color: var(--oc-fg, #efede6);
     border-bottom-color: var(--oc-primary-text, #f0bc9c);
     font-weight: 650;
-}
-#refresh-on-call:not([hidden]) {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
 }
 .coverage-nav > .actions > button {
     min-block-size: 2.15rem;
@@ -578,10 +573,8 @@ form footer { justify-content: flex-end; }
 }
 .coverage-time-fields { flex-wrap: wrap; justify-content: end; }
 .coverage-time-fields input { color: inherit; width: auto; max-width: 100%; }
-.coverage-time-fields input[type="time"], #coverage-timezone {
-    width: var(--coverage-time-width);
-    max-width: 100%;
-}
+.coverage-time-fields input[type="time"], #coverage-timezone { width: var(--coverage-time-width); }
+#coverage-timezone { max-width: 100%; }
 #coverage-start-now-option[hidden] { display: none; }
 .coverage-switch { min-width: 2.5em; }
 .coverage-timezone-control { position: relative; display: flex; min-width: 0; }
@@ -954,7 +947,6 @@ textarea { resize: vertical; }
     background: color-mix(in srgb, var(--oc-warning-text, #eec479) 5%, transparent);
     border-color: color-mix(in srgb, var(--oc-warning-text, #eec479) 18%, var(--oc-border, #383730));
     border-radius: 4px;
-    padding: 1px 5px;
     font-size: .75rem;
 }
 #ticket-dialog[data-editing="true"] .ticket-details section:not([hidden]),
@@ -979,6 +971,8 @@ textarea { resize: vertical; }
     border-radius: 6px;
 }
 #ticket-dialog[data-editing="true"] .ticket-sources li {
+    display: grid;
+    grid-template-columns: 80px minmax(0, 1fr) auto;
     align-items: center;
     gap: 9px;
     padding: 5px 8px;
@@ -995,8 +989,7 @@ textarea { resize: vertical; }
     font-size: .72rem;
     padding: 0 3px;
 }
-#ticket-dialog[data-editing="true"] .ticket-sources li { display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; }
-#ticket-dialog[data-editing="true"] .source-kind-inline { display: none; }
+#ticket-dialog[data-editing="true"] .source-kind-inline,
 #ticket-dialog[data-editing="true"] .source-site { display: none; }
 #ticket-dialog[data-editing="true"] .source-open,
 #ticket-dialog[data-editing="true"] .related-ticket {

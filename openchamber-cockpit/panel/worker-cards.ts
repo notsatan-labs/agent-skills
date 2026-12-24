@@ -44,28 +44,24 @@ function renderCard(
     const card = document.createElement('li');
     const heading = document.createElement('header');
     const title = document.createElement('h3');
-    if (worker.worker_session_id) {
-        const open = document.createElement('button');
-        open.type = 'button';
-        open.className = 'text-control';
-        open.textContent = worker.title;
-        open.setAttribute('aria-label', `Open chat for ${worker.title}`);
-        open.addEventListener('click', async () => {
-            open.disabled = true;
-            showError(error);
-            try {
-                await openChat(worker.worker_session_id);
-            } catch (failure) {
-                if (card.isConnected)
-                    showError(error, errorMessage(failure, 'Could not open the worker chat.'));
-            } finally {
-                open.disabled = false;
-            }
-        });
-        title.append(open);
-    } else {
-        title.textContent = worker.title;
-    }
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'text-control';
+    open.textContent = worker.title;
+    open.setAttribute('aria-label', `Open chat for ${worker.title}`);
+    open.addEventListener('click', async () => {
+        open.disabled = true;
+        showError(error);
+        try {
+            await openChat(worker.worker_session_id);
+        } catch (failure) {
+            if (card.isConnected)
+                showError(error, errorMessage(failure, 'Could not open the worker chat.'));
+        } finally {
+            open.disabled = false;
+        }
+    });
+    title.append(open);
     const status = document.createElement('strong');
     status.dataset.status = worker.status;
     status.textContent = workerStatus[worker.status];

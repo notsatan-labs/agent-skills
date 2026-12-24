@@ -1,4 +1,4 @@
-import type { TicketComments } from '../contracts.ts';
+import type { TicketComment, TicketComments } from '../contracts.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
 type CommentDraft =
@@ -90,9 +90,9 @@ export function connectCommentEditor(
         return control;
     }
 
-    function preserveStaleDraft(snapshot: TicketComments) {
+    function preserveStaleDraft(comments: TicketComment[]) {
         if (!draft) return;
-        const current = snapshot.comments.find(({ id }) => id === draft?.comment_id);
+        const current = comments.find(({ id }) => id === draft?.comment_id);
         const stillCurrent =
             draft.action === 'edit'
                 ? current?.body_md === draft.expected_body_md
@@ -107,10 +107,10 @@ export function connectCommentEditor(
         );
     }
 
-    function render(snapshot: TicketComments) {
+    function render(comments: TicketComment[]) {
         const pendingComments: HTMLElement[] = [];
         const postedComments: HTMLElement[] = [];
-        for (const comment of snapshot.comments) {
+        for (const comment of comments) {
             const article = document.createElement('article');
             article.className = 'ticket-comment';
             const metadata = document.createElement('p');
@@ -198,9 +198,9 @@ export function connectCommentEditor(
         try {
             const snapshot = input ? await change(key, input) : await reload(key);
             if (generation !== current) return;
-            render(snapshot);
+            render(snapshot.comments);
             if (clearComposer) resetComposer();
-            else preserveStaleDraft(snapshot);
+            else preserveStaleDraft(snapshot.comments);
             onChanged?.();
         } catch (failure) {
             if (generation === current) {
@@ -233,8 +233,8 @@ export function connectCommentEditor(
         setBusy,
         isBusy: () => section.disabled,
         refresh(snapshot: TicketComments) {
-            preserveStaleDraft(snapshot);
-            render(snapshot);
+            preserveStaleDraft(snapshot.comments);
+            render(snapshot.comments);
         },
         set(ticketKey?: string, snapshot?: TicketComments) {
             ++generation;
@@ -246,7 +246,7 @@ export function connectCommentEditor(
             refresh.hidden = true;
             resetComposer();
             showError(error);
-            render(snapshot ?? { detail_revision: 0, comments: [] });
+            render(snapshot?.comments ?? []);
         },
         hasPending: () => section.disabled || Boolean(body.value.trim()),
     };

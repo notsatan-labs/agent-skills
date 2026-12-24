@@ -1,4 +1,5 @@
 import type { Sprint, SprintDraft } from '../contracts.ts';
+import { moveCalendarDate } from './coverage-calendar.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
 function today() {
@@ -8,11 +9,7 @@ function today() {
         .join('-');
 }
 
-function twoWeekEnd(start: string) {
-    const date = new Date(`${start}T12:00:00Z`);
-    date.setUTCDate(date.getUTCDate() + 13);
-    return date.toISOString().slice(0, 10);
-}
+const twoWeekEnd = (start: string) => moveCalendarDate(start, 'day', 13);
 
 export function connectSprintForm(
     save: (sprint: Sprint | undefined, draft: SprintDraft) => Promise<void>,

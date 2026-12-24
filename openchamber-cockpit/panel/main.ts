@@ -23,9 +23,10 @@ import {
 } from '../contracts.ts';
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
+import { coverageDay } from './coverage-defaults.ts';
 import { connectCoverageForm } from './coverage-form.ts';
 import { connectCoverageSettings } from './coverage-settings.ts';
-import { errorMessage, getElement, showError, TicketChangedError } from './dom.ts';
+import { errorMessage, getElement, populateSelect, showError, TicketChangedError } from './dom.ts';
 import { connectOnCallView } from './on-call-view.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectReportViewer } from './report-viewer.ts';
@@ -111,11 +112,12 @@ const commentEditor = connectCommentEditor(
     (key) => request<TicketComments>('GET', ticketPath(key)),
     () => void refreshBoard(),
 );
+const readReport = (key: string) => request<OnCallReport>('GET', reportPath(key));
 const showReport = connectReportViewer(
     (url) => host.openUrl(url),
     openChat,
     (key, input) => request<TicketComments>('POST', `${reportPath(key)}/comments`, input),
-    (key) => request<OnCallReport>('GET', reportPath(key)),
+    readReport,
     (key, input) => request<OnCallReport>('PATCH', reportPath(key), input),
     () => void onCallView.refreshReports(),
 );
@@ -170,11 +172,7 @@ async function updateCoverageControls(coverage: CoverageDisplayWindow | null) {
     if (requested !== coverageControlsRequest) return;
     showCoverageControl(Boolean(coverage), setupState);
     if (setupState)
-        coverageSettings.showRecoveries(
-            setupState.cancellations,
-            setupState.edits ?? [],
-            coverage?.id,
-        );
+        coverageSettings.showRecoveries(setupState.cancellations, setupState.edits, coverage?.id);
 }
 const onCallView = connectOnCallView(
     () => request<CoverageDisplay>('GET', '/coverage/current'),
@@ -185,15 +183,13 @@ const onCallView = connectOnCallView(
             limit: String(limit),
             ...(cursor ? { cursor } : {}),
         }),
-    (key) => request<OnCallReport>('GET', reportPath(key)),
+    readReport,
     showReport,
     openChat,
     updateCoverageControls,
 );
 
-for (const [rank, label] of Object.entries(PRIORITY_LABELS)) {
-    priority.add(new Option(label, rank));
-}
+populateSelect(priority, Object.entries(PRIORITY_LABELS));
 
 interface TicketDraft {
     title: string;
@@ -367,7 +363,7 @@ function focusBoardControl(target: BoardFocus) {
 
 function snapshotKey(value: TaskBoardSnapshot) {
     const activity = value.active_sprints.map(({ id, day }) => `${id}/${day}`).join(',');
-    return `${value.revision}:${value.selected_sprint_id}:${value.selected_tag_id}:${value.selected_priority_rank}:${activity}`;
+    return `${value.revision}:${value.selected_sprint_id}:${activity}`;
 }
 
 function displayedSprint(value: TaskBoardSnapshot) {
@@ -628,7 +624,7 @@ function sprintDateRange(sprint: Sprint) {
 }
 
 function sprintPhase(sprint: Sprint, today: Date) {
-    const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: sprint.timezone }).format(today);
+    const localDay = coverageDay(today.getTime(), sprint.timezone);
     if (localDay < sprint.starts_on) return 'Upcoming';
     if (localDay > sprint.ends_on) return 'Past';
     return 'Current';
@@ -1025,27 +1021,28 @@ discardButton.addEventListener('click', () => {
     newButton.disabled = !snapshot;
     newButton.focus();
 });
+function setTicketBusy(busy: boolean) {
+    cancelButton.disabled = busy;
+    inputs.disabled = busy;
+    statusMenu.inert = busy;
+    commentEditor.setBusy(busy);
+}
+
 reloadButton.addEventListener('click', async () => {
     if (!editedTicket || cancelButton.disabled) return;
     if (commentEditor.hasPending())
         return showError(ticketError, 'Post or clear your comment draft first.');
     ++detailRequest;
-    cancelButton.disabled = true;
     reloadButton.disabled = true;
-    inputs.disabled = true;
-    statusMenu.inert = true;
-    commentEditor.setBusy(true);
+    setTicketBusy(true);
     try {
         populateEditor(await request<TaskTicket>('GET', ticketPath(editedTicket.key)));
         title.focus();
     } catch (error) {
         showError(ticketError, errorMessage(error, 'Could not load the latest ticket.'));
     } finally {
-        cancelButton.disabled = false;
         reloadButton.disabled = false;
-        inputs.disabled = false;
-        statusMenu.inert = false;
-        commentEditor.setBusy(false);
+        setTicketBusy(false);
     }
 });
 dialog.addEventListener('cancel', (event) => {
@@ -1066,10 +1063,7 @@ async function saveTicket() {
     const draft = readDraft();
     showError(ticketError);
     saveButton.disabled = true;
-    cancelButton.disabled = true;
-    inputs.disabled = true;
-    statusMenu.inert = true;
-    commentEditor.setBusy(true);
+    setTicketBusy(true);
     try {
         if (editedTicket) {
             await request<TaskTicket>('PATCH', ticketPath(editedTicket.key), {
@@ -1100,10 +1094,7 @@ async function saveTicket() {
         );
     } finally {
         saveButton.disabled = !checkButton.hidden || !reloadButton.hidden;
-        cancelButton.disabled = false;
-        inputs.disabled = false;
-        statusMenu.inert = false;
-        commentEditor.setBusy(false);
+        setTicketBusy(false);
         showSaveActions();
     }
 }

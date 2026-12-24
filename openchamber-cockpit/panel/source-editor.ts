@@ -1,6 +1,6 @@
 import { MAX_TICKET_SOURCES, SOURCE_LABELS, type TicketSource } from '../contracts.ts';
 import { normalizeSourceUrl } from '../source-url.ts';
-import { getElement } from './dom.ts';
+import { getElement, populateSelect, reportFieldError } from './dom.ts';
 
 export function connectSourceEditor(openUrl: (url: string) => void) {
     const list = getElement('ticket-sources', HTMLUListElement);
@@ -14,9 +14,7 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
     let sources: TicketSource[] = [];
     let editing: TicketSource | undefined;
 
-    for (const [value, label] of Object.entries(SOURCE_LABELS)) {
-        kind.add(new Option(label, value));
-    }
+    populateSelect(kind, Object.entries(SOURCE_LABELS));
 
     function resetFields() {
         editing = undefined;
@@ -129,11 +127,7 @@ export function connectSourceEditor(openUrl: (url: string) => void) {
         return true;
     }
 
-    function linkError(message: string) {
-        url.setCustomValidity(message);
-        fields.open = true;
-        return url.reportValidity();
-    }
+    const linkError = (message: string) => reportFieldError(fields, url, message);
 
     function hasPending() {
         return Boolean(editing || url.value.trim() || title.value.trim() || context.value.trim());

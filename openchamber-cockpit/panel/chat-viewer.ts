@@ -67,7 +67,6 @@ export function connectChatViewer(
                         const button = buttons.get(id);
                         if (button) {
                             button.textContent = title || 'Untitled chat';
-                            button.disabled = false;
                             buttons.delete(id);
                         }
                     }
