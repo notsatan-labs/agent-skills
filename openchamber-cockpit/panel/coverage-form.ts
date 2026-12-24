@@ -162,8 +162,7 @@ export function connectCoverageForm(actions: CoverageActions) {
             !editing?.verifyActions &&
             !editing?.reservation &&
             editing?.state?.edit?.actions.every(
-                ({ attempted_at, confirmed_at, skipped_at }) =>
-                    attempted_at === null && (confirmed_at === null || skipped_at !== null),
+                ({ attempted_at, confirmed_at }) => attempted_at === null && confirmed_at === null,
             )
         );
     }
@@ -335,12 +334,6 @@ export function connectCoverageForm(actions: CoverageActions) {
         status.hidden = false;
     }
 
-    function hadSkippedChanges(state: CoverageEditState) {
-        return state.edit
-            ? state.edit.actions.some(({ skipped_at }) => skipped_at !== null)
-            : state.skipped === true;
-    }
-
     function reopenSavedEdit(edit: EditSession, state: CoverageEditState) {
         edit.state = state;
         allowNewCoverage = state.window.can_schedule;
@@ -413,7 +406,6 @@ export function connectCoverageForm(actions: CoverageActions) {
         edit.state = state;
         const revision = state.edit?.revision;
         let failure: unknown;
-        let skipped = hadSkippedChanges(state);
         if (state.edit && revision !== undefined) {
             for (const action of state.edit.actions.filter(
                 ({ confirmed_at }) => confirmed_at === null,
@@ -425,7 +417,6 @@ export function connectCoverageForm(actions: CoverageActions) {
                     if (!matched) throw new Error('Coverage settings changed. Reopen the editor.');
                     edit.state = matched;
                     edit.verifyActions = false;
-                    skipped ||= hadSkippedChanges(matched);
                     if (matched.edit) describeEditProgress(matched);
                 } catch (problem) {
                     failure ??= problem;
@@ -440,7 +431,6 @@ export function connectCoverageForm(actions: CoverageActions) {
                     throw new Error('Coverage settings changed. Review the saved edit.');
                 }
                 edit.state = matched;
-                skipped ||= hadSkippedChanges(matched);
                 if (matched.edit) describeEditProgress(matched);
             }
         }
@@ -450,17 +440,12 @@ export function connectCoverageForm(actions: CoverageActions) {
             unfinished?.actions.every(({ confirmed_at }) => confirmed_at !== null)
         )
             edit.state = await actions.finalizeEdit(edit.id, unfinished.revision);
-        skipped ||= Boolean(edit.state && hadSkippedChanges(edit.state));
         if (edit.state?.edit) {
             await actions.refreshCoverage(false);
             throw failure ?? new Error('Some edit actions still need confirmation.');
         }
         edit.finished = true;
-        if (skipped) {
-            status.textContent =
-                'Coverage was updated. Expired changes that were never sent were skipped.';
-            status.hidden = false;
-        } else dialog.close();
+        dialog.close();
         await actions.refreshCoverage(false);
     }
 

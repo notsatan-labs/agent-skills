@@ -229,11 +229,9 @@ export interface CoverageEditState {
                   id: number;
                   attempted_at: number | null;
                   confirmed_at: number | null;
-                  skipped_at: number | null;
               }[];
           })
         | null;
-    skipped?: true;
 }
 
 export interface CoverageWindowSummary {

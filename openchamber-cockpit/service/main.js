@@ -1,7 +1,7 @@
 // service/main.ts
 import { randomBytes, randomUUID as randomUUID3, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute as isAbsolute2, join as join5 } from "node:path";
+import { isAbsolute, join as join5 } from "node:path";
 
 // service/task-board-error.ts
 var TaskBoardError = class extends Error {
@@ -11,950 +11,6 @@ var TaskBoardError = class extends Error {
     this.status = status;
   }
 };
-
-// service/coverage-fleet-actions.ts
-function applyFleetAction(board, action, caller, input) {
-  const {
-    shift_id,
-    worker_id,
-    worker_session_id,
-    title,
-    summary,
-    status,
-    automation_id,
-    label,
-    detail
-  } = input;
-  switch (action) {
-    case "reset":
-      return { shift_id: board.resetFleetCards(caller, shift_id) };
-    case "register-worker":
-      return {
-        worker_id: board.registerFleetWorker(caller, worker_session_id, title, shift_id)
-      };
-    case "update-worker":
-      return {
-        worker_id: board.updateFleetWorker(caller, worker_id, { title, summary, status })
-      };
-    case "remove-worker":
-      return { worker_id: board.removeFleetWorker(caller, worker_id) };
-    case "register-automation":
-      return {
-        automation_id: board.registerFleetAutomation(
-          caller,
-          worker_id,
-          automation_id,
-          label
-        )
-      };
-    case "report-automation":
-      return {
-        automation_id: board.reportFleetAutomation(
-          caller,
-          worker_id,
-          automation_id,
-          status,
-          detail
-        )
-      };
-    default:
-      throw new TaskBoardError("Route not found.", 404);
-  }
-}
-
-// service/coverage-launch.ts
-import { readFile as readFile2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
-
-// service/desktop-control.ts
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { Agent, request } from "node:http";
-import { createConnection } from "node:net";
-import { dirname, isAbsolute, join } from "node:path";
-var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler.";
-var LAUNCHER_UNCONFIRMED = "Could not confirm the native coverage launcher.";
-var MAX_RESPONSE_BYTES = 128e3;
-var MAX_SCHEDULE_LIST_BYTES = 4 * 1024 * 1024;
-var CHATS_DESTINATION = "openchamber:chats";
-var CHATS_UNVERIFIED = "Desktop Chats could not be verified as a separate scheduling destination.";
-var LAUNCHER_LEAD_TIME_MS = 15e3;
-var DesktopResponseError = class extends Error {
-  status;
-  detail;
-  constructor(status, detail) {
-    super("Desktop did not accept the request.");
-    this.status = status;
-    this.detail = detail;
-  }
-};
-var NativeLauncherRejectedError = class extends TaskBoardError {
-};
-function record(value) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value;
-  }
-}
-function object(value) {
-  const result = record(value);
-  if (result) return result;
-  throw new Error("Expected a JSON object.");
-}
-async function getDesktopPort(directory) {
-  const settings = join(dirname(dirname(directory)), "settings.json");
-  const override = await readFile(join(directory, "desktop-control.json"), "utf8").catch(
-    (error) => {
-      if (error.code !== "ENOENT") throw error;
-      return void 0;
-    }
-  );
-  const port = override === void 0 ? object(JSON.parse(await readFile(settings, "utf8"))).desktopLocalPort : object(JSON.parse(override)).port;
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new TaskBoardError("The Desktop port must be a whole number from 1 to 65535.", 503);
-  }
-  return port;
-}
-function desktopJson(agent, port, path, input, timeout = 2500, responseLimit = MAX_RESPONSE_BYTES, beforeSend) {
-  const body = input === void 0 ? void 0 : JSON.stringify(input);
-  return new Promise((resolve, reject) => {
-    const call = request(
-      {
-        hostname: "127.0.0.1",
-        port,
-        path,
-        method: body === void 0 ? "GET" : "POST",
-        agent,
-        headers: body === void 0 ? void 0 : {
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(body)
-        },
-        signal: AbortSignal.timeout(timeout)
-      },
-      async (response) => {
-        response.on("error", reject);
-        try {
-          const chunks = [];
-          let size = 0;
-          for await (const chunk of response) {
-            size += chunk.length;
-            if (size > responseLimit)
-              throw new Error("The Desktop response is too large.");
-            chunks.push(chunk);
-          }
-          const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (response.statusCode !== 200)
-            throw new DesktopResponseError(response.statusCode, record(data)?.error);
-          resolve(object(data));
-        } catch (error) {
-          reject(error);
-        }
-      }
-    );
-    call.once("error", reject);
-    if (!beforeSend) {
-      call.end(body);
-      return;
-    }
-    call.once("socket", (socket) => {
-      if (!call.reusedSocket || socket.destroyed || !socket.writable) {
-        call.destroy(new Error("The verified connection closed before the write."));
-        return;
-      }
-      try {
-        beforeSend();
-        call.end(body);
-      } catch (error) {
-        call.destroy();
-        reject(error);
-      }
-    });
-  });
-}
-async function verifyChatsScope(agent, port) {
-  const { projects } = await desktopJson(agent, port, "/api/openchamber/control", {
-    action: "projects.list",
-    input: {}
-  });
-  if (!Array.isArray(projects)) throw new TaskBoardError(CHATS_UNVERIFIED, 409);
-  const scopes = projects.map(record);
-  const chats = scopes.filter((project) => project?.id === CHATS_DESTINATION);
-  const root = chats[0]?.path;
-  if (chats.length !== 1 || typeof root !== "string" || !isAbsolute(root))
-    throw new TaskBoardError(CHATS_UNVERIFIED, 409);
-  const normalized = root.replaceAll("\\", "/").replace(/\/+$/g, "") || root;
-  const storageId = `path_${Buffer.from(normalized.trim(), "utf8").toString("base64url")}`;
-  if (scopes.some((project) => project?.id === storageId))
-    throw new TaskBoardError(CHATS_UNVERIFIED, 409);
-  const identity2 = await desktopJson(
-    agent,
-    port,
-    `/api/projects/${storageId}/identity`,
-    void 0
-  );
-  if (identity2.projectId !== storageId || identity2.identity !== null)
-    throw new TaskBoardError(CHATS_UNVERIFIED, 409);
-}
-async function verifiedControl(directory, instanceId, action, input, onWrite, ownedTask) {
-  const changesOwnedTask = action === "schedule.toggle" || action === "schedule.update";
-  const writesSchedule = action === "schedule.create" || changesOwnedTask;
-  const sendsPrompt = action === "session.send";
-  if (changesOwnedTask && (!ownedTask || !onWrite))
-    throw new Error("Changing a native task requires a saved launcher and claim.");
-  if (sendsPrompt && !onWrite)
-    throw new Error("Sending a wind-down prompt requires a saved request.");
-  let writeAttempted = false;
-  async function check(port) {
-    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-    const socket = createConnection({ host: "127.0.0.1", port });
-    let assigned = false;
-    agent.createConnection = (_options, callback) => {
-      if (!assigned) {
-        assigned = true;
-        return socket;
-      }
-      queueMicrotask(() => callback?.(new Error("The verified connection closed."), socket));
-      return void 0;
-    };
-    try {
-      const probe = await desktopJson(agent, port, "/api/guests/cockpit/service/request", {
-        method: "GET",
-        path: "/health"
-      });
-      if (probe.status !== 200 || typeof probe.body !== "string" || object(JSON.parse(probe.body)).instance_id !== instanceId) {
-        throw new TaskBoardError(
-          "This port does not identify the Desktop running the extension.",
-          503
-        );
-      }
-      if (writesSchedule) await verifyChatsScope(agent, port);
-      if (ownedTask) {
-        const listing = await desktopJson(
-          agent,
-          port,
-          "/api/openchamber/control",
-          {
-            action: "schedule.list",
-            input: { projectId: ownedTask.launcher.projectId }
-          },
-          8e3,
-          MAX_SCHEDULE_LIST_BYTES
-        );
-        const match = matchCoverageTask(listing, ownedTask.launcher, ownedTask.taskId);
-        if (action === "schedule.toggle" && observedCancellation(match, ownedTask.launcher.startsAt))
-          return {};
-        if (match?.task.enabled !== true || !unstartedTaskState(match.state) || match.state.nextRunAt !== ownedTask.launcher.startsAt) {
-          throw new TaskBoardError(
-            "Desktop did not confirm the saved future launcher.",
-            409
-          );
-        }
-      }
-      return await desktopJson(
-        agent,
-        port,
-        "/api/openchamber/control",
-        { action, input },
-        action === "schedule.status" ? 2500 : 8e3,
-        action === "schedule.list" ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES,
-        writesSchedule || sendsPrompt ? () => {
-          onWrite?.();
-          writeAttempted = true;
-        } : void 0
-      );
-    } finally {
-      agent.destroy();
-    }
-  }
-  try {
-    const port = await getDesktopPort(directory);
-    try {
-      return await check(port);
-    } catch (error) {
-      if (writeAttempted) throw error;
-      const current = await getDesktopPort(directory);
-      if (current === port) throw error;
-      return await check(current);
-    }
-  } catch (error) {
-    if (error instanceof TaskBoardError) throw error;
-    if (action === "schedule.create" && writeAttempted && error instanceof DesktopResponseError) {
-      const { status, detail } = error;
-      if (status === 404 && detail === "Project not found")
-        throw new NativeLauncherRejectedError(
-          "Desktop could not find the launcher project.",
-          404
-        );
-      if (status === 400 && typeof detail === "string" && detail.startsWith("unknown model: "))
-        throw new NativeLauncherRejectedError(
-          "Desktop does not recognize the launcher model.",
-          400
-        );
-    }
-    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
-  }
-}
-async function desktopSchedulerStatus(directory, instanceId) {
-  const data = await verifiedControl(directory, instanceId, "schedule.status", {});
-  const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
-  if (!counts.every(
-    (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0
-  )) {
-    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
-  }
-  return { available: true };
-}
-async function sendWindDownPrompt(directory, instanceId, target, claim) {
-  let attempted = false;
-  try {
-    const result = await verifiedControl(
-      directory,
-      instanceId,
-      "session.send",
-      {
-        ...target,
-        prompt: "End this On-Call shift now. Stop starting new work. Ask every agent you spawned for this shift to wind down its own agents, tasks, and processes recursively. Stop this shift\u2019s recurring checks and waits, save any completed findings, and then stop yourself."
-      },
-      () => {
-        claim();
-        attempted = true;
-      }
-    );
-    if (result.sessionId === target.sessionId && result.dispatchedAsCommand === false) {
-      if (result.promptDispatched === true) return "accepted";
-      if (result.promptDispatched === false) return "failed";
-    }
-    return "unconfirmed";
-  } catch {
-    return attempted ? "unconfirmed" : "failed";
-  }
-}
-function launcherPromptDigest(prompt) {
-  return createHash("sha256").update(prompt).digest("hex");
-}
-function exactText(value, limit) {
-  return typeof value === "string" && value.length > 0 && value.length <= limit && value.trim() === value && !value.includes("\0");
-}
-function validateLauncherStart(startsAt) {
-  if (!Number.isSafeInteger(startsAt) || startsAt <= Date.now() + LAUNCHER_LEAD_TIME_MS || startsAt % 6e4 !== 0 || startsAt >= 2534023008e5) {
-    throw new TaskBoardError("Choose a whole-minute launcher start more than 15 seconds away.");
-  }
-}
-function coverageLauncherTarget(input) {
-  const { projectId, model, prompt } = record(input) ?? {};
-  if (!exactText(projectId, 1024) || !exactText(prompt, 2e4))
-    throw new TaskBoardError("The coverage launcher needs a valid project and prompt.");
-  if (!exactText(model, 1024) || !/^[^/\s]+\/\S+$/.test(model))
-    throw new TaskBoardError("Choose a native model for the coverage launcher.");
-  if (projectId !== CHATS_DESTINATION)
-    throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
-  return { projectId, model, prompt };
-}
-function oneTimeFields(startsAt) {
-  const when = new Date(startsAt).toISOString();
-  return { once: when.slice(0, 10), time: when.slice(11, 16), timezone: "UTC" };
-}
-async function scheduleCoverageLauncher(directory, instanceId, launcher, persistence) {
-  const { projectId, model, prompt } = coverageLauncherTarget(launcher);
-  const { name, startsAt } = launcher;
-  if (!exactText(name, 80)) throw new TaskBoardError("The coverage launcher needs a valid name.");
-  validateLauncherStart(startsAt);
-  let attempted = false;
-  let writtenId;
-  try {
-    const created = await verifiedControl(
-      directory,
-      instanceId,
-      "schedule.create",
-      {
-        projectId,
-        name,
-        model,
-        prompt,
-        ...oneTimeFields(startsAt),
-        permissionAutoAccept: false
-      },
-      () => {
-        validateLauncherStart(startsAt);
-        persistence?.claim();
-        attempted = true;
-      }
-    );
-    const id = record(created.task)?.id;
-    writtenId = typeof id === "string" && id ? id : null;
-  } catch (error) {
-    if (!attempted || error instanceof TaskBoardError && error.status !== 503) throw error;
-  }
-  if (writtenId !== void 0) persistence?.acknowledge(writtenId);
-  return readCoverageLauncher(
-    directory,
-    instanceId,
-    {
-      ...launcher,
-      promptDigest: launcherPromptDigest(prompt)
-    },
-    writtenId
-  );
-}
-function matchCoverageTask(result, { name, model, promptDigest, startsAt }, writtenId) {
-  const modelSplit = model.indexOf("/");
-  const { once, time, timezone } = oneTimeFields(startsAt);
-  if (!Array.isArray(result.tasks)) throw new Error("Native schedule list is missing.");
-  const matches = result.tasks.map(record).filter((task2) => task2?.name === name);
-  const task = matches.length === 1 ? matches[0] : void 0;
-  const schedule = record(task?.schedule);
-  const execution = record(task?.execution);
-  const state = record(task?.state);
-  if (typeof task?.id === "string" && task.id && (writtenId === void 0 || task.id === writtenId) && !task.targetSessionId && !task.runInWorktree && !task.loopFile && schedule?.kind === "once" && schedule.date === once && schedule.time === time && schedule.timezone === timezone && typeof execution?.prompt === "string" && launcherPromptDigest(execution.prompt) === promptDigest && !execution.check && !execution.checkOnChange && !execution.permissionAutoAccept && !execution.useDefaults && !execution.agent && !execution.variant && !execution.goalEnabled && execution.providerID === model.slice(0, modelSplit) && execution.modelID === model.slice(modelSplit + 1))
-    return { task, taskId: task.id, state };
-}
-function unstartedTaskState(state) {
-  return state !== void 0 && state.lastRunAt == null && state.lastScheduledFor == null && state.lastSessionId == null && state.runningOwner == null && state.waitingForFolder == null && state.sendRetry == null && (state.lastStatus == null || state.lastStatus === "idle");
-}
-function observedCancellation(match, startsAt) {
-  if (!match || !unstartedTaskState(match.state) || match.state.nextRunAt != null) return;
-  if (match.task.enabled === false) return "disabled";
-  if (match.task.enabled === true && Date.now() > startsAt + LAUNCHER_LEAD_TIME_MS)
-    return "missed";
-}
-async function disableCoverageLauncher(directory, instanceId, launcher, taskId, claim) {
-  if (claim) {
-    if (launcher.projectId !== CHATS_DESTINATION)
-      throw new TaskBoardError(CHATS_UNVERIFIED, 409);
-    let attempted = false;
-    try {
-      await verifiedControl(
-        directory,
-        instanceId,
-        "schedule.toggle",
-        { projectId: launcher.projectId, taskId, disabled: true },
-        () => {
-          validateLauncherStart(launcher.startsAt);
-          claim();
-          attempted = true;
-        },
-        { launcher, taskId }
-      );
-    } catch (error) {
-      if (!attempted) throw error;
-    }
-  }
-  try {
-    const listing = await verifiedControl(directory, instanceId, "schedule.list", {
-      projectId: launcher.projectId
-    });
-    const result = observedCancellation(
-      matchCoverageTask(listing, launcher, taskId),
-      launcher.startsAt
-    );
-    if (result) return result;
-  } catch {
-  }
-  throw new TaskBoardError("Could not confirm the native launcher was disabled.", 503);
-}
-async function moveCoverageLauncher(directory, instanceId, launcher, taskId, startsAt, claim) {
-  if (claim) {
-    if (launcher.projectId !== CHATS_DESTINATION)
-      throw new TaskBoardError(CHATS_UNVERIFIED, 409);
-    validateLauncherStart(launcher.startsAt);
-    validateLauncherStart(startsAt);
-    let attempted = false;
-    try {
-      await verifiedControl(
-        directory,
-        instanceId,
-        "schedule.update",
-        { projectId: launcher.projectId, taskId, ...oneTimeFields(startsAt) },
-        () => {
-          validateLauncherStart(launcher.startsAt);
-          validateLauncherStart(startsAt);
-          claim();
-          attempted = true;
-        },
-        { launcher, taskId }
-      );
-    } catch (error) {
-      if (!attempted) throw error;
-    }
-  }
-  return readCoverageLauncher(directory, instanceId, { ...launcher, startsAt }, taskId);
-}
-async function readCoverageLauncher(directory, instanceId, launcher, writtenId) {
-  const { projectId, startsAt } = launcher;
-  try {
-    const result = await verifiedControl(directory, instanceId, "schedule.list", { projectId });
-    const receipt2 = observedLaunch(matchCoverageTask(result, launcher, writtenId), startsAt);
-    if (receipt2) return receipt2;
-  } catch {
-  }
-  throw new TaskBoardError(LAUNCHER_UNCONFIRMED, 503);
-}
-function observedLaunch(match, startsAt) {
-  if (!match) return;
-  const { task, taskId, state } = match;
-  if (task.enabled === true && state?.nextRunAt === startsAt)
-    return { taskId, nextRunAt: startsAt };
-  if (startsAt <= Date.now() && state?.lastScheduledFor === startsAt && typeof state.lastRunAt === "number" && Number.isFinite(state.lastRunAt))
-    return { taskId, nextRunAt: null, lastScheduledFor: startsAt };
-}
-async function readOriginalCoverageLauncher(directory, instanceId, launcher, taskId) {
-  const listing = await verifiedControl(directory, instanceId, "schedule.list", {
-    projectId: launcher.projectId
-  });
-  const match = matchCoverageTask(listing, launcher, taskId);
-  if (observedLaunch(match, launcher.startsAt)) return "retained";
-  const stopped = observedCancellation(match, launcher.startsAt);
-  if (stopped) return stopped;
-  throw new TaskBoardError("Could not verify the original native launcher.", 503);
-}
-
-// service/prompt-rendering.ts
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync
-} from "node:fs";
-import { join as join2 } from "node:path";
-import { parseEnv } from "node:util";
-var maxFileBytes = 64 * 1024;
-var templateName = /^(?:architecture|prompt-[a-z0-9-]{1,80})\.md$/;
-var workerBase = "prompt-worker.md";
-var placeholder = /\{\{([A-Za-z_][A-Za-z0-9_.-]*)\}\}/g;
-function entries(directory) {
-  const info = lstatSync(directory, { throwIfNoEntry: false });
-  if (!info) return [];
-  if (!info.isDirectory()) throw new TaskBoardError("Use a local On-Call prompt directory.", 503);
-  return readdirSync(directory, { withFileTypes: true });
-}
-function readInput(directory, name) {
-  try {
-    const path = join2(directory, name);
-    if (lstatSync(path).isSymbolicLink()) throw new Error();
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const info = fstatSync(fd);
-      if (!info.isFile() || info.size > maxFileBytes) throw new Error();
-      const content = readFileSync(fd);
-      if (content.length > maxFileBytes) throw new Error();
-      return content.toString("utf8");
-    } finally {
-      closeSync(fd);
-    }
-  } catch {
-    throw new TaskBoardError(`Could not read ${name} as a local file of at most 64 KiB.`, 503);
-  }
-}
-function removeOldFiles(directory, keep) {
-  for (const file of entries(directory)) {
-    if (templateName.test(file.name) && !file.isDirectory() && !keep.has(file.name))
-      rmSync(join2(directory, file.name), { force: true });
-  }
-}
-function renderPrompts(directory) {
-  const source = join2(directory, "prompts");
-  const output = join2(directory, "rendered-prompts");
-  let staging;
-  try {
-    const inputs = entries(source);
-    const names = inputs.map(({ name }) => name).filter((name) => name !== workerBase && templateName.test(name)).sort();
-    if (!names.length) {
-      removeOldFiles(output, /* @__PURE__ */ new Set());
-      return null;
-    }
-    const values = inputs.some(({ name }) => name === ".env") ? parseEnv(readInput(source, ".env")) : {};
-    const templates = new Map(names.map((name) => [name, readInput(source, name).trim()]));
-    const base = names.some((name) => name.startsWith("prompt-worker-")) ? readInput(source, workerBase).trim() : "";
-    const rendered = /* @__PURE__ */ new Map();
-    for (const [name, template] of templates) {
-      if (!template) throw new TaskBoardError(`Prompt ${name} is empty.`, 503);
-      const worker = name.startsWith("prompt-worker-");
-      if (worker && !base) throw new TaskBoardError(`Add ${workerBase} for ${name}.`, 503);
-      const text = worker ? `${base}
-
-${template}` : template;
-      let bytes = Buffer.byteLength(text);
-      const final = text.replaceAll(placeholder, (match, key) => {
-        const value = Object.hasOwn(values, key) ? values[key] : void 0;
-        if (value === void 0)
-          throw new TaskBoardError(`Missing prompt key ${key} for ${name}.`, 503);
-        bytes += Buffer.byteLength(value) - match.length;
-        if (bytes > 2 * maxFileBytes)
-          throw new TaskBoardError(`Rendered prompt ${name} is too large.`, 503);
-        return value;
-      });
-      rendered.set(name, `${final}
-`);
-    }
-    mkdirSync(output, { recursive: true, mode: 448 });
-    entries(output);
-    if (process.platform !== "win32") chmodSync(output, 448);
-    staging = mkdtempSync(join2(directory, ".rendered-prompts-"));
-    for (const [name, text] of rendered)
-      writeFileSync(join2(staging, name), text, { mode: 384, flag: "wx" });
-    for (const name of rendered.keys()) renameSync(join2(staging, name), join2(output, name));
-    removeOldFiles(output, new Set(rendered.keys()));
-    return { prompts_dir: output, files: [...rendered.keys()] };
-  } catch (error) {
-    try {
-      removeOldFiles(output, /* @__PURE__ */ new Set());
-    } catch {
-      throw new TaskBoardError("Could not clear outdated On-Call prompt files.", 503);
-    }
-    if (error instanceof TaskBoardError) throw error;
-    throw new TaskBoardError("Could not prepare the On-Call prompt files.", 503);
-  } finally {
-    if (staging) rmSync(staging, { recursive: true, force: true });
-  }
-}
-function refreshPrompts(directory) {
-  try {
-    renderPrompts(directory);
-  } catch (error) {
-    console.warn(
-      error instanceof TaskBoardError ? error.message : "Could not prepare On-Call prompts."
-    );
-  }
-}
-
-// service/coverage-launch.ts
-function launcherFor(window, shift) {
-  return {
-    projectId: window.project_id,
-    model: window.model,
-    promptDigest: window.prompt_digest,
-    name: shift.launcher_name,
-    startsAt: shift.starts_at
-  };
-}
-function requireMachineOnlyWrites(allowed) {
-  if (!allowed)
-    throw new TaskBoardError(
-      "Desktop cannot yet guarantee that these schedules stay on this machine.",
-      503
-    );
-}
-async function configuredLauncher(directory) {
-  let target;
-  try {
-    const raw = await readFile2(join3(directory, "coverage-launcher.json"), "utf8");
-    target = coverageLauncherTarget(JSON.parse(raw));
-  } catch (error) {
-    if (error instanceof TaskBoardError) throw error;
-    throw new TaskBoardError("The native coverage launcher is not configured.", 503);
-  }
-  const marker = "{{COCKPIT_PROMPTS_DIR}}";
-  if (target.prompt.includes(marker)) {
-    const prepared = renderPrompts(directory);
-    if (!prepared) throw new TaskBoardError("No On-Call prompt templates are configured.", 503);
-    target.prompt = target.prompt.replaceAll(marker, () => prepared.prompts_dir);
-    target = coverageLauncherTarget(target);
-  } else {
-    refreshPrompts(directory);
-  }
-  return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
-}
-async function matchingLauncher(directory, launcher) {
-  const target = await configuredLauncher(directory);
-  if (target.projectId !== launcher.projectId || target.model !== launcher.model || target.promptDigest !== launcher.promptDigest)
-    throw new TaskBoardError(
-      "The configured launcher changed after this coverage was reserved.",
-      409
-    );
-  return { ...launcher, prompt: target.prompt };
-}
-function coverageSnapshot({ prompt_digest: _digest, ...window }, allowWrites) {
-  return {
-    ...window,
-    can_schedule: allowWrites && window.cancellation_requested_at === null
-  };
-}
-async function reserveCoverage(board, directory, input, allowWrites) {
-  if (typeof input.id !== "string")
-    throw new TaskBoardError("A valid coverage reservation ID is required.");
-  let target;
-  try {
-    const saved = board.getCoverage(input.id);
-    target = {
-      projectId: saved.project_id,
-      model: saved.model,
-      promptDigest: saved.prompt_digest
-    };
-  } catch (error) {
-    if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
-    requireMachineOnlyWrites(allowWrites);
-    target = await configuredLauncher(directory);
-  }
-  return coverageSnapshot(board.reserveCoverage(input.id, input, target), allowWrites);
-}
-async function armCoverageShift(board, directory, instanceId, id, occurrence, allowWrites) {
-  const window = board.getCoverage(id);
-  const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
-  if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
-  if (!shift.native_task_id) {
-    const launcher = launcherFor(window, shift);
-    if (shift.attempted_at !== null) {
-      const receipt2 = await readCoverageLauncher(
-        directory,
-        instanceId,
-        launcher,
-        shift.acknowledged ? shift.acknowledged_task_id : void 0
-      );
-      board.confirmCoverageLauncher(shift.id, receipt2);
-    } else {
-      requireMachineOnlyWrites(allowWrites);
-      if (window.cancellation_requested_at !== null)
-        throw new TaskBoardError("This coverage window is being cancelled.", 409);
-      const target = await matchingLauncher(directory, launcher);
-      try {
-        const receipt2 = await scheduleCoverageLauncher(directory, instanceId, target, {
-          claim() {
-            if (!board.claimCoverageLauncher(shift.id))
-              throw new TaskBoardError(
-                "This native launcher is already being confirmed.",
-                409
-              );
-          },
-          acknowledge(taskId) {
-            board.noteCoverageAcknowledgment(shift.id, taskId);
-          }
-        });
-        board.confirmCoverageLauncher(shift.id, receipt2);
-      } catch (error) {
-        if (error instanceof NativeLauncherRejectedError)
-          board.rejectCoverageLauncher(shift.id);
-        throw error;
-      }
-    }
-  }
-  return coverageSnapshot(board.getCoverage(id), allowWrites);
-}
-function coverageEditSnapshot(board, id, allowWrites) {
-  const window = coverageSnapshot(board.getCoverage(id), allowWrites);
-  const pending = board.getCoverageEdit(id);
-  const published = {
-    window,
-    ...board.coverageEditHadSkipped(id, window.revision) ? { skipped: true } : {}
-  };
-  if (!pending) return { ...published, edit: null };
-  const { actions, ...draft } = pending;
-  return {
-    ...published,
-    edit: {
-      ...draft,
-      actions: actions.map(
-        ({ id: actionId, kind, attempted_at, confirmed_at, skipped_at }) => ({
-          id: actionId,
-          kind,
-          attempted_at,
-          confirmed_at,
-          skipped_at
-        })
-      )
-    }
-  };
-}
-function publishReadyEdit(board, id, revision, allowWrites) {
-  const draft = board.getCoverageEdit(id);
-  if (draft?.revision === revision && draft.actions.every(({ confirmed_at }) => confirmed_at !== null))
-    board.publishCoverageEdit(id, revision);
-  return coverageEditSnapshot(board, id, allowWrites);
-}
-function reserveCoverageEdit(board, id, input, allowWrites) {
-  requireMachineOnlyWrites(allowWrites);
-  const revision = board.reserveCoverageEdit(id, input.expected_revision, input);
-  return publishReadyEdit(board, id, revision, allowWrites);
-}
-async function applyCoverageEditAction(board, directory, instanceId, id, revision, actionId, allowWrites) {
-  if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(actionId))
-    throw new TaskBoardError("A coverage revision and edit action are required.");
-  const window = board.getCoverage(id);
-  if (window.revision === revision) return coverageEditSnapshot(board, id, allowWrites);
-  const edit = board.getCoverageEdit(id);
-  if (!edit || edit.revision !== revision)
-    throw new TaskBoardError("Coverage settings changed. Check the latest edit.", 409);
-  const action = edit.actions.find(({ id: id2 }) => id2 === actionId);
-  if (!action) throw new TaskBoardError("Coverage edit action not found.", 404);
-  if (action.kind === "arm" && action.attempted_at === null && action.confirmed_at === null && board.skipExpiredCoverageEditArm(id, revision, actionId))
-    return publishReadyEdit(board, id, revision, allowWrites);
-  if (action.confirmed_at === null) {
-    const claim = allowWrites && action.attempted_at === null ? () => {
-      if (!board.claimCoverageEditAction(id, revision, actionId))
-        throw new TaskBoardError(
-          "The native edit is already pending or too close to its start.",
-          409
-        );
-    } : void 0;
-    const previous = action.previous_shift_id === null ? null : board.getCoverageEditShift(id, action.previous_shift_id);
-    const next = action.next_shift_id === null ? null : board.getCoverageEditShift(id, action.next_shift_id);
-    const now = Date.now();
-    if (action.attempted_at === null && previous?.native_task_id && (previous.starts_at <= now || next !== null && next.starts_at <= now)) {
-      const result = await readOriginalCoverageLauncher(
-        directory,
-        instanceId,
-        launcherFor(window, previous),
-        previous.native_task_id
-      );
-      if (board.keepUnsentCoverageEditOriginal(
-        id,
-        revision,
-        actionId,
-        previous.native_task_id,
-        result
-      ))
-        return publishReadyEdit(board, id, revision, allowWrites);
-    }
-    if (action.kind === "disable") {
-      if (!previous?.native_task_id)
-        throw new TaskBoardError("The edit has no confirmed launcher to disable.", 409);
-      const result = await disableCoverageLauncher(
-        directory,
-        instanceId,
-        launcherFor(window, previous),
-        previous.native_task_id,
-        claim
-      );
-      board.confirmCoverageEditDisable(
-        id,
-        revision,
-        actionId,
-        previous.native_task_id,
-        result
-      );
-    } else {
-      if (!next) throw new TaskBoardError("The edit has no saved launch time.", 409);
-      const launcher = launcherFor(window, next);
-      let receipt2;
-      if (action.kind === "move") {
-        if (!previous?.native_task_id)
-          throw new TaskBoardError("The edit has no confirmed launcher to move.", 409);
-        if (claim) refreshPrompts(directory);
-        receipt2 = await moveCoverageLauncher(
-          directory,
-          instanceId,
-          launcherFor(window, previous),
-          previous.native_task_id,
-          next.starts_at,
-          claim
-        );
-      } else if (claim) {
-        try {
-          receipt2 = await scheduleCoverageLauncher(
-            directory,
-            instanceId,
-            await matchingLauncher(directory, launcher),
-            {
-              claim,
-              acknowledge: (taskId) => board.noteCoverageAcknowledgment(next.id, taskId)
-            }
-          );
-        } catch (error) {
-          if (error instanceof NativeLauncherRejectedError)
-            board.rejectCoverageEditArm(id, revision, actionId);
-          throw error;
-        }
-      } else {
-        if (action.attempted_at === null) requireMachineOnlyWrites(allowWrites);
-        receipt2 = await readCoverageLauncher(
-          directory,
-          instanceId,
-          launcher,
-          next.acknowledged ? next.acknowledged_task_id : void 0
-        );
-      }
-      board.confirmCoverageEditLauncher(id, revision, actionId, receipt2);
-    }
-  }
-  return publishReadyEdit(board, id, revision, allowWrites);
-}
-function cancelCoverage(board, id, expectedRevision, allowWrites) {
-  if (board.getCoverage(id).cancellation_requested_at === null)
-    requireMachineOnlyWrites(allowWrites);
-  board.reserveCancellation(id, expectedRevision);
-  return coverageSnapshot(board.getCoverage(id), allowWrites);
-}
-async function disableCoverageShift(board, directory, instanceId, id, occurrence, allowWrites) {
-  const window = board.getCoverage(id);
-  if (board.cancellationAwaitingWindDown(id, window.revision))
-    throw new TaskBoardError(
-      "Cancellation is waiting for wind-down or the scheduled cutoff.",
-      409
-    );
-  const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
-  if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
-  const requested = window.cancellation_requested_at;
-  if (requested === null || shift.starts_at <= requested)
-    throw new TaskBoardError("This shift is outside the requested cancellation.", 409);
-  if (shift.attempted_at === null || shift.disabled_at !== null || shift.missed_at !== null)
-    return coverageSnapshot(window, allowWrites);
-  const launcher = launcherFor(window, shift);
-  let taskId = shift.native_task_id;
-  if (taskId === null) {
-    const receipt2 = await readCoverageLauncher(
-      directory,
-      instanceId,
-      launcher,
-      shift.acknowledged ? shift.acknowledged_task_id : void 0
-    );
-    board.confirmCoverageLauncher(shift.id, receipt2);
-    taskId = receipt2.taskId;
-  }
-  const storedTaskId = taskId;
-  const result = await disableCoverageLauncher(
-    directory,
-    instanceId,
-    launcher,
-    storedTaskId,
-    allowWrites && shift.disable_attempted_at === null ? () => {
-      if (!board.claimDisable(shift.id, storedTaskId))
-        throw new TaskBoardError(
-          "The launcher is being disabled or is too close to its start.",
-          409
-        );
-    } : void 0
-  );
-  board.confirmCancellation(id, window.revision, shift.id, storedTaskId, result);
-  return coverageSnapshot(board.getCoverage(id), allowWrites);
-}
-
-// service/coverage-lead.ts
-async function registerLead(board, shiftId, caller, verifyLead) {
-  const shift = board.leadCandidate(shiftId, caller);
-  let registeredAt = shift.registered_at;
-  if (registeredAt === null) {
-    const taskId = shift.native_task_id;
-    if (!taskId) throw new TaskBoardError("The shift launcher is not confirmed.", 409);
-    if (!verifyLead)
-      throw new TaskBoardError(
-        "Desktop cannot yet verify which chat belongs to this scheduled shift.",
-        503
-      );
-    const verified = await verifyLead({
-      taskId,
-      sessionId: caller,
-      projectId: shift.project_id,
-      model: shift.model,
-      promptDigest: shift.prompt_digest,
-      name: shift.launcher_name,
-      startsAt: shift.starts_at
-    });
-    if (!verified)
-      throw new TaskBoardError(
-        "Desktop has not confirmed this chat as the scheduled Lead.",
-        409
-      );
-    registeredAt = board.registerCoverageLead(shift.shift_id, taskId, caller);
-  }
-  return { shift_id: shift.shift_id, lead_session_id: caller, registered_at: registeredAt };
-}
 
 // service/coverage-plan.ts
 var DAY = 864e5;
@@ -1074,260 +130,362 @@ function planCoverage(input, now) {
   return { ...plan, first_shift: first.value };
 }
 
-// service/coverage-wind-down.ts
-async function endCoverageShift(board, directory, instanceId, window, shift, revision, cancelWindow = false) {
-  const request2 = board.reserveWindDown(window, shift, revision, cancelWindow);
-  if (!request2.send) return request2.receipt;
-  const { requestedAt, ...target } = request2.send;
-  const delivery = await sendWindDownPrompt(directory, instanceId, target, () => {
-    board.assertWindDownActive(window, shift, requestedAt);
+// service/desktop-control.ts
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+var SCHEDULER_UNAVAILABLE = "Could not reach the OpenChamber Desktop scheduler.";
+var LAUNCHER_UNCONFIRMED = "Could not confirm the native coverage launcher.";
+var MAX_RESPONSE_BYTES = 128e3;
+var MAX_SCHEDULE_LIST_BYTES = 4 * 1024 * 1024;
+var CHATS_DESTINATION = "openchamber:chats";
+var LAUNCHER_LEAD_TIME_MS = 15e3;
+var DesktopResponseError = class extends Error {
+  status;
+  detail;
+  constructor(status, detail) {
+    super("Desktop did not accept the request.");
+    this.status = status;
+    this.detail = detail;
+  }
+};
+var NativeLauncherRejectedError = class extends TaskBoardError {
+};
+function record(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value;
+  }
+}
+function object(value) {
+  const result = record(value);
+  if (result) return result;
+  throw new Error("Expected a JSON object.");
+}
+async function getDesktopPort(directory) {
+  const settings = join(dirname(dirname(directory)), "settings.json");
+  const port = object(JSON.parse(await readFile(settings, "utf8"))).desktopLocalPort;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new TaskBoardError("The Desktop port must be a whole number from 1 to 65535.", 503);
+  }
+  return port;
+}
+async function readBoundedJson(response, limit) {
+  if (!response.body) return JSON.parse(await response.text());
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new Error("The Desktop response is too large.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+async function postControl(port, action, input, timeout, limit) {
+  const response = await fetch(`http://127.0.0.1:${port}/api/openchamber/control`, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json", connection: "close" },
+    body: JSON.stringify({ action, input }),
+    signal: AbortSignal.timeout(timeout)
   });
-  return board.finishWindDown(window, shift, requestedAt, delivery);
+  const data = await readBoundedJson(response, limit);
+  if (response.status !== 200)
+    throw new DesktopResponseError(response.status, record(data)?.error);
+  return object(data);
 }
-
-// service/reporting-address.ts
-import { randomUUID } from "node:crypto";
-import {
-  closeSync as closeSync2,
-  constants as constants2,
-  fstatSync as fstatSync2,
-  openSync as openSync2,
-  readFileSync as readFileSync2,
-  renameSync as renameSync2,
-  rmSync as rmSync2,
-  writeFileSync as writeFileSync2
-} from "node:fs";
-import { join as join4 } from "node:path";
-var MAX_ADDRESS_BYTES = 256;
-function reportingFile(directory) {
-  return join4(directory, "reporting.json");
-}
-function publishReportingAddress(file, port, token) {
-  const temporary = `${file}.${randomUUID()}`;
-  try {
-    writeFileSync2(temporary, JSON.stringify({ port, token, pid: process.pid }), {
-      mode: 384,
-      flag: "wx"
-    });
-    renameSync2(temporary, file);
-  } finally {
-    rmSync2(temporary, { force: true });
+async function desktopControl(directory, action, input, onWrite, ownedTask) {
+  let writeAttempted = false;
+  async function send(port) {
+    if (ownedTask) {
+      const listing = await postControl(
+        port,
+        "schedule.list",
+        { projectId: ownedTask.launcher.projectId },
+        8e3,
+        MAX_SCHEDULE_LIST_BYTES
+      );
+      const match = matchCoverageTask(listing, ownedTask.launcher, ownedTask.taskId);
+      if (action === "schedule.toggle" && observedCancellation(match, ownedTask.launcher.startsAt))
+        return {};
+      if (match?.task.enabled !== true || !unstartedTaskState(match.state) || match.state.nextRunAt !== ownedTask.launcher.startsAt) {
+        throw new TaskBoardError("Desktop did not confirm the saved future launcher.", 409);
+      }
+    }
+    if (onWrite) {
+      onWrite();
+      writeAttempted = true;
+    }
+    return postControl(
+      port,
+      action,
+      input,
+      action === "schedule.status" ? 2500 : 8e3,
+      action === "schedule.list" ? MAX_SCHEDULE_LIST_BYTES : MAX_RESPONSE_BYTES
+    );
   }
-}
-function readReportingAddress(file) {
-  const fd = openSync2(file, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
   try {
-    const stat = fstatSync2(fd);
-    if (!stat.isFile() || stat.size > MAX_ADDRESS_BYTES || process.getuid && (stat.uid !== process.getuid() || (stat.mode & 63) !== 0)) {
-      throw new Error("Invalid reporting file.");
+    const port = await getDesktopPort(directory);
+    try {
+      return await send(port);
+    } catch (error) {
+      if (writeAttempted) throw error;
+      const current = await getDesktopPort(directory);
+      if (current === port) throw error;
+      return await send(current);
     }
-    const data = JSON.parse(readFileSync2(fd, "utf8"));
-    if (!data || typeof data !== "object") throw new Error("Invalid reporting address.");
-    const { port, token, pid } = data;
-    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token) || typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) {
-      throw new Error("Invalid reporting address.");
-    }
-    process.kill(pid, 0);
-    return { port, token };
-  } finally {
-    closeSync2(fd);
-  }
-}
-function removeReportingAddress(file, token) {
-  if (readReportingAddress(file).token === token) rmSync2(file, { force: true });
-}
-
-// service/task-board.ts
-import { readFileSync as readFileSync3 } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-
-// ticket-key.ts
-function parseTicketId(value) {
-  if (typeof value !== "string") return null;
-  const match = /^CPK[:-]([1-9]\d*)$/i.exec(value.trim());
-  const id = Number(match?.[1]);
-  return Number.isSafeInteger(id) ? id : null;
-}
-
-// service/coverage-cancellation-store.ts
-function prepareBlockingCoverageShift(db) {
-  return db.prepare(`
-        SELECT 1 FROM coverage_revision_shifts AS membership
-        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-        WHERE membership.window_id = ? AND membership.window_revision = ?
-            AND shift.starts_at <= ? AND shift.effective_ends_at > ?
-            AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL LIMIT 1
-    `);
-}
-function prepareCoverageCancellation(db, write, now) {
-  const getWindow = db.prepare(`
-        SELECT revision, effective_ends_at AS ends_at, cancellation_requested_at, cancelled_at,
-            EXISTS (SELECT 1 FROM coverage_windows AS draft
-                WHERE draft.id = window.id AND draft.staged_at IS NOT NULL) AS has_edit
-        FROM coverage_effective_windows AS window
-        WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
-        ORDER BY revision DESC LIMIT 1
-    `);
-  const hasActiveOrImminentShift = prepareBlockingCoverageShift(db);
-  const waitingForWindDown = db.prepare(`
-        SELECT 1 FROM coverage_windows AS window
-        JOIN coverage_shifts AS active ON active.id = window.wind_down_cancel_shift_id
-        WHERE window.id = ? AND window.revision = ? AND window.cancelled_at IS NULL
-            AND active.effective_ends_at > ?
-    `);
-  const request2 = db.prepare(`
-        UPDATE coverage_windows SET cancellation_requested_at = ?
-        WHERE id = ? AND revision = ? AND cancellation_requested_at IS NULL
-    `);
-  const claim = db.prepare(`
-        UPDATE coverage_shifts SET disable_attempted_at = ?
-        WHERE id = ? AND native_task_id = ? AND disabled_at IS NULL AND missed_at IS NULL
-            AND disable_attempted_at IS NULL AND starts_at > ?
-            AND EXISTS (
-                SELECT 1 FROM coverage_windows AS window
-                WHERE window.id = coverage_shifts.window_id
-                    AND window.revision = coverage_shifts.window_revision
-                    AND window.cancelled_at IS NULL
-                    AND window.cancellation_requested_at < coverage_shifts.starts_at
-                    AND NOT EXISTS (SELECT 1 FROM coverage_shifts AS active
-                        WHERE active.id = window.wind_down_cancel_shift_id AND active.effective_ends_at > ?)
-            )
-    `);
-  const confirm = db.prepare(`
-        UPDATE coverage_shifts
-        SET disabled_at = max(?, coalesce(disable_attempted_at, 0)),
-            missed_at = max(?, starts_at)
-        WHERE window_id = ? AND window_revision = ? AND id = ?
-            AND native_task_id = ? AND disabled_at IS NULL AND missed_at IS NULL
-            AND EXISTS (
-                SELECT 1 FROM coverage_windows AS window
-                WHERE window.id = coverage_shifts.window_id
-                    AND window.revision = coverage_shifts.window_revision
-                    AND window.cancellation_requested_at < coverage_shifts.starts_at
-            )
-    `);
-  const finish = db.prepare(`
-        UPDATE coverage_windows AS window SET cancelled_at = max(?, cancellation_requested_at)
-        WHERE id = ? AND revision = ? AND cancellation_requested_at IS NOT NULL
-            AND cancelled_at IS NULL AND NOT EXISTS (
-                SELECT 1 FROM coverage_shifts
-                WHERE window_id = window.id AND window_revision = window.revision
-                    AND starts_at > window.cancellation_requested_at
-                    AND attempted_at IS NOT NULL AND disabled_at IS NULL AND missed_at IS NULL
-            )
-    `);
-  const bump = db.prepare(
-    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
-  );
-  return {
-    cancellationAwaitingWindDown(id, revision) {
-      return Boolean(waitingForWindDown.get(id, revision, now()));
-    },
-    reserveCancellation(id, revision) {
-      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1)
-        throw new TaskBoardError("A coverage revision is required.");
-      write(() => {
-        const window = getWindow.get(id);
-        if (!window) throw new TaskBoardError("Coverage window not found.", 404);
-        if (window.revision !== revision)
-          throw new TaskBoardError(
-            "Coverage settings changed. Check the latest window.",
-            409
-          );
-        if (window.cancelled_at !== null) return;
-        if (window.has_edit)
-          throw new TaskBoardError(
-            "Check the pending edit before cancelling coverage.",
-            409
-          );
-        const stamp = now();
-        if (waitingForWindDown.get(id, revision, stamp))
-          throw new TaskBoardError(
-            "Cancellation is waiting for wind-down or the scheduled cutoff.",
-            409
-          );
-        if (window.cancellation_requested_at === null) {
-          if (window.ends_at <= stamp)
-            throw new TaskBoardError("This coverage window has already ended.", 409);
-          if (hasActiveOrImminentShift.get(
-            id,
-            revision,
-            stamp + LAUNCHER_LEAD_TIME_MS,
-            stamp
-          ))
-            throw new TaskBoardError(
-              "A shift is active or about to start. Check it before cancelling.",
-              409
-            );
-          request2.run(stamp, id, revision);
-          bump.run();
-        }
-        if (finish.run(stamp, id, revision).changes) bump.run();
-      });
-    },
-    claimDisable(id, taskId) {
-      return write(() => {
-        const stamp = now();
-        const claimed = claim.run(stamp, id, taskId, stamp + LAUNCHER_LEAD_TIME_MS, stamp).changes === 1;
-        if (claimed) bump.run();
-        return claimed;
-      });
-    },
-    confirmCancellation(id, revision, shift, taskId, result) {
-      write(() => {
-        const stamp = now();
-        const disabled = result === "disabled" ? stamp : null;
-        const missed = result === "missed" ? stamp : null;
-        if (confirm.run(disabled, missed, id, revision, shift, taskId).changes) bump.run();
-        if (finish.run(stamp, id, revision).changes) bump.run();
-      });
-    }
-  };
-}
-
-// service/coverage-edit-plan.ts
-function planFutureLaunchers(stored, requested, now) {
-  if (requested.some(({ starts_at }) => starts_at <= now))
-    throw new TaskBoardError("Edited launch times must be in the future.");
-  const active = stored.find(
-    ({ starts_at, effective_ends_at, attempted_at }) => attempted_at !== null && starts_at <= now && now < effective_ends_at
-  );
-  if (active && requested.some(({ starts_at }) => starts_at < active.effective_ends_at))
-    throw new TaskBoardError("New shifts must start after the current shift ends.", 409);
-  if (stored.some(
-    ({ attempted_at, native_task_id }) => attempted_at !== null && native_task_id === null
-  ))
-    throw new TaskBoardError("Check unconfirmed launchers before editing coverage.", 409);
-  const future = stored.filter(({ starts_at }) => starts_at > now);
-  const existing = new Map(future.map((shift) => [shift.starts_at, shift]));
-  const requestedStarts = new Set(requested.map(({ starts_at }) => starts_at));
-  const movable = future.filter(
-    ({ starts_at, native_task_id }) => native_task_id !== null && !requestedStarts.has(starts_at)
-  ).sort((a, b) => a.starts_at - b.starts_at);
-  if (movable.some(({ starts_at }) => starts_at <= now + LAUNCHER_LEAD_TIME_MS))
-    throw new TaskBoardError("An upcoming launcher is too close to its start to change.", 409);
-  const shifts = [...requested].sort((a, b) => a.starts_at - b.starts_at).map((shift) => {
-    const same = existing.get(shift.starts_at);
-    if (same?.native_task_id) {
-      if (requested.some(
-        ({ starts_at }) => same.starts_at < starts_at && starts_at < same.ends_at
-      ))
-        throw new TaskBoardError(
-          "A retained launcher could overlap another proposed shift.",
-          409
+  } catch (error) {
+    if (error instanceof TaskBoardError) throw error;
+    if (action === "schedule.create" && writeAttempted && error instanceof DesktopResponseError) {
+      const { status, detail } = error;
+      if (status === 404 && detail === "Project not found")
+        throw new NativeLauncherRejectedError(
+          "Desktop could not find the launcher project.",
+          404
         );
-      return { shift, prior: same, action: "keep" };
+      if (status === 400 && typeof detail === "string" && detail.startsWith("unknown model: "))
+        throw new NativeLauncherRejectedError(
+          "Desktop does not recognize the launcher model.",
+          400
+        );
     }
-    if (shift.starts_at <= now + LAUNCHER_LEAD_TIME_MS)
-      throw new TaskBoardError("Choose a new launch time more than 15 seconds away.");
-    const prior = movable.shift();
-    return prior ? { shift, prior, action: "move" } : { shift, prior: same, action: "arm" };
-  });
-  return { shifts, disable: movable };
+    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
+  }
+}
+async function desktopSchedulerStatus(directory) {
+  const data = await desktopControl(directory, "schedule.status", {});
+  const counts = [data.enabledScheduledTasksCount, data.runningScheduledTasksCount];
+  if (!counts.every(
+    (count) => typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+  )) {
+    throw new TaskBoardError(SCHEDULER_UNAVAILABLE, 503);
+  }
+  return { available: true };
+}
+async function sendWindDownPrompt(directory, target, claim) {
+  let attempted = false;
+  try {
+    const result = await desktopControl(
+      directory,
+      "session.send",
+      {
+        ...target,
+        prompt: "End this On-Call shift now. Stop starting new work. Ask every agent you spawned for this shift to wind down its own agents, tasks, and processes recursively. Stop this shift\u2019s recurring checks and waits, save any completed findings, and then stop yourself."
+      },
+      () => {
+        claim();
+        attempted = true;
+      }
+    );
+    if (result.sessionId === target.sessionId && result.dispatchedAsCommand === false) {
+      if (result.promptDispatched === true) return "accepted";
+      if (result.promptDispatched === false) return "failed";
+    }
+    return "unconfirmed";
+  } catch {
+    return attempted ? "unconfirmed" : "failed";
+  }
+}
+function launcherPromptDigest(prompt) {
+  return createHash("sha256").update(prompt).digest("hex");
+}
+function exactText(value, limit) {
+  return typeof value === "string" && value.length > 0 && value.length <= limit && value.trim() === value && !value.includes("\0");
+}
+function validateLauncherStart(startsAt) {
+  if (!Number.isSafeInteger(startsAt) || startsAt <= Date.now() + LAUNCHER_LEAD_TIME_MS || startsAt % 6e4 !== 0) {
+    throw new TaskBoardError("Choose a whole-minute launcher start more than 15 seconds away.");
+  }
+}
+function coverageLauncherTarget(input) {
+  const { projectId, model, prompt } = record(input) ?? {};
+  if (!exactText(projectId, 1024) || !exactText(prompt, 2e4))
+    throw new TaskBoardError("The coverage launcher needs a valid project and prompt.");
+  if (!exactText(model, 1024) || !/^[^/\s]+\/\S+$/.test(model))
+    throw new TaskBoardError("Choose a native model for the coverage launcher.");
+  if (projectId !== CHATS_DESTINATION)
+    throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
+  return { projectId, model, prompt };
+}
+function oneTimeFields(startsAt) {
+  const when = new Date(startsAt).toISOString();
+  return { once: when.slice(0, 10), time: when.slice(11, 16), timezone: "UTC" };
+}
+async function attemptWrite(run, rethrowNon503 = false) {
+  let attempted = false;
+  try {
+    return await run(() => {
+      attempted = true;
+    });
+  } catch (error) {
+    if (!attempted || rethrowNon503 && error instanceof TaskBoardError && error.status !== 503)
+      throw error;
+    return void 0;
+  }
+}
+function matchCoverageTask(result, { name, model, promptDigest, startsAt }, writtenId) {
+  const modelSplit = model.indexOf("/");
+  const { once, time, timezone } = oneTimeFields(startsAt);
+  if (!Array.isArray(result.tasks)) throw new Error("Native schedule list is missing.");
+  const matches = result.tasks.map(record).filter((task2) => task2?.name === name);
+  const task = matches.length === 1 ? matches[0] : void 0;
+  const schedule = record(task?.schedule);
+  const execution = record(task?.execution);
+  const state = record(task?.state);
+  if (typeof task?.id === "string" && task.id && (writtenId === void 0 || task.id === writtenId) && schedule?.kind === "once" && schedule.date === once && schedule.time === time && schedule.timezone === timezone && typeof execution?.prompt === "string" && launcherPromptDigest(execution.prompt) === promptDigest && execution.providerID === model.slice(0, modelSplit) && execution.modelID === model.slice(modelSplit + 1))
+    return { task, taskId: task.id, state };
+}
+function unstartedTaskState(state) {
+  return state !== void 0 && state.lastRunAt == null && state.lastScheduledFor == null && (state.lastStatus == null || state.lastStatus === "idle");
+}
+function observedCancellation(match, startsAt) {
+  if (!match || !unstartedTaskState(match.state) || match.state.nextRunAt != null) return;
+  if (match.task.enabled === false) return "disabled";
+  if (match.task.enabled === true && Date.now() > startsAt + LAUNCHER_LEAD_TIME_MS)
+    return "missed";
+}
+function observedLaunch(match, startsAt) {
+  if (!match) return;
+  const { task, taskId, state } = match;
+  if (task.enabled === true && state?.nextRunAt === startsAt)
+    return { taskId, nextRunAt: startsAt };
+  if (startsAt <= Date.now() && state?.lastScheduledFor === startsAt && typeof state.lastRunAt === "number" && Number.isFinite(state.lastRunAt))
+    return { taskId, nextRunAt: null, lastScheduledFor: startsAt };
+}
+async function scheduleCoverageLauncher(directory, launcher, persistence) {
+  const { projectId, model, prompt } = coverageLauncherTarget(launcher);
+  const { name, startsAt } = launcher;
+  if (!exactText(name, 80)) throw new TaskBoardError("The coverage launcher needs a valid name.");
+  validateLauncherStart(startsAt);
+  const created = await attemptWrite(
+    (markAttempted) => desktopControl(
+      directory,
+      "schedule.create",
+      {
+        projectId,
+        name,
+        model,
+        prompt,
+        ...oneTimeFields(startsAt),
+        permissionAutoAccept: false
+      },
+      () => {
+        validateLauncherStart(startsAt);
+        persistence?.claim();
+        markAttempted();
+      }
+    ),
+    true
+  );
+  const id = record(created?.task)?.id;
+  const writtenId = created === void 0 ? void 0 : typeof id === "string" && id ? id : null;
+  if (writtenId !== void 0) persistence?.acknowledge(writtenId);
+  return readCoverageLauncher(
+    directory,
+    { ...launcher, promptDigest: launcherPromptDigest(prompt) },
+    writtenId
+  );
+}
+async function disableCoverageLauncher(directory, launcher, taskId, claim) {
+  if (claim) {
+    if (launcher.projectId !== CHATS_DESTINATION)
+      throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
+    await attemptWrite(
+      (markAttempted) => desktopControl(
+        directory,
+        "schedule.toggle",
+        { projectId: launcher.projectId, taskId, disabled: true },
+        () => {
+          validateLauncherStart(launcher.startsAt);
+          claim();
+          markAttempted();
+        },
+        { launcher, taskId }
+      )
+    );
+  }
+  try {
+    const listing = await desktopControl(directory, "schedule.list", {
+      projectId: launcher.projectId
+    });
+    const result = observedCancellation(
+      matchCoverageTask(listing, launcher, taskId),
+      launcher.startsAt
+    );
+    if (result) return result;
+  } catch {
+  }
+  throw new TaskBoardError("Could not confirm the native launcher was disabled.", 503);
+}
+async function moveCoverageLauncher(directory, launcher, taskId, startsAt, claim) {
+  if (claim) {
+    if (launcher.projectId !== CHATS_DESTINATION)
+      throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
+    validateLauncherStart(launcher.startsAt);
+    validateLauncherStart(startsAt);
+    await attemptWrite(
+      (markAttempted) => desktopControl(
+        directory,
+        "schedule.update",
+        { projectId: launcher.projectId, taskId, ...oneTimeFields(startsAt) },
+        () => {
+          claim();
+          markAttempted();
+        },
+        { launcher, taskId }
+      )
+    );
+  }
+  return readCoverageLauncher(directory, { ...launcher, startsAt }, taskId);
+}
+async function readCoverageLauncher(directory, launcher, writtenId) {
+  const { projectId, startsAt } = launcher;
+  try {
+    const result = await desktopControl(directory, "schedule.list", { projectId });
+    const receipt2 = observedLaunch(matchCoverageTask(result, launcher, writtenId), startsAt);
+    if (receipt2) return receipt2;
+  } catch {
+  }
+  throw new TaskBoardError(LAUNCHER_UNCONFIRMED, 503);
 }
 
 // service/coverage-store.ts
 var MAX_DAILY_SHIFTS = 366;
+function requirePositiveInt(value, message) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+    throw new TaskBoardError(message);
+  return value;
+}
+function collectCoverageShifts(plan) {
+  const shifts = [];
+  for (const shift of coverageShifts(plan)) {
+    if (shifts.length === MAX_DAILY_SHIFTS)
+      throw new TaskBoardError("Reserve at most 366 daily coverage shifts at a time.");
+    shifts.push(shift);
+  }
+  return shifts;
+}
+function serializeCoverageFields(input, target) {
+  return JSON.stringify([
+    input.mode,
+    input.timezone,
+    input.date_range,
+    input.ends_on,
+    input.ends_at_time,
+    input.starts_now ?? false,
+    ...input.starts_now === true ? [] : [input.starts_on, input.starts_at_time],
+    ...target ? [target.projectId, target.model, target.promptDigest] : []
+  ]);
+}
 function prepareCoverageOverlap(database) {
   return database.prepare(`
         SELECT 1 FROM coverage_windows AS window
@@ -1343,24 +501,37 @@ function prepareCoverageOverlap(database) {
         LIMIT 1
     `);
 }
-function prepareCoverageStore(database, write, now) {
-  const readWindow = database.prepare(`
+function receipt({ shift_id, requested_at, delivery }) {
+  return { shift_id, requested_at, delivery };
+}
+function prepareCoverageStore(db, write, now) {
+  const bumpRevision = db.prepare(
+    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
+  );
+  const readRevision = db.prepare("SELECT coverage_revision FROM app_state WHERE id = 1");
+  const overlap = prepareCoverageOverlap(db);
+  const hasBlockingShift = db.prepare(`
+        SELECT 1 FROM coverage_revision_shifts AS membership
+        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        WHERE membership.window_id = ? AND membership.window_revision = ?
+            AND shift.starts_at <= ? AND shift.effective_ends_at > ?
+            AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL LIMIT 1
+    `);
+  const readWindow = db.prepare(`
         SELECT id, revision, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time,
             starts_at, ends_at, project_id, model, prompt_digest, request_fields,
             cancellation_requested_at, cancelled_at, effective_ends_at
         FROM coverage_effective_windows WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
         ORDER BY revision DESC LIMIT 1
     `);
-  const readShifts = database.prepare(`
+  const readShifts = db.prepare(`
         SELECT id, occurrence, starts_at, ends_at, effective_ends_at, attempted_at, rejected_at, acknowledged,
             acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for,
             disable_attempted_at, disabled_at, missed_at, launcher_name
-        FROM coverage_shifts AS shift WHERE window_id = ? AND window_revision = ?
-            AND NOT EXISTS (SELECT 1 FROM coverage_edit_actions
-                WHERE next_shift_id = shift.id AND skipped_at IS NOT NULL)
+        FROM coverage_shifts WHERE window_id = ? AND window_revision = ?
         ORDER BY starts_at, occurrence
     `);
-  const displayWindow = database.prepare(`
+  const displayWindow = db.prepare(`
         WITH candidates AS (
             SELECT window.id, window.revision, window.mode, window.timezone,
                 window.starts_at, window.effective_ends_at AS ends_at,
@@ -1379,10 +550,9 @@ function prepareCoverageStore(database, write, now) {
         ORDER BY active DESC, CASE WHEN NOT active THEN next_start END NULLS LAST, starts_at, revision DESC
         LIMIT 1
     `);
-  const displayShifts = database.prepare(`
+  const displayShifts = db.prepare(`
         SELECT shift.starts_at, shift.effective_ends_at AS ends_at, shift.ends_at AS planned_ends_at,
-            coalesce(shift.retained_mode, original.mode) AS mode,
-            coalesce(shift.retained_timezone, original.timezone) AS timezone
+            original.mode, original.timezone
         FROM coverage_revision_shifts AS membership
         JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
         JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
@@ -1390,7 +560,7 @@ function prepareCoverageStore(database, write, now) {
             AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
         ORDER BY shift.starts_at
     `);
-  const pendingWindow = database.prepare(`
+  const pendingWindow = db.prepare(`
         SELECT id FROM coverage_windows AS window WHERE ends_at > ? AND cancellation_requested_at IS NULL
             AND staged_at IS NULL AND superseded_at IS NULL
             AND NOT EXISTS (
@@ -1398,21 +568,18 @@ function prepareCoverageStore(database, write, now) {
                 WHERE draft.id = window.id AND draft.staged_at IS NOT NULL
             )
             AND EXISTS (
-                SELECT 1 FROM coverage_shifts AS shift
+                SELECT 1 FROM coverage_shifts
                 WHERE window_id = window.id AND window_revision = window.revision
-                    AND native_task_id IS NULL
-                    AND (attempted_at IS NOT NULL OR (? AND starts_at > ?))
-                    AND NOT EXISTS (SELECT 1 FROM coverage_edit_actions
-                        WHERE next_shift_id = shift.id AND skipped_at IS NOT NULL)
+                    AND native_task_id IS NULL AND (attempted_at IS NOT NULL OR starts_at > ?)
             )
         ORDER BY starts_at, revision DESC LIMIT 1
     `);
-  const pendingCancellation = database.prepare(`
+  const pendingCancellation = db.prepare(`
         SELECT id, mode, timezone, starts_at, ends_at FROM coverage_windows
         WHERE cancellation_requested_at IS NOT NULL AND cancelled_at IS NULL
         ORDER BY cancellation_requested_at, starts_at, id
     `);
-  const previousCoverage = database.prepare(`
+  const previousCoverage = db.prepare(`
         SELECT mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time, starts_at
         FROM coverage_windows AS window
         WHERE staged_at IS NULL AND superseded_at IS NULL AND EXISTS (
@@ -1423,22 +590,21 @@ function prepareCoverageStore(database, write, now) {
         )
         ORDER BY created_at DESC, rowid DESC LIMIT 1
     `);
-  const pendingEdits = database.prepare(`
+  const pendingEdits = db.prepare(`
         SELECT id, mode, timezone, starts_at, ends_at FROM coverage_windows
         WHERE staged_at IS NOT NULL ORDER BY staged_at, id
     `);
-  const overlap = prepareCoverageOverlap(database);
-  const insertWindow = database.prepare(`
+  const insertWindow = db.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
             ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, date_range
         ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-  const insertShift = database.prepare(`
+  const insertShift = db.prepare(`
         INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at, launcher_name)
         VALUES (?, 1, ?, ?, ?, ?)
     `);
-  const markAttempted = database.prepare(`
+  const markAttempted = db.prepare(`
         UPDATE coverage_shifts SET attempted_at = ? WHERE id = ? AND attempted_at IS NULL
             AND EXISTS (
                 SELECT 1 FROM coverage_windows AS window
@@ -1452,27 +618,146 @@ function prepareCoverageStore(database, write, now) {
                     )
             )
     `);
-  const markRejected = database.prepare(`
+  const markRejected = db.prepare(`
         UPDATE coverage_shifts SET attempted_at = NULL, rejected_at = ?
         WHERE id = ? AND attempted_at IS NOT NULL AND acknowledged = 0 AND native_task_id IS NULL
     `);
-  const saveAcknowledgment = database.prepare(`
+  const saveAcknowledgment = db.prepare(`
         UPDATE coverage_shifts SET acknowledged = 1, acknowledged_task_id = ?
         WHERE id = ? AND attempted_at IS NOT NULL AND acknowledged = 0
             AND (native_task_id IS NULL OR native_task_id = ?)
     `);
-  const markConfirmed = database.prepare(`
+  const markConfirmed = db.prepare(`
         UPDATE coverage_shifts SET native_task_id = ?, next_run_at = ?, last_scheduled_for = ?
         WHERE id = ? AND starts_at = ? AND attempted_at IS NOT NULL AND native_task_id IS NULL
             AND (acknowledged = 0 OR acknowledged_task_id = ?)
     `);
-  const readReceipt = database.prepare(
+  const readReceipt = db.prepare(
     "SELECT native_task_id, next_run_at, last_scheduled_for FROM coverage_shifts WHERE id = ?"
   );
-  const bumpRevision = database.prepare(
-    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
+  const cancelWindow = db.prepare(`
+        SELECT revision, effective_ends_at AS ends_at, cancellation_requested_at, cancelled_at,
+            EXISTS (SELECT 1 FROM coverage_windows AS draft
+                WHERE draft.id = window.id AND draft.staged_at IS NOT NULL) AS has_edit
+        FROM coverage_effective_windows AS window
+        WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
+        ORDER BY revision DESC LIMIT 1
+    `);
+  const waitingForWindDown = db.prepare(`
+        SELECT 1 FROM coverage_windows AS window
+        JOIN coverage_shifts AS active ON active.id = window.wind_down_cancel_shift_id
+        WHERE window.id = ? AND window.revision = ? AND window.cancelled_at IS NULL
+            AND active.effective_ends_at > ?
+    `);
+  const requestCancel = db.prepare(`
+        UPDATE coverage_windows SET cancellation_requested_at = ?
+        WHERE id = ? AND revision = ? AND cancellation_requested_at IS NULL
+    `);
+  const claimShiftDisable = db.prepare(`
+        UPDATE coverage_shifts SET disable_attempted_at = ?
+        WHERE id = ? AND native_task_id = ? AND disabled_at IS NULL AND missed_at IS NULL
+            AND disable_attempted_at IS NULL AND starts_at > ?
+            AND EXISTS (
+                SELECT 1 FROM coverage_windows AS window
+                WHERE window.id = coverage_shifts.window_id
+                    AND window.revision = coverage_shifts.window_revision
+                    AND window.cancelled_at IS NULL
+                    AND window.cancellation_requested_at < coverage_shifts.starts_at
+                    AND NOT EXISTS (SELECT 1 FROM coverage_shifts AS active
+                        WHERE active.id = window.wind_down_cancel_shift_id AND active.effective_ends_at > ?)
+            )
+    `);
+  const confirmShiftDisable = db.prepare(`
+        UPDATE coverage_shifts
+        SET disabled_at = max(?, coalesce(disable_attempted_at, 0)),
+            missed_at = max(?, starts_at)
+        WHERE window_id = ? AND window_revision = ? AND id = ?
+            AND native_task_id = ? AND disabled_at IS NULL AND missed_at IS NULL
+            AND EXISTS (
+                SELECT 1 FROM coverage_windows AS window
+                WHERE window.id = coverage_shifts.window_id
+                    AND window.revision = coverage_shifts.window_revision
+                    AND window.cancellation_requested_at < coverage_shifts.starts_at
+            )
+    `);
+  const finishCancel = db.prepare(`
+        UPDATE coverage_windows AS window SET cancelled_at = max(?, cancellation_requested_at)
+        WHERE id = ? AND revision = ? AND cancellation_requested_at IS NOT NULL
+            AND cancelled_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM coverage_shifts
+                WHERE window_id = window.id AND window_revision = window.revision
+                    AND starts_at > window.cancellation_requested_at
+                    AND attempted_at IS NOT NULL AND disabled_at IS NULL AND missed_at IS NULL
+            )
+    `);
+  const readWindDownTarget = db.prepare(`
+        SELECT shift.id AS shift_id, window.revision, shift.lead_session_id AS session_id,
+            original.project_id, shift.starts_at, shift.effective_ends_at AS ends_at,
+            window.effective_ends_at AS window_ends_at,
+            shift.wind_down_delivery AS delivery, shift.wind_down_requested_at AS requested_at,
+            window.wind_down_cancel_shift_id AS cancelling_shift_id,
+            EXISTS (SELECT 1 FROM coverage_windows AS draft
+                WHERE draft.id = window.id AND draft.staged_at IS NOT NULL) AS has_edit,
+            (window.cancelled_at IS NULL AND (window.cancellation_requested_at IS NULL
+                OR window.wind_down_cancel_shift_id = shift.id)
+                AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL
+                AND shift.missed_at IS NULL) AS active
+        FROM coverage_revision_shifts AS membership
+        JOIN coverage_effective_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
+        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
+        WHERE window.id = $window AND shift.id = $shift AND window.superseded_at IS NULL AND window.staged_at IS NULL
+    `);
+  const reserveShiftWindDown = db.prepare(`
+        UPDATE coverage_shifts SET wind_down_requested_at = ?, wind_down_delivery = 'unconfirmed'
+        WHERE id = ? AND wind_down_requested_at IS NULL
+    `);
+  const reserveWindDownCancel = db.prepare(`
+        UPDATE coverage_windows SET cancellation_requested_at = ?, wind_down_cancel_shift_id = ?
+        WHERE id = ? AND revision = ? AND cancellation_requested_at IS NULL
+    `);
+  const settleWindDown = db.prepare(`
+        UPDATE coverage_shifts SET wind_down_delivery = ?
+        WHERE id = ? AND wind_down_requested_at = ? AND wind_down_delivery = 'unconfirmed'
+    `);
+  const readWindDownControl = db.prepare(`
+        WITH candidates AS (
+            SELECT shift.id AS shift_id, shift.starts_at, shift.wind_down_requested_at AS requested_at,
+                shift.wind_down_delivery AS delivery, shift.lead_session_id IS NOT NULL AS has_lead,
+                (window.cancelled_at IS NULL AND (window.cancellation_requested_at IS NULL
+                    OR window.wind_down_cancel_shift_id = shift.id) AND shift.starts_at <= $now
+                    AND $now < shift.effective_ends_at AND shift.native_task_id IS NOT NULL
+                    AND shift.disabled_at IS NULL AND shift.missed_at IS NULL) AS active
+            FROM coverage_revision_shifts AS membership
+            JOIN coverage_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
+            JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+            WHERE window.id = $window AND window.superseded_at IS NULL AND window.staged_at IS NULL
+        )
+        SELECT * FROM candidates WHERE active OR requested_at IS NOT NULL
+        ORDER BY active DESC, shift_id DESC LIMIT 1
+    `);
+  const readLeadTarget = db.prepare(`
+        SELECT shift.id AS shift_id, shift.lead_session_id, shift.lead_registered_at AS registered_at,
+            shift.native_task_id, shift.starts_at, shift.launcher_name,
+            original.project_id, original.model, original.prompt_digest,
+            (shift.starts_at <= $now AND $now < shift.effective_ends_at AND shift.disabled_at IS NULL
+                AND shift.missed_at IS NULL AND EXISTS (
+                    SELECT 1 FROM coverage_revision_shifts AS membership
+                    JOIN coverage_windows AS window
+                        ON window.id = membership.window_id AND window.revision = membership.window_revision
+                    WHERE membership.shift_id = shift.id AND window.superseded_at IS NULL
+                        AND window.staged_at IS NULL AND window.cancellation_requested_at IS NULL
+                )) AS active
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
+        WHERE shift.id = $id
+    `);
+  const otherLeadShift = db.prepare(
+    "SELECT 1 FROM coverage_shifts WHERE lead_session_id = ? LIMIT 1"
   );
-  const readRevision = database.prepare("SELECT coverage_revision FROM app_state WHERE id = 1");
+  const saveLead = db.prepare(
+    "UPDATE coverage_shifts SET lead_session_id = ?, lead_registered_at = ? WHERE id = ?"
+  );
   function getCoverage(id) {
     const row = readWindow.get(id);
     if (!row) throw new TaskBoardError("Coverage window not found.", 404);
@@ -1484,11 +769,33 @@ function prepareCoverageStore(database, write, now) {
       shifts
     };
   }
+  function windDownTarget(window, shift) {
+    requirePositiveInt(shift, "A valid coverage shift ID is required.");
+    const row = readWindDownTarget.get({ window, shift });
+    if (!row) throw new TaskBoardError("Coverage shift not found.", 404);
+    return row;
+  }
+  function activeAt(shift, stamp) {
+    return shift.active && shift.starts_at <= stamp && stamp < shift.ends_at;
+  }
+  function leadCandidate(shiftId, caller, stamp = now()) {
+    const id = requirePositiveInt(shiftId, "A valid coverage shift ID is required.");
+    const row = readLeadTarget.get({ now: stamp, id });
+    if (!row) throw new TaskBoardError("Coverage shift not found.", 404);
+    if (row.lead_session_id !== null && row.lead_session_id !== caller)
+      throw new TaskBoardError("This shift already has a registered Lead.", 409);
+    if (row.lead_session_id === null && (!row.active || !row.native_task_id))
+      throw new TaskBoardError(
+        "Only an active shift with a confirmed launcher can register a Lead.",
+        409
+      );
+    return row;
+  }
   return {
     getCoverage,
-    pendingCoverage(allowWrites) {
+    pendingCoverage() {
       const time = now();
-      const pending = pendingWindow.get(time, Number(allowWrites), time);
+      const pending = pendingWindow.get(time, time);
       const previous = previousCoverage.get();
       return {
         window: pending ? getCoverage(pending.id) : null,
@@ -1519,21 +826,11 @@ function prepareCoverageStore(database, write, now) {
         throw new TaskBoardError("A valid coverage reservation ID is required.");
       if (target.projectId !== CHATS_DESTINATION)
         throw new TaskBoardError("Choose the Desktop Chats destination for coverage.", 409);
-      const requestFields = JSON.stringify([
-        input.mode,
-        input.timezone,
-        input.ends_on,
-        input.ends_at_time,
-        input.starts_now ?? false,
-        ...input.starts_now === true ? [] : [input.starts_on, input.starts_at_time],
-        target.projectId,
-        target.model,
-        target.promptDigest
-      ]);
+      const requestFields = serializeCoverageFields(input, target);
       return write(() => {
         const priorWindow = readWindow.get(id);
         if (priorWindow) {
-          if (priorWindow.request_fields !== requestFields || Boolean(priorWindow.date_range) !== input.date_range)
+          if (priorWindow.request_fields !== requestFields)
             throw new TaskBoardError(
               "This coverage reservation already has different settings.",
               409
@@ -1541,15 +838,12 @@ function prepareCoverageStore(database, write, now) {
           return getCoverage(id);
         }
         const window = planCoverage(input, now());
-        if (overlap.get({
-          id,
-          ends: window.ends_at,
-          starts: window.starts_at
-        }))
+        if (overlap.get({ id, ends: window.ends_at, starts: window.starts_at }))
           throw new TaskBoardError(
             "A coverage window is already reserved for this time.",
             409
           );
+        const shifts = collectCoverageShifts(window);
         insertWindow.run(
           id,
           requestFields,
@@ -1566,13 +860,8 @@ function prepareCoverageStore(database, write, now) {
           target.promptDigest,
           Number(window.date_range)
         );
-        let occurrence = 0;
-        for (const shift of coverageShifts(window)) {
-          if (occurrence === MAX_DAILY_SHIFTS)
-            throw new TaskBoardError(
-              "Reserve at most 366 daily coverage shifts at a time."
-            );
-          occurrence++;
+        for (const [index, shift] of shifts.entries()) {
+          const occurrence = index + 1;
           insertShift.run(
             id,
             occurrence,
@@ -1635,460 +924,175 @@ function prepareCoverageStore(database, write, now) {
           409
         );
       });
-    }
-  };
-}
-
-// service/coverage-edit-store.ts
-function prepareCoverageEdits(db, write, now, readCoverage) {
-  const draft = db.prepare(`
-        SELECT revision, request_fields, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time
-        FROM coverage_windows WHERE id = ? AND staged_at IS NOT NULL
-    `);
-  const actions = db.prepare(`
-        SELECT id, kind, previous_shift_id, next_shift_id, attempted_at, confirmed_at, skipped_at
-        FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ?
-        ORDER BY (kind = 'disable') DESC, id
-    `);
-  const skipped = db.prepare(`
-        SELECT 1 FROM coverage_edit_actions
-        WHERE window_id = ? AND window_revision = ? AND skipped_at IS NOT NULL LIMIT 1
-    `);
-  const editShift = db.prepare("SELECT * FROM coverage_shifts WHERE id = ? AND window_id = ?");
-  const overlap = prepareCoverageOverlap(db);
-  const stageWindow = db.prepare(`
-        INSERT INTO coverage_windows (
-            id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range
-        ) VALUES (
-            $id, $revision, $request_fields, $mode, $timezone, $starts_on, $starts_at_time,
-            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range
-        )
-    `);
-  const stageShift = db.prepare(`
-        INSERT INTO coverage_shifts (
-            window_id, window_revision, occurrence, starts_at, ends_at, launcher_name,
-            attempted_at, acknowledged, acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for
-        ) VALUES (
-            $id, $revision, $occurrence, $starts_at, $ends_at, $launcher_name,
-            $attempted_at, $acknowledged, $acknowledged_task_id, $native_task_id, $next_run_at, $last_scheduled_for
-        ) RETURNING id
-    `);
-  const stageAction = db.prepare(`
-        INSERT INTO coverage_edit_actions (
-            window_id, window_revision, kind, previous_shift_id, next_shift_id
-        ) VALUES (?, ?, ?, ?, ?)
-    `);
-  const claimAction = db.prepare(`
-        UPDATE coverage_edit_actions AS action SET attempted_at = ?
-        WHERE id = ? AND window_id = ? AND window_revision = ?
-            AND attempted_at IS NULL AND confirmed_at IS NULL
-            AND EXISTS (SELECT 1 FROM coverage_windows AS window
-                WHERE window.id = action.window_id AND window.revision = action.window_revision
-                    AND window.staged_at IS NOT NULL)
-            AND (previous_shift_id IS NULL OR EXISTS (
-                SELECT 1 FROM coverage_shifts WHERE id = action.previous_shift_id AND starts_at > ?))
-            AND (next_shift_id IS NULL OR EXISTS (
-                SELECT 1 FROM coverage_shifts WHERE id = action.next_shift_id AND starts_at > ?))
-            AND NOT EXISTS (
-                SELECT 1 FROM coverage_edit_actions AS pending
-                JOIN coverage_shifts AS original ON original.id = pending.previous_shift_id
-                JOIN coverage_shifts AS proposed ON proposed.id = action.next_shift_id
-                WHERE pending.window_id = action.window_id AND pending.window_revision = action.window_revision
-                    AND pending.id <> action.id AND (pending.confirmed_at IS NULL OR pending.kept_original = 1)
-                    AND original.starts_at < proposed.ends_at AND original.ends_at > proposed.starts_at
-            )
-        RETURNING next_shift_id
-    `);
-  const noteAttempt = db.prepare("UPDATE coverage_shifts SET attempted_at = ? WHERE id = ?");
-  const rejectAttempt = db.prepare(`
-        UPDATE coverage_shifts SET attempted_at = NULL, rejected_at = ?
-        WHERE id = ? AND acknowledged = 0 AND native_task_id IS NULL
-    `);
-  const releaseArm = db.prepare(`
-        UPDATE coverage_edit_actions SET attempted_at = NULL WHERE id = ? AND confirmed_at IS NULL
-    `);
-  const skipArm = db.prepare(`
-        UPDATE coverage_edit_actions SET skipped_at = ?, confirmed_at = ? WHERE id = ?
-    `);
-  const keepOriginal = db.prepare(`
-        UPDATE coverage_edit_actions SET skipped_at = ?, confirmed_at = ?, kept_original = ?, disable_result = ?
-        WHERE id = ?
-    `);
-  const readAction = db.prepare(`
-        SELECT action.kind, action.attempted_at, action.confirmed_at, action.next_shift_id, action.disable_result,
-            previous.native_task_id AS previous_task, previous.starts_at AS previous_start, next.starts_at,
-            next.native_task_id, next.acknowledged_task_id, next.acknowledged
-        FROM coverage_edit_actions AS action
-        JOIN coverage_windows AS window ON window.id = action.window_id AND window.revision = action.window_revision
-        LEFT JOIN coverage_shifts AS previous ON previous.id = action.previous_shift_id
-        LEFT JOIN coverage_shifts AS next ON next.id = action.next_shift_id
-        WHERE action.id = ? AND action.window_id = ? AND action.window_revision = ?
-            AND window.staged_at IS NOT NULL
-    `);
-  const saveReceipt = db.prepare(`
-        UPDATE coverage_shifts SET native_task_id = ?, next_run_at = ?, last_scheduled_for = ? WHERE id = ?
-    `);
-  const confirmAction = db.prepare(`
-        UPDATE coverage_edit_actions SET confirmed_at = max(?, coalesce(attempted_at, 0)) WHERE id = ?
-    `);
-  const confirmDisable = db.prepare(`
-        UPDATE coverage_edit_actions
-        SET confirmed_at = max(?, coalesce(attempted_at, 0)), disable_result = ? WHERE id = ?
-    `);
-  const recordRemoved = db.prepare(`
-        UPDATE coverage_shifts AS shift
-        SET disabled_at = CASE WHEN action.disable_result = 'disabled' THEN action.confirmed_at END,
-            missed_at = CASE WHEN action.disable_result = 'missed' THEN max(shift.starts_at, action.confirmed_at) END
-        FROM coverage_edit_actions AS action
-        WHERE action.window_id = ? AND action.window_revision = ?
-            AND action.previous_shift_id = shift.id AND action.disable_result IS NOT NULL
-    `);
-  const outstanding = db.prepare(`
-        SELECT 1 FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ? AND confirmed_at IS NULL LIMIT 1
-    `);
-  const retainedActive = db.prepare(`
-        SELECT shift.id, shift.starts_at, shift.ends_at, shift.effective_ends_at, shift.attempted_at, shift.native_task_id
-        FROM coverage_retained_shifts AS history JOIN coverage_shifts AS shift ON shift.id = history.shift_id
-        WHERE history.window_id = ? AND history.window_revision = ? AND shift.effective_ends_at > ?
-    `);
-  const retainStarted = db.prepare(`
-        INSERT INTO coverage_retained_shifts (window_id, window_revision, shift_id)
-        SELECT membership.window_id, ?, shift.id
-        FROM coverage_revision_shifts AS membership JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-        WHERE membership.window_id = ? AND membership.window_revision = ?
-            AND shift.starts_at <= ? AND shift.attempted_at IS NOT NULL
-            AND NOT EXISTS (
-                SELECT 1 FROM coverage_edit_actions
-                WHERE window_id = membership.window_id AND window_revision = ?
-                    AND previous_shift_id = shift.id AND kept_original = 0
-            )
-    `);
-  const dropStartedCopies = db.prepare(`
-        DELETE FROM coverage_shifts AS copy WHERE window_id = ? AND window_revision = ?
-            AND EXISTS (
-                SELECT 1 FROM coverage_retained_shifts AS history
-                JOIN coverage_shifts AS shift ON shift.id = history.shift_id
-                WHERE history.window_id = copy.window_id AND history.window_revision = copy.window_revision
-                    AND shift.native_task_id = copy.native_task_id AND shift.starts_at = copy.starts_at
-            )
-    `);
-  const retainedOverlap = db.prepare(`
-        SELECT 1 FROM coverage_revision_shifts AS membership
-        JOIN coverage_shifts AS original ON original.id = membership.shift_id
-        JOIN coverage_revision_shifts AS other ON other.window_id = membership.window_id
-            AND other.window_revision = membership.window_revision AND other.shift_id > membership.shift_id
-        JOIN coverage_shifts AS proposed ON proposed.id = other.shift_id
-        WHERE membership.window_id = ? AND membership.window_revision = ?
-            AND original.native_task_id IS NOT NULL AND proposed.native_task_id IS NOT NULL
-            AND original.disabled_at IS NULL AND original.missed_at IS NULL
-            AND proposed.disabled_at IS NULL AND proposed.missed_at IS NULL
-            AND original.starts_at < proposed.effective_ends_at AND original.effective_ends_at > proposed.starts_at
-        LIMIT 1
-    `);
-  const stageKeptOriginals = db.prepare(`
-        INSERT INTO coverage_shifts (
-            window_id, window_revision, occurrence, starts_at, ends_at, launcher_name, attempted_at,
-            acknowledged, acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for,
-            retained_mode, retained_timezone
-        )
-        SELECT action.window_id, action.window_revision,
-            row_number() OVER (ORDER BY shift.starts_at, shift.id) + coalesce((
-                SELECT max(occurrence) FROM coverage_shifts
-                WHERE window_id = action.window_id AND window_revision = action.window_revision
-            ), 0),
-            shift.starts_at, shift.ends_at, shift.launcher_name, shift.attempted_at,
-            shift.acknowledged, shift.acknowledged_task_id, shift.native_task_id,
-            shift.next_run_at, shift.last_scheduled_for,
-            coalesce(shift.retained_mode, source.mode), coalesce(shift.retained_timezone, source.timezone)
-        FROM coverage_edit_actions AS action
-        JOIN coverage_shifts AS shift ON shift.id = action.previous_shift_id
-        JOIN coverage_windows AS source ON source.id = shift.window_id AND source.revision = shift.window_revision
-        WHERE action.window_id = ? AND action.window_revision = ?
-            AND action.kept_original = 1 AND shift.starts_at > ?
-    `);
-  const supersede = db.prepare(`
-        UPDATE coverage_windows SET superseded_at = ? WHERE id = ? AND revision = ?
-    `);
-  const publish = db.prepare(`
-        UPDATE coverage_windows SET staged_at = NULL WHERE id = ? AND revision = ? AND staged_at IS NOT NULL
-    `);
-  const latest = db.prepare(
-    "SELECT max(revision) AS revision FROM coverage_windows WHERE id = ?"
-  );
-  const writtenAction = db.prepare(`
-        SELECT 1 FROM coverage_edit_actions
-        WHERE window_id = ? AND window_revision = ? AND (
-            attempted_at IS NOT NULL OR (confirmed_at IS NOT NULL AND skipped_at IS NULL)
-        ) LIMIT 1
-    `);
-  const discard = db.prepare(`
-        UPDATE coverage_windows SET superseded_at = ?, staged_at = NULL
-        WHERE id = ? AND revision = ? AND staged_at IS NOT NULL
-    `);
-  const bumpRevision = db.prepare(
-    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
-  );
-  return {
-    coverageEditHadSkipped(id, revision) {
-      return Boolean(skipped.get(id, revision));
     },
-    getCoverageEdit(id) {
-      const row = draft.get(id);
-      if (!row) return null;
-      const { request_fields: _request, date_range, ...window } = row;
-      return {
-        id,
-        ...window,
-        date_range: Boolean(date_range),
-        actions: actions.all(id, row.revision)
-      };
+    cancellationAwaitingWindDown(id, revision) {
+      return Boolean(waitingForWindDown.get(id, revision, now()));
     },
-    getCoverageEditShift(id, shiftId) {
-      const row = editShift.get(shiftId, id);
-      if (!row) throw new TaskBoardError("The edit shift was not found.", 404);
-      return row;
-    },
-    claimCoverageEditAction(id, revision, actionId) {
-      return write(() => {
-        const stamp = now();
-        const cutoff = stamp + LAUNCHER_LEAD_TIME_MS;
-        const claimed = claimAction.get(stamp, actionId, id, revision, cutoff, cutoff);
-        if (!claimed) return false;
-        if (claimed.next_shift_id !== null) noteAttempt.run(stamp, claimed.next_shift_id);
-        bumpRevision.run();
-        return true;
-      });
-    },
-    rejectCoverageEditArm(id, revision, actionId) {
-      return write(() => {
-        const action = readAction.get(actionId, id, revision);
-        if (action?.kind !== "arm" || action.attempted_at === null || action.confirmed_at !== null || action.next_shift_id === null)
-          return false;
-        if (!rejectAttempt.run(now(), action.next_shift_id).changes) return false;
-        releaseArm.run(actionId);
-        bumpRevision.run();
-        return true;
-      });
-    },
-    skipExpiredCoverageEditArm(id, revision, actionId) {
-      return write(() => {
-        const action = readAction.get(actionId, id, revision);
-        const stamp = now();
-        if (action?.kind !== "arm" || action.attempted_at !== null || action.confirmed_at !== null || typeof action.starts_at !== "number" || action.starts_at > stamp)
-          return false;
-        skipArm.run(stamp, stamp, actionId);
-        bumpRevision.run();
-        return true;
-      });
-    },
-    keepUnsentCoverageEditOriginal(id, revision, actionId, taskId, result) {
-      return write(() => {
-        const action = readAction.get(actionId, id, revision);
-        const stamp = now();
-        if (!action || action.previous_task !== taskId || action.attempted_at !== null || action.confirmed_at !== null)
-          throw new TaskBoardError(
-            "The original launcher does not match the unsent edit.",
-            409
-          );
-        const elapsed = typeof action.previous_start === "number" && action.previous_start <= stamp || typeof action.starts_at === "number" && action.starts_at <= stamp;
-        if (!elapsed) return false;
-        keepOriginal.run(
-          stamp,
-          stamp,
-          Number(result === "retained"),
-          result === "retained" ? null : result,
-          actionId
-        );
-        bumpRevision.run();
-        return true;
-      });
-    },
-    discardCoverageEdit(id, revision) {
-      return write(() => {
-        const pending = draft.get(id);
-        if (!pending) return false;
-        if (pending.revision !== revision)
-          throw new TaskBoardError(
-            "Coverage settings changed. Check the latest edit.",
-            409
-          );
-        if (writtenAction.get(id, revision))
-          throw new TaskBoardError(
-            "This edit has native changes that still need confirmation.",
-            409
-          );
-        discard.run(now(), id, revision);
-        bumpRevision.run();
-        return true;
-      });
-    },
-    confirmCoverageEditLauncher(id, revision, actionId, { taskId, nextRunAt, lastScheduledFor = null }) {
-      return write(() => {
-        const saved = readAction.get(actionId, id, revision);
-        if (!saved || saved.next_shift_id === null || saved.attempted_at === null || !taskId || nextRunAt !== null && lastScheduledFor !== null || (nextRunAt ?? lastScheduledFor) !== saved.starts_at || saved.kind === "move" && saved.previous_task !== taskId || saved.acknowledged === 1 && saved.acknowledged_task_id !== taskId || saved.native_task_id !== null && saved.native_task_id !== taskId)
-          throw new TaskBoardError(
-            "The native receipt does not match the pending edit.",
-            409
-          );
-        if (saved.confirmed_at !== null) return false;
-        saveReceipt.run(taskId, nextRunAt, lastScheduledFor, saved.next_shift_id);
-        confirmAction.run(now(), actionId);
-        bumpRevision.run();
-        return true;
-      });
-    },
-    confirmCoverageEditDisable(id, revision, actionId, taskId, result) {
-      return write(() => {
-        const saved = readAction.get(actionId, id, revision);
-        if (saved?.kind !== "disable" || saved.previous_task !== taskId || saved.disable_result !== null && saved.disable_result !== result)
-          throw new TaskBoardError(
-            "The native disable does not match the pending edit.",
-            409
-          );
-        if (saved.confirmed_at !== null) return false;
-        confirmDisable.run(now(), result, actionId);
-        bumpRevision.run();
-        return true;
-      });
-    },
-    reserveCoverageEdit(id, expectedRevision, input) {
-      if (typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
-        throw new TaskBoardError("A coverage revision is required.");
-      if (input.starts_now === true)
-        throw new TaskBoardError("Choose a scheduled start when editing coverage.");
-      const requestFields = JSON.stringify([
-        input.mode,
-        input.timezone,
-        input.starts_on,
-        input.starts_at_time,
-        input.ends_on,
-        input.ends_at_time,
-        input.starts_now ?? false
-      ]);
-      return write(() => {
-        const saved = readCoverage(id);
-        const time = now();
-        if (saved.revision !== expectedRevision)
+    reserveCancellation(id, expectedRevision) {
+      const revision = requirePositiveInt(
+        expectedRevision,
+        "A coverage revision is required."
+      );
+      write(() => {
+        const window = cancelWindow.get(id);
+        if (!window) throw new TaskBoardError("Coverage window not found.", 404);
+        if (window.revision !== revision)
           throw new TaskBoardError(
             "Coverage settings changed. Check the latest window.",
             409
           );
-        const pending = draft.get(id);
-        if (pending) {
-          if (pending.request_fields === requestFields && Boolean(pending.date_range) === input.date_range)
-            return pending.revision;
+        if (window.cancelled_at !== null) return;
+        if (window.has_edit)
           throw new TaskBoardError(
-            "Check the pending edit before changing these settings.",
-            409
-          );
-        }
-        const { project_id, model, prompt_digest } = saved;
-        if (project_id !== CHATS_DESTINATION || saved.cancellation_requested_at !== null || saved.effective_ends_at <= time)
-          throw new TaskBoardError("This coverage window is no longer editable.", 409);
-        const { first_shift: _first, ...updated } = planCoverage(input, time);
-        if (overlap.get({
-          id,
-          ends: updated.ends_at,
-          starts: updated.starts_at
-        }))
-          throw new TaskBoardError(
-            "A coverage window is already reserved for this time.",
-            409
-          );
-        const requested = [];
-        for (const shift of coverageShifts(updated)) {
-          if (requested.length === MAX_DAILY_SHIFTS)
-            throw new TaskBoardError(
-              "Reserve at most 366 daily coverage shifts at a time."
-            );
-          requested.push(shift);
-        }
-        const history = retainedActive.all(
-          id,
-          expectedRevision,
-          time
-        );
-        const plan = planFutureLaunchers([...saved.shifts, ...history], requested, time);
-        const revision = latest.get(id)?.revision + 1;
-        stageWindow.run({
-          ...updated,
-          date_range: Number(updated.date_range),
-          id,
-          revision,
-          request_fields: requestFields,
-          project_id,
-          model,
-          prompt_digest,
-          staged_at: time
-        });
-        for (const [index, { shift, prior, action }] of plan.shifts.entries()) {
-          const occurrence = index + 1;
-          const receipt2 = action === "keep" ? prior : void 0;
-          const next = stageShift.get({
-            ...shift,
-            id,
-            revision,
-            occurrence,
-            launcher_name: action === "arm" ? coverageLauncherName(id, revision, occurrence) : prior.launcher_name,
-            attempted_at: receipt2?.attempted_at ?? null,
-            acknowledged: receipt2?.acknowledged ?? 0,
-            acknowledged_task_id: receipt2?.acknowledged_task_id ?? null,
-            native_task_id: receipt2?.native_task_id ?? null,
-            next_run_at: receipt2?.next_run_at ?? null,
-            last_scheduled_for: receipt2?.last_scheduled_for ?? null
-          });
-          if (action !== "keep")
-            stageAction.run(
-              id,
-              revision,
-              action,
-              action === "move" ? prior.id : null,
-              next?.id ?? null
-            );
-        }
-        for (const shift of plan.disable)
-          stageAction.run(id, revision, "disable", shift.id, null);
-        bumpRevision.run();
-        return revision;
-      });
-    },
-    publishCoverageEdit(id, revision) {
-      return write(() => {
-        const saved = readCoverage(id);
-        if (saved.revision === revision) return false;
-        if (draft.get(id)?.revision !== revision || saved.revision >= revision)
-          throw new TaskBoardError(
-            "Coverage settings changed. Check the latest edit.",
-            409
-          );
-        if (outstanding.get(id, revision))
-          throw new TaskBoardError(
-            "Some native edit actions are still unconfirmed.",
+            "Check the pending edit before cancelling coverage.",
             409
           );
         const stamp = now();
-        retainStarted.run(revision, id, saved.revision, stamp, revision);
-        dropStartedCopies.run(id, revision);
-        stageKeptOriginals.run(id, revision, stamp);
-        if (retainedOverlap.get(id, revision))
-          throw new TaskBoardError("The edit would overlap a retained shift.", 409);
-        recordRemoved.run(id, revision);
-        supersede.run(stamp, id, saved.revision);
-        publish.run(id, revision);
+        if (waitingForWindDown.get(id, revision, stamp))
+          throw new TaskBoardError(
+            "Cancellation is waiting for wind-down or the scheduled cutoff.",
+            409
+          );
+        if (window.cancellation_requested_at === null) {
+          if (window.ends_at <= stamp)
+            throw new TaskBoardError("This coverage window has already ended.", 409);
+          if (hasBlockingShift.get(id, revision, stamp + LAUNCHER_LEAD_TIME_MS, stamp))
+            throw new TaskBoardError(
+              "A shift is active or about to start. Check it before cancelling.",
+              409
+            );
+          requestCancel.run(stamp, id, revision);
+          bumpRevision.run();
+        }
+        if (finishCancel.run(stamp, id, revision).changes) bumpRevision.run();
+      });
+    },
+    claimDisable(id, taskId) {
+      return write(() => {
+        const stamp = now();
+        const claimed = claimShiftDisable.run(stamp, id, taskId, stamp + LAUNCHER_LEAD_TIME_MS, stamp).changes === 1;
+        if (claimed) bumpRevision.run();
+        return claimed;
+      });
+    },
+    confirmCancellation(id, revision, shift, taskId, result) {
+      write(() => {
+        const stamp = now();
+        const disabled = result === "disabled" ? stamp : null;
+        const missed = result === "missed" ? stamp : null;
+        if (confirmShiftDisable.run(disabled, missed, id, revision, shift, taskId).changes)
+          bumpRevision.run();
+        if (finishCancel.run(stamp, id, revision).changes) bumpRevision.run();
+      });
+    },
+    windDownControl(window) {
+      const saved = readWindDownControl.get({ window, now: now() });
+      if (!saved) return null;
+      const eligible = Boolean(saved.active && saved.has_lead);
+      return {
+        ...receipt(saved),
+        starts_at: saved.starts_at,
+        active: Boolean(saved.active),
+        can_request: eligible && saved.delivery === null,
+        can_cancel: eligible
+      };
+    },
+    readWindDown(window, shift) {
+      return receipt(windDownTarget(window, shift));
+    },
+    reserveWindDown(window, shift, expectedRevision, cancel = false) {
+      const revision = requirePositiveInt(
+        expectedRevision,
+        "A coverage revision is required."
+      );
+      return write(() => {
+        const current = windDownTarget(window, shift);
+        const reserveCancel = cancel && current.cancelling_shift_id !== shift;
+        if (current.requested_at !== null && !reserveCancel)
+          return { receipt: receipt(current), send: null };
+        if (current.revision !== revision)
+          throw new TaskBoardError(
+            "Coverage settings changed. Check the latest window.",
+            409
+          );
+        const stamp = now();
+        if (reserveCancel && current.window_ends_at <= stamp)
+          throw new TaskBoardError("This coverage window has already ended.", 409);
+        const endedByRequest = reserveCancel && current.active && current.delivery === "accepted";
+        if (endedByRequest && hasBlockingShift.get(window, revision, stamp + LAUNCHER_LEAD_TIME_MS, stamp))
+          throw new TaskBoardError(
+            "Another shift is active or about to start. Check the latest window.",
+            409
+          );
+        if (!endedByRequest && !activeAt(current, stamp))
+          throw new TaskBoardError("Only an active confirmed shift can wind down.", 409);
+        if (!current.session_id)
+          throw new TaskBoardError("The current shift has no verified Lead.", 409);
+        if (reserveCancel) {
+          if (current.has_edit)
+            throw new TaskBoardError(
+              "Check the pending edit before cancelling coverage.",
+              409
+            );
+          if (!endedByRequest && hasBlockingShift.get(
+            window,
+            revision,
+            current.ends_at + LAUNCHER_LEAD_TIME_MS,
+            current.ends_at
+          ))
+            throw new TaskBoardError(
+              "The next shift starts too close to cutoff. End this shift before cancelling the window.",
+              409
+            );
+          reserveWindDownCancel.run(stamp, shift, window, current.revision);
+          bumpRevision.run();
+        }
+        if (current.requested_at !== null) return { receipt: receipt(current), send: null };
+        reserveShiftWindDown.run(stamp, shift);
         bumpRevision.run();
-        return true;
+        return {
+          receipt: receipt(windDownTarget(window, shift)),
+          send: {
+            sessionId: current.session_id,
+            projectId: current.project_id,
+            requestedAt: stamp
+          }
+        };
+      });
+    },
+    assertWindDownActive(window, shift, requestedAt) {
+      const current = windDownTarget(window, shift);
+      if (!activeAt(current, now()) || current.requested_at !== requestedAt || current.delivery !== "unconfirmed")
+        throw new TaskBoardError("The shift is no longer eligible for wind-down.", 409);
+    },
+    finishWindDown(window, shift, requestedAt, delivery) {
+      return write(() => {
+        if (delivery !== "unconfirmed" && settleWindDown.run(delivery, shift, requestedAt).changes)
+          bumpRevision.run();
+        return receipt(windDownTarget(window, shift));
+      });
+    },
+    leadCandidate,
+    registerCoverageLead(shiftId, taskId, sessionId) {
+      return write(() => {
+        const stamp = now();
+        const current = leadCandidate(shiftId, sessionId, stamp);
+        if (current.lead_session_id === sessionId) return current.registered_at;
+        if (current.native_task_id !== taskId || otherLeadShift.get(sessionId))
+          throw new TaskBoardError(
+            "This chat does not match the shift\u2019s verified Lead.",
+            409
+          );
+        saveLead.run(sessionId, stamp, shiftId);
+        bumpRevision.run();
+        return stamp;
       });
     }
   };
 }
 
 // service/coverage-fleet-store.ts
-function fleetId(value) {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
-    throw new TaskBoardError("A valid shift or worker ID is required.");
-  return value;
-}
+var fleetId = (value) => requirePositiveInt(value, "A valid shift or worker ID is required.");
 function workerText(value, minimum, maximum) {
   const text = typeof value === "string" ? value.trim() : "";
   if (typeof value !== "string" || text.length < minimum || text.length > maximum || text.includes("\0"))
@@ -2102,8 +1106,7 @@ function automationKey(value) {
 }
 function prepareCoverageFleet(db, write, now) {
   const stack = db.prepare(`
-        SELECT cards_shift_id, fleet_revision, shift.starts_at,
-            coalesce(shift.retained_timezone, original.timezone) AS timezone
+        SELECT cards_shift_id, fleet_revision, shift.starts_at, original.timezone
         FROM app_state LEFT JOIN coverage_shifts AS shift ON shift.id = cards_shift_id
         LEFT JOIN coverage_windows AS original
             ON original.id = shift.window_id AND original.revision = shift.window_revision
@@ -2345,222 +1348,925 @@ function prepareCoverageFleet(db, write, now) {
     }
   };
 }
-
-// service/coverage-lead-store.ts
-function prepareCoverageLeads(db, write, now) {
-  const target = db.prepare(`
-        SELECT shift.id AS shift_id, shift.lead_session_id, shift.lead_registered_at AS registered_at,
-            shift.native_task_id, shift.starts_at, shift.launcher_name,
-            original.project_id, original.model, original.prompt_digest,
-            (shift.starts_at <= $now AND $now < shift.effective_ends_at AND shift.disabled_at IS NULL
-                AND shift.missed_at IS NULL AND EXISTS (
-                    SELECT 1 FROM coverage_revision_shifts AS membership
-                    JOIN coverage_windows AS window
-                        ON window.id = membership.window_id AND window.revision = membership.window_revision
-                    WHERE membership.shift_id = shift.id AND window.superseded_at IS NULL
-                        AND window.staged_at IS NULL AND window.cancellation_requested_at IS NULL
-                )) AS active
-        FROM coverage_shifts AS shift
-        JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
-        WHERE shift.id = $id
-    `);
-  const otherShift = db.prepare(
-    "SELECT 1 FROM coverage_shifts WHERE lead_session_id = ? LIMIT 1"
-  );
-  const save = db.prepare(
-    "UPDATE coverage_shifts SET lead_session_id = ?, lead_registered_at = ? WHERE id = ?"
-  );
-  const bump = db.prepare(
-    "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
-  );
-  function leadCandidate(shiftId, caller, stamp = now()) {
-    if (typeof shiftId !== "number" || !Number.isSafeInteger(shiftId) || shiftId < 1)
-      throw new TaskBoardError("A valid coverage shift ID is required.");
-    const row = target.get({ now: stamp, id: shiftId });
-    if (!row) throw new TaskBoardError("Coverage shift not found.", 404);
-    if (row.lead_session_id !== null && row.lead_session_id !== caller)
-      throw new TaskBoardError("This shift already has a registered Lead.", 409);
-    if (row.lead_session_id === null && (!row.active || !row.native_task_id))
-      throw new TaskBoardError(
-        "Only an active shift with a confirmed launcher can register a Lead.",
-        409
-      );
-    return row;
+function applyFleetAction(fleet, action, caller, input) {
+  const {
+    shift_id,
+    worker_id,
+    worker_session_id,
+    title,
+    summary,
+    status,
+    automation_id,
+    label,
+    detail
+  } = input;
+  switch (action) {
+    case "reset":
+      return { shift_id: fleet.resetFleetCards(caller, shift_id) };
+    case "register-worker":
+      return {
+        worker_id: fleet.registerFleetWorker(caller, worker_session_id, title, shift_id)
+      };
+    case "update-worker":
+      return {
+        worker_id: fleet.updateFleetWorker(caller, worker_id, { title, summary, status })
+      };
+    case "remove-worker":
+      return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
+    case "register-automation":
+      return {
+        automation_id: fleet.registerFleetAutomation(
+          caller,
+          worker_id,
+          automation_id,
+          label
+        )
+      };
+    case "report-automation":
+      return {
+        automation_id: fleet.reportFleetAutomation(
+          caller,
+          worker_id,
+          automation_id,
+          status,
+          detail
+        )
+      };
+    default:
+      throw new TaskBoardError("Route not found.", 404);
   }
-  return {
-    leadCandidate,
-    registerCoverageLead(shiftId, taskId, sessionId) {
-      return write(() => {
-        const stamp = now();
-        const current = leadCandidate(shiftId, sessionId, stamp);
-        if (current.lead_session_id === sessionId) return current.registered_at;
-        if (current.native_task_id !== taskId || otherShift.get(sessionId))
-          throw new TaskBoardError(
-            "This chat does not match the shift\u2019s verified Lead.",
-            409
-          );
-        save.run(sessionId, stamp, shiftId);
-        bump.run();
-        return stamp;
+}
+
+// service/coverage-launch.ts
+import { readFile as readFile2 } from "node:fs/promises";
+import { join as join3 } from "node:path";
+
+// service/prompt-rendering.ts
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import { join as join2 } from "node:path";
+import { parseEnv } from "node:util";
+var maxFileBytes = 64 * 1024;
+var templateName = /^(?:architecture|prompt-[a-z0-9-]{1,80})\.md$/;
+var workerBase = "prompt-worker.md";
+var placeholder = /\{\{([A-Za-z_][A-Za-z0-9_.-]*)\}\}/g;
+function entries(directory) {
+  const info = lstatSync(directory, { throwIfNoEntry: false });
+  if (!info) return [];
+  if (!info.isDirectory()) throw new TaskBoardError("Use a local On-Call prompt directory.", 503);
+  return readdirSync(directory, { withFileTypes: true });
+}
+function readInput(directory, name) {
+  try {
+    const path = join2(directory, name);
+    if (lstatSync(path).isSymbolicLink()) throw new Error();
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.size > maxFileBytes) throw new Error();
+      const content = readFileSync(fd);
+      if (content.length > maxFileBytes) throw new Error();
+      return content.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    throw new TaskBoardError(`Could not read ${name} as a local file of at most 64 KiB.`, 503);
+  }
+}
+function removeOldFiles(directory, keep) {
+  for (const file of entries(directory)) {
+    if (templateName.test(file.name) && !file.isDirectory() && !keep.has(file.name))
+      rmSync(join2(directory, file.name), { force: true });
+  }
+}
+function renderPrompts(directory) {
+  const source = join2(directory, "prompts");
+  const output = join2(directory, "rendered-prompts");
+  let staging;
+  try {
+    const inputs = entries(source);
+    const names = inputs.map(({ name }) => name).filter((name) => name !== workerBase && templateName.test(name)).sort();
+    if (!names.length) {
+      removeOldFiles(output, /* @__PURE__ */ new Set());
+      return null;
+    }
+    const values = inputs.some(({ name }) => name === ".env") ? parseEnv(readInput(source, ".env")) : {};
+    const templates = new Map(names.map((name) => [name, readInput(source, name).trim()]));
+    const base = names.some((name) => name.startsWith("prompt-worker-")) ? readInput(source, workerBase).trim() : "";
+    const rendered = /* @__PURE__ */ new Map();
+    for (const [name, template] of templates) {
+      if (!template) throw new TaskBoardError(`Prompt ${name} is empty.`, 503);
+      const worker = name.startsWith("prompt-worker-");
+      if (worker && !base) throw new TaskBoardError(`Add ${workerBase} for ${name}.`, 503);
+      const text = worker ? `${base}
+
+${template}` : template;
+      let bytes = Buffer.byteLength(text);
+      const final = text.replaceAll(placeholder, (match, key) => {
+        const value = Object.hasOwn(values, key) ? values[key] : void 0;
+        if (value === void 0)
+          throw new TaskBoardError(`Missing prompt key ${key} for ${name}.`, 503);
+        bytes += Buffer.byteLength(value) - match.length;
+        if (bytes > 2 * maxFileBytes)
+          throw new TaskBoardError(`Rendered prompt ${name} is too large.`, 503);
+        return value;
       });
+      rendered.set(name, `${final}
+`);
+    }
+    mkdirSync(output, { recursive: true, mode: 448 });
+    entries(output);
+    if (process.platform !== "win32") chmodSync(output, 448);
+    staging = mkdtempSync(join2(directory, ".rendered-prompts-"));
+    for (const [name, text] of rendered)
+      writeFileSync(join2(staging, name), text, { mode: 384, flag: "wx" });
+    for (const name of rendered.keys()) renameSync(join2(staging, name), join2(output, name));
+    removeOldFiles(output, new Set(rendered.keys()));
+    return { prompts_dir: output, files: [...rendered.keys()] };
+  } catch (error) {
+    try {
+      removeOldFiles(output, /* @__PURE__ */ new Set());
+    } catch {
+      throw new TaskBoardError("Could not clear outdated On-Call prompt files.", 503);
+    }
+    if (error instanceof TaskBoardError) throw error;
+    throw new TaskBoardError("Could not prepare the On-Call prompt files.", 503);
+  } finally {
+    if (staging) rmSync(staging, { recursive: true, force: true });
+  }
+}
+function refreshPrompts(directory) {
+  try {
+    renderPrompts(directory);
+  } catch (error) {
+    console.warn(
+      error instanceof TaskBoardError ? error.message : "Could not prepare On-Call prompts."
+    );
+  }
+}
+
+// service/coverage-launch.ts
+function launcherFor(window, shift) {
+  return {
+    projectId: window.project_id,
+    model: window.model,
+    promptDigest: window.prompt_digest,
+    name: shift.launcher_name,
+    startsAt: shift.starts_at
+  };
+}
+async function configuredLauncher(directory) {
+  let target;
+  try {
+    const raw = await readFile2(join3(directory, "coverage-launcher.json"), "utf8");
+    target = coverageLauncherTarget(JSON.parse(raw));
+  } catch (error) {
+    if (error instanceof TaskBoardError) throw error;
+    throw new TaskBoardError("The native coverage launcher is not configured.", 503);
+  }
+  const marker = "{{COCKPIT_PROMPTS_DIR}}";
+  if (target.prompt.includes(marker)) {
+    const prepared = renderPrompts(directory);
+    if (!prepared) throw new TaskBoardError("No On-Call prompt templates are configured.", 503);
+    target = coverageLauncherTarget({
+      ...target,
+      prompt: target.prompt.replaceAll(marker, () => prepared.prompts_dir)
+    });
+  } else {
+    refreshPrompts(directory);
+  }
+  return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
+}
+async function matchingLauncher(directory, launcher) {
+  const target = await configuredLauncher(directory);
+  if (target.projectId !== launcher.projectId || target.model !== launcher.model || target.promptDigest !== launcher.promptDigest)
+    throw new TaskBoardError(
+      "The configured launcher changed after this coverage was reserved.",
+      409
+    );
+  return { ...launcher, prompt: target.prompt };
+}
+function coverageSnapshot({ prompt_digest: _digest, ...window }) {
+  return {
+    ...window,
+    can_schedule: window.cancellation_requested_at === null
+  };
+}
+async function reserveCoverage(board, directory, input) {
+  if (typeof input.id !== "string")
+    throw new TaskBoardError("A valid coverage reservation ID is required.");
+  let target;
+  try {
+    const saved = board.getCoverage(input.id);
+    target = {
+      projectId: saved.project_id,
+      model: saved.model,
+      promptDigest: saved.prompt_digest
+    };
+  } catch (error) {
+    if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
+    target = await configuredLauncher(directory);
+  }
+  return coverageSnapshot(board.reserveCoverage(input.id, input, target));
+}
+async function armCoverageShift(board, directory, id, occurrence) {
+  const window = board.getCoverage(id);
+  const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
+  if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
+  if (!shift.native_task_id) {
+    const launcher = launcherFor(window, shift);
+    if (shift.attempted_at !== null) {
+      const receipt2 = await readCoverageLauncher(
+        directory,
+        launcher,
+        shift.acknowledged ? shift.acknowledged_task_id : void 0
+      );
+      board.confirmCoverageLauncher(shift.id, receipt2);
+    } else {
+      if (window.cancellation_requested_at !== null)
+        throw new TaskBoardError("This coverage window is being cancelled.", 409);
+      const target = await matchingLauncher(directory, launcher);
+      try {
+        const receipt2 = await scheduleCoverageLauncher(directory, target, {
+          claim() {
+            if (!board.claimCoverageLauncher(shift.id))
+              throw new TaskBoardError(
+                "This native launcher is already being confirmed.",
+                409
+              );
+          },
+          acknowledge(taskId) {
+            board.noteCoverageAcknowledgment(shift.id, taskId);
+          }
+        });
+        board.confirmCoverageLauncher(shift.id, receipt2);
+      } catch (error) {
+        if (error instanceof NativeLauncherRejectedError)
+          board.rejectCoverageLauncher(shift.id);
+        throw error;
+      }
+    }
+  }
+  return coverageSnapshot(board.getCoverage(id));
+}
+function coverageEditSnapshot(board, id) {
+  const window = coverageSnapshot(board.getCoverage(id));
+  const pending = board.getCoverageEdit(id);
+  if (!pending) return { window, edit: null };
+  const { actions, ...draft } = pending;
+  return {
+    window,
+    edit: {
+      ...draft,
+      actions: actions.map(({ id: actionId, kind, attempted_at, confirmed_at }) => ({
+        id: actionId,
+        kind,
+        attempted_at,
+        confirmed_at
+      }))
     }
   };
 }
-
-// service/coverage-wind-down-store.ts
-function receipt({ shift_id, requested_at, delivery }) {
-  return { shift_id, requested_at, delivery };
+function publishReadyEdit(board, id, revision) {
+  const draft = board.getCoverageEdit(id);
+  if (draft?.revision === revision && draft.actions.every(({ confirmed_at }) => confirmed_at !== null))
+    board.publishCoverageEdit(id, revision);
+  return coverageEditSnapshot(board, id);
 }
-function prepareCoverageWindDown(db, write, now) {
-  const read = db.prepare(`
-        SELECT shift.id AS shift_id, window.revision, shift.lead_session_id AS session_id,
-            original.project_id, shift.starts_at, shift.effective_ends_at AS ends_at,
-            window.effective_ends_at AS window_ends_at,
-            shift.wind_down_delivery AS delivery, shift.wind_down_requested_at AS requested_at,
-            window.wind_down_cancel_shift_id AS cancelling_shift_id,
-            EXISTS (SELECT 1 FROM coverage_windows AS draft
-                WHERE draft.id = window.id AND draft.staged_at IS NOT NULL) AS has_edit,
-            (window.cancelled_at IS NULL AND (window.cancellation_requested_at IS NULL
-                OR window.wind_down_cancel_shift_id = shift.id)
-                AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL
-                AND shift.missed_at IS NULL) AS active
-        FROM coverage_revision_shifts AS membership
-        JOIN coverage_effective_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
-        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-        JOIN coverage_windows AS original ON original.id = shift.window_id AND original.revision = shift.window_revision
-        WHERE window.id = $window AND shift.id = $shift AND window.superseded_at IS NULL AND window.staged_at IS NULL
+function reserveCoverageEdit(board, id, input) {
+  const revision = board.reserveCoverageEdit(id, input.expected_revision, input);
+  return publishReadyEdit(board, id, revision);
+}
+async function applyCoverageEditAction(board, directory, id, revision, actionId) {
+  requirePositiveInt(revision, "A coverage revision and edit action are required.");
+  requirePositiveInt(actionId, "A coverage revision and edit action are required.");
+  const window = board.getCoverage(id);
+  if (window.revision === revision) return coverageEditSnapshot(board, id);
+  const edit = board.getCoverageEdit(id);
+  if (!edit || edit.revision !== revision)
+    throw new TaskBoardError("Coverage settings changed. Check the latest edit.", 409);
+  const action = edit.actions.find(({ id: id2 }) => id2 === actionId);
+  if (!action) throw new TaskBoardError("Coverage edit action not found.", 404);
+  if (action.confirmed_at === null) {
+    const claim = action.attempted_at === null ? () => {
+      if (!board.claimCoverageEditAction(id, revision, actionId))
+        throw new TaskBoardError(
+          "The native edit is already pending or too close to its start.",
+          409
+        );
+    } : void 0;
+    const previous = action.previous_shift_id === null ? null : board.getCoverageEditShift(id, action.previous_shift_id);
+    const next = action.next_shift_id === null ? null : board.getCoverageEditShift(id, action.next_shift_id);
+    if (action.kind === "disable") {
+      if (!previous?.native_task_id)
+        throw new TaskBoardError("The edit has no confirmed launcher to disable.", 409);
+      const result = await disableCoverageLauncher(
+        directory,
+        launcherFor(window, previous),
+        previous.native_task_id,
+        claim
+      );
+      board.confirmCoverageEditDisable(
+        id,
+        revision,
+        actionId,
+        previous.native_task_id,
+        result
+      );
+    } else {
+      if (!next) throw new TaskBoardError("The edit has no saved launch time.", 409);
+      const launcher = launcherFor(window, next);
+      let receipt2;
+      if (action.kind === "move") {
+        if (!previous?.native_task_id)
+          throw new TaskBoardError("The edit has no confirmed launcher to move.", 409);
+        if (claim) refreshPrompts(directory);
+        receipt2 = await moveCoverageLauncher(
+          directory,
+          launcherFor(window, previous),
+          previous.native_task_id,
+          next.starts_at,
+          claim
+        );
+      } else if (claim) {
+        try {
+          receipt2 = await scheduleCoverageLauncher(
+            directory,
+            await matchingLauncher(directory, launcher),
+            {
+              claim,
+              acknowledge: (taskId) => board.noteCoverageAcknowledgment(next.id, taskId)
+            }
+          );
+        } catch (error) {
+          if (error instanceof NativeLauncherRejectedError)
+            board.rejectCoverageEditArm(id, revision, actionId);
+          throw error;
+        }
+      } else {
+        receipt2 = await readCoverageLauncher(
+          directory,
+          launcher,
+          next.acknowledged ? next.acknowledged_task_id : void 0
+        );
+      }
+      board.confirmCoverageEditLauncher(id, revision, actionId, receipt2);
+    }
+  }
+  return publishReadyEdit(board, id, revision);
+}
+function cancelCoverage(board, id, expectedRevision) {
+  board.reserveCancellation(id, expectedRevision);
+  return coverageSnapshot(board.getCoverage(id));
+}
+async function disableCoverageShift(board, directory, id, occurrence) {
+  const window = board.getCoverage(id);
+  if (board.cancellationAwaitingWindDown(id, window.revision))
+    throw new TaskBoardError(
+      "Cancellation is waiting for wind-down or the scheduled cutoff.",
+      409
+    );
+  const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
+  if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
+  const requested = window.cancellation_requested_at;
+  if (requested === null || shift.starts_at <= requested)
+    throw new TaskBoardError("This shift is outside the requested cancellation.", 409);
+  if (shift.attempted_at === null || shift.disabled_at !== null || shift.missed_at !== null)
+    return coverageSnapshot(window);
+  const launcher = launcherFor(window, shift);
+  let taskId = shift.native_task_id;
+  if (taskId === null) {
+    const receipt2 = await readCoverageLauncher(
+      directory,
+      launcher,
+      shift.acknowledged ? shift.acknowledged_task_id : void 0
+    );
+    board.confirmCoverageLauncher(shift.id, receipt2);
+    taskId = receipt2.taskId;
+  }
+  const storedTaskId = taskId;
+  const result = await disableCoverageLauncher(
+    directory,
+    launcher,
+    storedTaskId,
+    shift.disable_attempted_at === null ? () => {
+      if (!board.claimDisable(shift.id, storedTaskId))
+        throw new TaskBoardError(
+          "The launcher is being disabled or is too close to its start.",
+          409
+        );
+    } : void 0
+  );
+  board.confirmCancellation(id, window.revision, shift.id, storedTaskId, result);
+  return coverageSnapshot(board.getCoverage(id));
+}
+async function endCoverageShift(board, directory, window, shift, revision, cancelWindow = false) {
+  const request = board.reserveWindDown(window, shift, revision, cancelWindow);
+  if (!request.send) return request.receipt;
+  const { requestedAt, ...target } = request.send;
+  const delivery = await sendWindDownPrompt(directory, target, () => {
+    board.assertWindDownActive(window, shift, requestedAt);
+  });
+  return board.finishWindDown(window, shift, requestedAt, delivery);
+}
+async function registerLead(board, shiftId, caller, verifyLead) {
+  const shift = board.leadCandidate(shiftId, caller);
+  let registeredAt = shift.registered_at;
+  if (registeredAt === null) {
+    const taskId = shift.native_task_id;
+    if (!taskId) throw new TaskBoardError("The shift launcher is not confirmed.", 409);
+    if (!verifyLead)
+      throw new TaskBoardError(
+        "Desktop cannot yet verify which chat belongs to this scheduled shift.",
+        503
+      );
+    const verified = await verifyLead({
+      taskId,
+      sessionId: caller,
+      projectId: shift.project_id,
+      model: shift.model,
+      promptDigest: shift.prompt_digest,
+      name: shift.launcher_name,
+      startsAt: shift.starts_at
+    });
+    if (!verified)
+      throw new TaskBoardError(
+        "Desktop has not confirmed this chat as the scheduled Lead.",
+        409
+      );
+    registeredAt = board.registerCoverageLead(shift.shift_id, taskId, caller);
+  }
+  return { shift_id: shift.shift_id, lead_session_id: caller, registered_at: registeredAt };
+}
+
+// service/reporting-address.ts
+import { randomUUID } from "node:crypto";
+import {
+  closeSync as closeSync2,
+  constants as constants2,
+  fstatSync as fstatSync2,
+  openSync as openSync2,
+  readFileSync as readFileSync2,
+  renameSync as renameSync2,
+  rmSync as rmSync2,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { join as join4 } from "node:path";
+var MAX_ADDRESS_BYTES = 256;
+function reportingFile(directory) {
+  return join4(directory, "reporting.json");
+}
+function publishReportingAddress(file, port, token) {
+  const temporary = `${file}.${randomUUID()}`;
+  try {
+    writeFileSync2(temporary, JSON.stringify({ port, token, pid: process.pid }), {
+      mode: 384,
+      flag: "wx"
+    });
+    renameSync2(temporary, file);
+  } finally {
+    rmSync2(temporary, { force: true });
+  }
+}
+function readReportingAddress(file) {
+  const fd = openSync2(file, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
+  try {
+    const stat = fstatSync2(fd);
+    if (!stat.isFile() || stat.size > MAX_ADDRESS_BYTES || process.getuid && (stat.uid !== process.getuid() || (stat.mode & 63) !== 0)) {
+      throw new Error("Invalid reporting file.");
+    }
+    const data = JSON.parse(readFileSync2(fd, "utf8"));
+    if (!data || typeof data !== "object") throw new Error("Invalid reporting address.");
+    const { port, token, pid } = data;
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token) || typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) {
+      throw new Error("Invalid reporting address.");
+    }
+    process.kill(pid, 0);
+    return { port, token };
+  } finally {
+    closeSync2(fd);
+  }
+}
+function removeReportingAddress(file, token) {
+  if (readReportingAddress(file).token === token) rmSync2(file, { force: true });
+}
+
+// service/task-board.ts
+import { readFileSync as readFileSync3 } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+
+// ticket-key.ts
+function parseTicketId(value) {
+  if (typeof value !== "string") return null;
+  const match = /^CPK[:-]([1-9]\d*)$/i.exec(value.trim());
+  const id = Number(match?.[1]);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+// service/coverage-edit-store.ts
+function planFutureLaunchers(stored, requested, now) {
+  if (requested.some(({ starts_at }) => starts_at <= now))
+    throw new TaskBoardError("Edited launch times must be in the future.");
+  const active = stored.find(
+    ({ starts_at, effective_ends_at, attempted_at }) => attempted_at !== null && starts_at <= now && now < effective_ends_at
+  );
+  if (active && requested.some(({ starts_at }) => starts_at < active.effective_ends_at))
+    throw new TaskBoardError("New shifts must start after the current shift ends.", 409);
+  if (stored.some(
+    ({ attempted_at, native_task_id }) => attempted_at !== null && native_task_id === null
+  ))
+    throw new TaskBoardError("Check unconfirmed launchers before editing coverage.", 409);
+  const future = stored.filter(({ starts_at }) => starts_at > now);
+  const existing = new Map(future.map((shift) => [shift.starts_at, shift]));
+  const requestedStarts = new Set(requested.map(({ starts_at }) => starts_at));
+  const movable = future.filter(
+    ({ starts_at, native_task_id }) => native_task_id !== null && !requestedStarts.has(starts_at)
+  ).sort((a, b) => a.starts_at - b.starts_at);
+  if (movable.some(({ starts_at }) => starts_at <= now + LAUNCHER_LEAD_TIME_MS))
+    throw new TaskBoardError("An upcoming launcher is too close to its start to change.", 409);
+  const shifts = [...requested].sort((a, b) => a.starts_at - b.starts_at).map((shift) => {
+    const same = existing.get(shift.starts_at);
+    if (same?.native_task_id) {
+      if (requested.some(
+        ({ starts_at }) => same.starts_at < starts_at && starts_at < same.ends_at
+      ))
+        throw new TaskBoardError(
+          "A retained launcher could overlap another proposed shift.",
+          409
+        );
+      return { shift, prior: same, action: "keep" };
+    }
+    if (shift.starts_at <= now + LAUNCHER_LEAD_TIME_MS)
+      throw new TaskBoardError("Choose a new launch time more than 15 seconds away.");
+    const prior = movable.shift();
+    return prior ? { shift, prior, action: "move" } : { shift, prior: same, action: "arm" };
+  });
+  return { shifts, disable: movable };
+}
+function prepareCoverageEdits(db, write, now, readCoverage) {
+  const draft = db.prepare(`
+        SELECT revision, request_fields, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time
+        FROM coverage_windows WHERE id = ? AND staged_at IS NOT NULL
     `);
-  const reserve = db.prepare(`
-        UPDATE coverage_shifts SET wind_down_requested_at = ?, wind_down_delivery = 'unconfirmed'
-        WHERE id = ? AND wind_down_requested_at IS NULL
+  const actions = db.prepare(`
+        SELECT id, kind, previous_shift_id, next_shift_id, attempted_at, confirmed_at
+        FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ?
+        ORDER BY (kind = 'disable') DESC, id
     `);
-  const reserveCancellation = db.prepare(`
-        UPDATE coverage_windows SET cancellation_requested_at = ?, wind_down_cancel_shift_id = ?
-        WHERE id = ? AND revision = ? AND cancellation_requested_at IS NULL
-    `);
-  const settle = db.prepare(`
-        UPDATE coverage_shifts SET wind_down_delivery = ?
-        WHERE id = ? AND wind_down_requested_at = ? AND wind_down_delivery = 'unconfirmed'
-    `);
-  const control = db.prepare(`
-        WITH candidates AS (
-            SELECT shift.id AS shift_id, shift.starts_at, shift.wind_down_requested_at AS requested_at,
-                shift.wind_down_delivery AS delivery, shift.lead_session_id IS NOT NULL AS has_lead,
-                (window.cancelled_at IS NULL AND (window.cancellation_requested_at IS NULL
-                    OR window.wind_down_cancel_shift_id = shift.id) AND shift.starts_at <= $now
-                    AND $now < shift.effective_ends_at AND shift.native_task_id IS NOT NULL
-                    AND shift.disabled_at IS NULL AND shift.missed_at IS NULL) AS active
-            FROM coverage_revision_shifts AS membership
-            JOIN coverage_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
-            JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-            WHERE window.id = $window AND window.superseded_at IS NULL AND window.staged_at IS NULL
+  const editShift = db.prepare("SELECT * FROM coverage_shifts WHERE id = ? AND window_id = ?");
+  const overlap = prepareCoverageOverlap(db);
+  const stageWindow = db.prepare(`
+        INSERT INTO coverage_windows (
+            id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range
+        ) VALUES (
+            $id, $revision, $request_fields, $mode, $timezone, $starts_on, $starts_at_time,
+            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range
         )
-        SELECT * FROM candidates WHERE active OR requested_at IS NOT NULL
-        ORDER BY active DESC, shift_id DESC LIMIT 1
     `);
-  const bump = db.prepare(
+  const stageShift = db.prepare(`
+        INSERT INTO coverage_shifts (
+            window_id, window_revision, occurrence, starts_at, ends_at, launcher_name,
+            attempted_at, acknowledged, acknowledged_task_id, native_task_id, next_run_at, last_scheduled_for
+        ) VALUES (
+            $id, $revision, $occurrence, $starts_at, $ends_at, $launcher_name,
+            $attempted_at, $acknowledged, $acknowledged_task_id, $native_task_id, $next_run_at, $last_scheduled_for
+        ) RETURNING id
+    `);
+  const stageAction = db.prepare(`
+        INSERT INTO coverage_edit_actions (
+            window_id, window_revision, kind, previous_shift_id, next_shift_id
+        ) VALUES (?, ?, ?, ?, ?)
+    `);
+  const claimAction = db.prepare(`
+        UPDATE coverage_edit_actions AS action SET attempted_at = ?
+        WHERE id = ? AND window_id = ? AND window_revision = ?
+            AND attempted_at IS NULL AND confirmed_at IS NULL
+            AND EXISTS (SELECT 1 FROM coverage_windows AS window
+                WHERE window.id = action.window_id AND window.revision = action.window_revision
+                    AND window.staged_at IS NOT NULL)
+            AND (previous_shift_id IS NULL OR EXISTS (
+                SELECT 1 FROM coverage_shifts WHERE id = action.previous_shift_id AND starts_at > ?))
+            AND (next_shift_id IS NULL OR EXISTS (
+                SELECT 1 FROM coverage_shifts WHERE id = action.next_shift_id AND starts_at > ?))
+            AND NOT EXISTS (
+                SELECT 1 FROM coverage_edit_actions AS pending
+                JOIN coverage_shifts AS original ON original.id = pending.previous_shift_id
+                JOIN coverage_shifts AS proposed ON proposed.id = action.next_shift_id
+                WHERE pending.window_id = action.window_id AND pending.window_revision = action.window_revision
+                    AND pending.id <> action.id AND pending.confirmed_at IS NULL
+                    AND original.starts_at < proposed.ends_at AND original.ends_at > proposed.starts_at
+            )
+        RETURNING next_shift_id
+    `);
+  const noteAttempt = db.prepare("UPDATE coverage_shifts SET attempted_at = ? WHERE id = ?");
+  const rejectAttempt = db.prepare(`
+        UPDATE coverage_shifts SET attempted_at = NULL, rejected_at = ?
+        WHERE id = ? AND acknowledged = 0 AND native_task_id IS NULL
+    `);
+  const releaseArm = db.prepare(`
+        UPDATE coverage_edit_actions SET attempted_at = NULL WHERE id = ? AND confirmed_at IS NULL
+    `);
+  const readAction = db.prepare(`
+        SELECT action.kind, action.attempted_at, action.confirmed_at, action.next_shift_id, action.disable_result,
+            previous.native_task_id AS previous_task, next.starts_at,
+            next.native_task_id, next.acknowledged_task_id, next.acknowledged
+        FROM coverage_edit_actions AS action
+        JOIN coverage_windows AS window ON window.id = action.window_id AND window.revision = action.window_revision
+        LEFT JOIN coverage_shifts AS previous ON previous.id = action.previous_shift_id
+        LEFT JOIN coverage_shifts AS next ON next.id = action.next_shift_id
+        WHERE action.id = ? AND action.window_id = ? AND action.window_revision = ?
+            AND window.staged_at IS NOT NULL
+    `);
+  const saveReceipt = db.prepare(`
+        UPDATE coverage_shifts SET native_task_id = ?, next_run_at = ?, last_scheduled_for = ? WHERE id = ?
+    `);
+  const confirmAction = db.prepare(`
+        UPDATE coverage_edit_actions SET confirmed_at = max(?, coalesce(attempted_at, 0)) WHERE id = ?
+    `);
+  const confirmDisable = db.prepare(`
+        UPDATE coverage_edit_actions
+        SET confirmed_at = max(?, coalesce(attempted_at, 0)), disable_result = ? WHERE id = ?
+    `);
+  const recordRemoved = db.prepare(`
+        UPDATE coverage_shifts AS shift
+        SET disabled_at = CASE WHEN action.disable_result = 'disabled' THEN action.confirmed_at END,
+            missed_at = CASE WHEN action.disable_result = 'missed' THEN max(shift.starts_at, action.confirmed_at) END
+        FROM coverage_edit_actions AS action
+        WHERE action.window_id = ? AND action.window_revision = ?
+            AND action.previous_shift_id = shift.id AND action.disable_result IS NOT NULL
+    `);
+  const outstanding = db.prepare(`
+        SELECT 1 FROM coverage_edit_actions WHERE window_id = ? AND window_revision = ? AND confirmed_at IS NULL LIMIT 1
+    `);
+  const retainedActive = db.prepare(`
+        SELECT shift.id, shift.starts_at, shift.ends_at, shift.effective_ends_at, shift.attempted_at, shift.native_task_id
+        FROM coverage_retained_shifts AS history JOIN coverage_shifts AS shift ON shift.id = history.shift_id
+        WHERE history.window_id = ? AND history.window_revision = ? AND shift.effective_ends_at > ?
+    `);
+  const retainStarted = db.prepare(`
+        INSERT INTO coverage_retained_shifts (window_id, window_revision, shift_id)
+        SELECT membership.window_id, ?, shift.id
+        FROM coverage_revision_shifts AS membership JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+        WHERE membership.window_id = ? AND membership.window_revision = ?
+            AND shift.starts_at <= ? AND shift.attempted_at IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM coverage_edit_actions
+                WHERE window_id = membership.window_id AND window_revision = ?
+                    AND previous_shift_id = shift.id
+            )
+    `);
+  const dropStartedCopies = db.prepare(`
+        DELETE FROM coverage_shifts AS copy WHERE window_id = ? AND window_revision = ?
+            AND EXISTS (
+                SELECT 1 FROM coverage_retained_shifts AS history
+                JOIN coverage_shifts AS shift ON shift.id = history.shift_id
+                WHERE history.window_id = copy.window_id AND history.window_revision = copy.window_revision
+                    AND shift.native_task_id = copy.native_task_id AND shift.starts_at = copy.starts_at
+            )
+    `);
+  const retainedOverlap = db.prepare(`
+        SELECT 1 FROM coverage_revision_shifts AS membership
+        JOIN coverage_shifts AS original ON original.id = membership.shift_id
+        JOIN coverage_revision_shifts AS other ON other.window_id = membership.window_id
+            AND other.window_revision = membership.window_revision AND other.shift_id > membership.shift_id
+        JOIN coverage_shifts AS proposed ON proposed.id = other.shift_id
+        WHERE membership.window_id = ? AND membership.window_revision = ?
+            AND original.native_task_id IS NOT NULL AND proposed.native_task_id IS NOT NULL
+            AND original.disabled_at IS NULL AND original.missed_at IS NULL
+            AND proposed.disabled_at IS NULL AND proposed.missed_at IS NULL
+            AND original.starts_at < proposed.effective_ends_at AND original.effective_ends_at > proposed.starts_at
+        LIMIT 1
+    `);
+  const supersede = db.prepare(`
+        UPDATE coverage_windows SET superseded_at = ? WHERE id = ? AND revision = ?
+    `);
+  const publish = db.prepare(`
+        UPDATE coverage_windows SET staged_at = NULL WHERE id = ? AND revision = ? AND staged_at IS NOT NULL
+    `);
+  const latest = db.prepare(
+    "SELECT max(revision) AS revision FROM coverage_windows WHERE id = ?"
+  );
+  const writtenAction = db.prepare(`
+        SELECT 1 FROM coverage_edit_actions
+        WHERE window_id = ? AND window_revision = ? AND (attempted_at IS NOT NULL OR confirmed_at IS NOT NULL)
+        LIMIT 1
+    `);
+  const discard = db.prepare(`
+        UPDATE coverage_windows SET superseded_at = ?, staged_at = NULL
+        WHERE id = ? AND revision = ? AND staged_at IS NOT NULL
+    `);
+  const bumpRevision = db.prepare(
     "UPDATE app_state SET coverage_revision = coverage_revision + 1 WHERE id = 1"
   );
-  const hasActiveOrImminentShift = prepareBlockingCoverageShift(db);
-  function target(window, shift) {
-    if (!Number.isSafeInteger(shift) || shift < 1)
-      throw new TaskBoardError("A valid coverage shift ID is required.");
-    const row = read.get({ window, shift });
-    if (!row) throw new TaskBoardError("Coverage shift not found.", 404);
-    return row;
-  }
-  function activeAt(shift, stamp) {
-    return shift.active && shift.starts_at <= stamp && stamp < shift.ends_at;
-  }
   return {
-    windDownControl(window, allowWindDown) {
-      const saved = control.get({ window, now: now() });
-      if (!saved) return null;
-      const eligible = allowWindDown && Boolean(saved.active && saved.has_lead);
+    getCoverageEdit(id) {
+      const row = draft.get(id);
+      if (!row) return null;
+      const { request_fields: _request, date_range, ...window } = row;
       return {
-        ...receipt(saved),
-        starts_at: saved.starts_at,
-        active: Boolean(saved.active),
-        can_request: eligible && saved.delivery === null,
-        can_cancel: eligible
+        id,
+        ...window,
+        date_range: Boolean(date_range),
+        actions: actions.all(id, row.revision)
       };
     },
-    readWindDown(window, shift) {
-      return receipt(target(window, shift));
+    getCoverageEditShift(id, shiftId) {
+      const row = editShift.get(shiftId, id);
+      if (!row) throw new TaskBoardError("The edit shift was not found.", 404);
+      return row;
     },
-    reserveWindDown(window, shift, revision, cancelWindow = false) {
-      if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1)
-        throw new TaskBoardError("A coverage revision is required.");
+    claimCoverageEditAction(id, revision, actionId) {
       return write(() => {
-        const current = target(window, shift);
-        const reserveCancel = cancelWindow && current.cancelling_shift_id !== shift;
-        if (current.requested_at !== null && !reserveCancel)
-          return { receipt: receipt(current), send: null };
-        if (current.revision !== revision)
+        const stamp = now();
+        const cutoff = stamp + LAUNCHER_LEAD_TIME_MS;
+        const claimed = claimAction.get(stamp, actionId, id, revision, cutoff, cutoff);
+        if (!claimed) return false;
+        if (claimed.next_shift_id !== null) noteAttempt.run(stamp, claimed.next_shift_id);
+        bumpRevision.run();
+        return true;
+      });
+    },
+    rejectCoverageEditArm(id, revision, actionId) {
+      return write(() => {
+        const action = readAction.get(actionId, id, revision);
+        if (action?.kind !== "arm" || action.attempted_at === null || action.confirmed_at !== null || action.next_shift_id === null)
+          return false;
+        if (!rejectAttempt.run(now(), action.next_shift_id).changes) return false;
+        releaseArm.run(actionId);
+        bumpRevision.run();
+        return true;
+      });
+    },
+    discardCoverageEdit(id, revision) {
+      return write(() => {
+        const pending = draft.get(id);
+        if (!pending) return false;
+        if (pending.revision !== revision)
+          throw new TaskBoardError(
+            "Coverage settings changed. Check the latest edit.",
+            409
+          );
+        if (writtenAction.get(id, revision))
+          throw new TaskBoardError(
+            "This edit has native changes that still need confirmation.",
+            409
+          );
+        discard.run(now(), id, revision);
+        bumpRevision.run();
+        return true;
+      });
+    },
+    confirmCoverageEditLauncher(id, revision, actionId, { taskId, nextRunAt, lastScheduledFor = null }) {
+      return write(() => {
+        const saved = readAction.get(actionId, id, revision);
+        if (!saved || saved.next_shift_id === null || saved.attempted_at === null || !taskId || nextRunAt !== null && lastScheduledFor !== null || (nextRunAt ?? lastScheduledFor) !== saved.starts_at || saved.kind === "move" && saved.previous_task !== taskId || saved.acknowledged === 1 && saved.acknowledged_task_id !== taskId || saved.native_task_id !== null && saved.native_task_id !== taskId)
+          throw new TaskBoardError(
+            "The native receipt does not match the pending edit.",
+            409
+          );
+        if (saved.confirmed_at !== null) return false;
+        saveReceipt.run(taskId, nextRunAt, lastScheduledFor, saved.next_shift_id);
+        confirmAction.run(now(), actionId);
+        bumpRevision.run();
+        return true;
+      });
+    },
+    confirmCoverageEditDisable(id, revision, actionId, taskId, result) {
+      return write(() => {
+        const saved = readAction.get(actionId, id, revision);
+        if (saved?.kind !== "disable" || saved.previous_task !== taskId || saved.disable_result !== null && saved.disable_result !== result)
+          throw new TaskBoardError(
+            "The native disable does not match the pending edit.",
+            409
+          );
+        if (saved.confirmed_at !== null) return false;
+        confirmDisable.run(now(), result, actionId);
+        bumpRevision.run();
+        return true;
+      });
+    },
+    reserveCoverageEdit(id, expectedRevision, input) {
+      const expected = requirePositiveInt(
+        expectedRevision,
+        "A coverage revision is required."
+      );
+      if (input.starts_now === true)
+        throw new TaskBoardError("Choose a scheduled start when editing coverage.");
+      const requestFields = serializeCoverageFields(input);
+      return write(() => {
+        const saved = readCoverage(id);
+        const time = now();
+        if (saved.revision !== expected)
           throw new TaskBoardError(
             "Coverage settings changed. Check the latest window.",
             409
           );
-        const stamp = now();
-        if (reserveCancel && current.window_ends_at <= stamp)
-          throw new TaskBoardError("This coverage window has already ended.", 409);
-        const endedByRequest = reserveCancel && current.active && current.delivery === "accepted";
-        if (endedByRequest && hasActiveOrImminentShift.get(
-          window,
-          revision,
-          stamp + LAUNCHER_LEAD_TIME_MS,
-          stamp
-        ))
+        const pending = draft.get(id);
+        if (pending) {
+          if (pending.request_fields === requestFields) return pending.revision;
           throw new TaskBoardError(
-            "Another shift is active or about to start. Check the latest window.",
+            "Check the pending edit before changing these settings.",
             409
           );
-        if (!endedByRequest && !activeAt(current, stamp))
-          throw new TaskBoardError("Only an active confirmed shift can wind down.", 409);
-        if (!current.session_id)
-          throw new TaskBoardError("The current shift has no verified Lead.", 409);
-        if (reserveCancel) {
-          if (current.has_edit)
-            throw new TaskBoardError(
-              "Check the pending edit before cancelling coverage.",
-              409
-            );
-          if (!endedByRequest && hasActiveOrImminentShift.get(
-            window,
-            revision,
-            current.ends_at + LAUNCHER_LEAD_TIME_MS,
-            current.ends_at
-          ))
-            throw new TaskBoardError(
-              "The next shift starts too close to cutoff. End this shift before cancelling the window.",
-              409
-            );
-          reserveCancellation.run(stamp, shift, window, current.revision);
-          bump.run();
         }
-        if (current.requested_at !== null) return { receipt: receipt(current), send: null };
-        reserve.run(stamp, shift);
-        bump.run();
-        return {
-          receipt: receipt(target(window, shift)),
-          send: {
-            sessionId: current.session_id,
-            projectId: current.project_id,
-            requestedAt: stamp
-          }
-        };
+        const { project_id, model, prompt_digest } = saved;
+        if (project_id !== CHATS_DESTINATION || saved.cancellation_requested_at !== null || saved.effective_ends_at <= time)
+          throw new TaskBoardError("This coverage window is no longer editable.", 409);
+        const { first_shift: _first, ...updated } = planCoverage(input, time);
+        if (overlap.get({ id, ends: updated.ends_at, starts: updated.starts_at }))
+          throw new TaskBoardError(
+            "A coverage window is already reserved for this time.",
+            409
+          );
+        const requested = collectCoverageShifts(updated);
+        const history = retainedActive.all(
+          id,
+          expected,
+          time
+        );
+        const plan = planFutureLaunchers([...saved.shifts, ...history], requested, time);
+        const revision = latest.get(id)?.revision + 1;
+        stageWindow.run({
+          ...updated,
+          date_range: Number(updated.date_range),
+          id,
+          revision,
+          request_fields: requestFields,
+          project_id,
+          model,
+          prompt_digest,
+          staged_at: time
+        });
+        for (const [index, { shift, prior, action }] of plan.shifts.entries()) {
+          const occurrence = index + 1;
+          const receipt2 = action === "keep" ? prior : void 0;
+          const next = stageShift.get({
+            ...shift,
+            id,
+            revision,
+            occurrence,
+            launcher_name: action === "arm" ? coverageLauncherName(id, revision, occurrence) : prior.launcher_name,
+            attempted_at: receipt2?.attempted_at ?? null,
+            acknowledged: receipt2?.acknowledged ?? 0,
+            acknowledged_task_id: receipt2?.acknowledged_task_id ?? null,
+            native_task_id: receipt2?.native_task_id ?? null,
+            next_run_at: receipt2?.next_run_at ?? null,
+            last_scheduled_for: receipt2?.last_scheduled_for ?? null
+          });
+          if (action !== "keep")
+            stageAction.run(
+              id,
+              revision,
+              action,
+              action === "move" ? prior.id : null,
+              next?.id ?? null
+            );
+        }
+        for (const shift of plan.disable)
+          stageAction.run(id, revision, "disable", shift.id, null);
+        bumpRevision.run();
+        return revision;
       });
     },
-    assertWindDownActive(window, shift, requestedAt) {
-      const current = target(window, shift);
-      if (!activeAt(current, now()) || current.requested_at !== requestedAt || current.delivery !== "unconfirmed")
-        throw new TaskBoardError("The shift is no longer eligible for wind-down.", 409);
-    },
-    finishWindDown(window, shift, requestedAt, delivery) {
+    publishCoverageEdit(id, revision) {
       return write(() => {
-        if (delivery !== "unconfirmed" && settle.run(delivery, shift, requestedAt).changes)
-          bump.run();
-        return receipt(target(window, shift));
+        const saved = readCoverage(id);
+        if (saved.revision === revision) return false;
+        if (draft.get(id)?.revision !== revision || saved.revision >= revision)
+          throw new TaskBoardError(
+            "Coverage settings changed. Check the latest edit.",
+            409
+          );
+        if (outstanding.get(id, revision))
+          throw new TaskBoardError(
+            "Some native edit actions are still unconfirmed.",
+            409
+          );
+        const stamp = now();
+        retainStarted.run(revision, id, saved.revision, stamp, revision);
+        dropStartedCopies.run(id, revision);
+        if (retainedOverlap.get(id, revision))
+          throw new TaskBoardError("The edit would overlap a retained shift.", 409);
+        recordRemoved.run(id, revision);
+        supersede.run(stamp, id, saved.revision);
+        publish.run(id, revision);
+        bumpRevision.run();
+        return true;
       });
     }
   };
@@ -3387,16 +3093,13 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const writeCoverage = (operation) => transact(database, "BEGIN IMMEDIATE", operation);
   const nowMilliseconds = () => now().getTime();
   const coverage = prepareCoverageStore(database, writeCoverage, nowMilliseconds);
-  const cancellation = prepareCoverageCancellation(database, writeCoverage, nowMilliseconds);
   const coverageEdits = prepareCoverageEdits(
     database,
     writeCoverage,
     nowMilliseconds,
     coverage.getCoverage
   );
-  const coverageLeads = prepareCoverageLeads(database, writeCoverage, nowMilliseconds);
   const coverageFleet = prepareCoverageFleet(database, writeCoverage, nowMilliseconds);
-  const coverageWindDown = prepareCoverageWindDown(database, writeCoverage, nowMilliseconds);
   const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -3593,14 +3296,11 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   }
   return {
     ...coverage,
-    ...cancellation,
     ...coverageEdits,
-    ...coverageLeads,
     ...coverageFleet,
-    ...coverageWindDown,
     fleetSnapshot: () => transact(database, "BEGIN", coverageFleet.fleetSnapshot),
     coverageDisplay: () => transact(database, "BEGIN", coverage.coverageDisplay),
-    pendingCoverage: (allowWrites) => transact(database, "BEGIN", () => coverage.pendingCoverage(allowWrites)),
+    pendingCoverage: () => transact(database, "BEGIN", () => coverage.pendingCoverage()),
     onCallSnapshot(input = {}) {
       return transact(database, "BEGIN", () => reports.snapshot(input));
     },
@@ -3888,8 +3588,8 @@ function respond(response, status, data) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   response.end(JSON.stringify(data));
 }
-function reportingSession(request2) {
-  const caller = request2.headers["x-reporting-session"];
+function reportingSession(request) {
+  const caller = request.headers["x-reporting-session"];
   if (typeof caller !== "string" || !/^ses_[a-z0-9_-]{1,120}$/i.test(caller)) {
     throw new TaskBoardError("A known agent chat is required.", 403);
   }
@@ -3908,21 +3608,21 @@ function permittedReportChanges(changes) {
   const { title, body_md, bucket, report_status, priority_rank, sources } = changes;
   return { title, body_md, bucket, report_status, priority_rank, sources };
 }
-function managedCoverage(board, id, allowWrites, allowWindDown) {
+function managedCoverage(board, id) {
   const window = board.getCoverage(id);
   return {
-    ...coverageSnapshot(window, allowWrites),
+    ...coverageSnapshot(window),
     waiting_for_wind_down: board.cancellationAwaitingWindDown(id, window.revision),
-    wind_down: board.windDownControl(id, allowWindDown)
+    wind_down: board.windDownControl(id)
   };
 }
-async function readTicket(request2) {
+async function readTicket(request) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of request2.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
     if (size > MAX_BODY_BYTES) {
-      request2.resume();
+      request.resume();
       throw new TaskBoardError("The request is too large.");
     }
     chunks.push(chunk);
@@ -3938,11 +3638,7 @@ async function readTicket(request2) {
   }
   return data;
 }
-function createBoardServer(board, token, directory, reportingToken, {
-  allowCoverageWrites = false,
-  allowWindDown = false,
-  verifyLead
-} = {}) {
+function createBoardServer(board, token, directory, reportingToken, { verifyLead } = {}) {
   if (!token) {
     throw new Error("A service bearer token is required.");
   }
@@ -3950,8 +3646,8 @@ function createBoardServer(board, token, directory, reportingToken, {
   const expected = Buffer.from(`Bearer ${token}`);
   const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : void 0;
   const instanceId = randomUUID3();
-  return createServer({ requestTimeout: 15e3 }, async (request2, response) => {
-    const provided = Buffer.from(request2.headers.authorization ?? "");
+  return createServer({ requestTimeout: 15e3 }, async (request, response) => {
+    const provided = Buffer.from(request.headers.authorization ?? "");
     const matches = (bearer) => provided.length === bearer.length && timingSafeEqual(provided, bearer);
     const agent = reporting !== void 0 && matches(reporting);
     if (!agent && !matches(expected)) {
@@ -3959,7 +3655,7 @@ function createBoardServer(board, token, directory, reportingToken, {
       return;
     }
     try {
-      const target = request2.url;
+      const target = request.url;
       if (!target?.startsWith("/") || target.startsWith("//")) {
         throw new TaskBoardError("The request path is invalid.");
       }
@@ -3989,17 +3685,17 @@ function createBoardServer(board, token, directory, reportingToken, {
       const coverageEditFinalize = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/finalize$/.exec(path);
       const coverageEditAction = /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
       const coverageDisable = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
-      if (request2.method === "POST" && path === "/agent/coverage/register-lead") {
-        const caller = reportingSession(request2);
-        if (!directory || !isAbsolute2(directory))
+      if (request.method === "POST" && path === "/agent/coverage/register-lead") {
+        const caller = reportingSession(request);
+        if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
-        const { shift_id } = await readTicket(request2);
+        const { shift_id } = await readTicket(request);
         respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
-      } else if (request2.method === "POST" && path === "/agent/coverage/render-prompts") {
-        const caller = reportingSession(request2);
-        if (!directory || !isAbsolute2(directory))
+      } else if (request.method === "POST" && path === "/agent/coverage/render-prompts") {
+        const caller = reportingSession(request);
+        if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("On-Call prompts are available in Desktop.", 503);
-        const { shift_id } = await readTicket(request2);
+        const { shift_id } = await readTicket(request);
         const shift = board.leadCandidate(shift_id, caller);
         if (shift.lead_session_id !== caller)
           throw new TaskBoardError("Only the registered Lead can render prompts.", 403);
@@ -4009,96 +3705,79 @@ function createBoardServer(board, token, directory, reportingToken, {
         if (!prepared)
           throw new TaskBoardError("No On-Call prompt templates are configured.", 503);
         respond(response, 200, prepared);
-      } else if (request2.method === "POST" && path === "/agent/attach-chat") {
-        const caller = reportingSession(request2);
-        const { cpk } = await readTicket(request2);
+      } else if (request.method === "POST" && path === "/agent/attach-chat") {
+        const caller = reportingSession(request);
+        const { cpk } = await readTicket(request);
         respond(response, 200, board.attachAgentChat(cpk, caller));
-      } else if (request2.method === "POST" && path.startsWith("/agent/fleet/")) {
-        const caller = reportingSession(request2);
-        const input = await readTicket(request2);
+      } else if (request.method === "POST" && path.startsWith("/agent/fleet/")) {
+        const caller = reportingSession(request);
+        const input = await readTicket(request);
         respond(
           response,
           200,
           applyFleetAction(board, path.slice("/agent/fleet/".length), caller, input)
         );
-      } else if (request2.method === "POST" && path === "/agent/reports") {
-        const caller = reportingSession(request2);
+      } else if (request.method === "POST" && path === "/agent/reports") {
+        const caller = reportingSession(request);
         respond(
           response,
           201,
-          publishedTicket(board.createReport(await readTicket(request2), caller))
+          publishedTicket(board.createReport(await readTicket(request), caller))
         );
-      } else if (request2.method === "GET" && agentTicket) {
-        reportingSession(request2);
+      } else if (request.method === "GET" && agentTicket) {
+        reportingSession(request);
         respond(
           response,
           200,
           publishedTicket(board.getReportingTicket(decodeURIComponent(agentTicket[1])))
         );
-      } else if (request2.method === "POST" && agentComments) {
-        const caller = reportingSession(request2);
+      } else if (request.method === "POST" && agentComments) {
+        const caller = reportingSession(request);
         const comment = board.draftComment(
           decodeURIComponent(agentComments[1]),
           caller,
-          await readTicket(request2),
+          await readTicket(request),
           "on_call"
         );
         respond(response, 200, {
           comment_id: comment.id,
           pending: comment.pending_token !== null
         });
-      } else if (request2.method === "PATCH" && agentReport) {
-        const caller = reportingSession(request2);
-        const { expected_detail_revision, changes } = await readTicket(request2);
+      } else if (request.method === "PATCH" && agentReport) {
+        const caller = reportingSession(request);
+        const { expected_detail_revision, changes } = await readTicket(request);
         const updated = board.updateReport(
           decodeURIComponent(agentReport[1]),
           { ...permittedReportChanges(changes), expected_detail_revision },
           caller
         );
         respond(response, 200, publishedTicket(updated));
-      } else if (request2.method === "GET" && path === "/health") {
+      } else if (request.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true, instance_id: instanceId });
-      } else if (request2.method === "GET" && path === "/on-call/workers") {
+      } else if (request.method === "GET" && path === "/on-call/workers") {
         respond(response, 200, board.fleetSnapshot());
-      } else if (request2.method === "GET" && path === "/coverage/native") {
-        if (!directory || !isAbsolute2(directory))
+      } else if (request.method === "GET" && path === "/coverage/native") {
+        if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
-        respond(response, 200, await desktopSchedulerStatus(directory, instanceId));
-      } else if (request2.method === "POST" && path === "/coverage/preview") {
-        respond(response, 200, planCoverage(await readTicket(request2), Date.now()));
-      } else if (coverageEdit && request2.method === "GET") {
+        respond(response, 200, await desktopSchedulerStatus(directory));
+      } else if (request.method === "POST" && path === "/coverage/preview") {
+        respond(response, 200, planCoverage(await readTicket(request), Date.now()));
+      } else if (coverageEdit && request.method === "GET") {
+        respond(response, 200, coverageEditSnapshot(board, coverageEdit[1]));
+      } else if (coverageEdit && request.method === "POST") {
         respond(
           response,
           200,
-          coverageEditSnapshot(board, coverageEdit[1], allowCoverageWrites)
+          reserveCoverageEdit(board, coverageEdit[1], await readTicket(request))
         );
-      } else if (coverageEdit && request2.method === "POST") {
-        respond(
-          response,
-          200,
-          reserveCoverageEdit(
-            board,
-            coverageEdit[1],
-            await readTicket(request2),
-            allowCoverageWrites
-          )
-        );
-      } else if (coverageEditDiscard && request2.method === "POST") {
+      } else if (coverageEditDiscard && request.method === "POST") {
         board.discardCoverageEdit(coverageEditDiscard[1], Number(coverageEditDiscard[2]));
-        respond(
-          response,
-          200,
-          coverageEditSnapshot(board, coverageEditDiscard[1], allowCoverageWrites)
-        );
-      } else if (coverageEditFinalize && request2.method === "POST") {
+        respond(response, 200, coverageEditSnapshot(board, coverageEditDiscard[1]));
+      } else if (coverageEditFinalize && request.method === "POST") {
         board.publishCoverageEdit(coverageEditFinalize[1], Number(coverageEditFinalize[2]));
-        respond(
-          response,
-          200,
-          coverageEditSnapshot(board, coverageEditFinalize[1], allowCoverageWrites)
-        );
-      } else if (coverageEditAction && request2.method === "POST") {
-        if (!directory || !isAbsolute2(directory))
+        respond(response, 200, coverageEditSnapshot(board, coverageEditFinalize[1]));
+      } else if (coverageEditAction && request.method === "POST") {
+        if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(
           response,
@@ -4106,48 +3785,41 @@ function createBoardServer(board, token, directory, reportingToken, {
           await applyCoverageEditAction(
             board,
             directory,
-            instanceId,
             coverageEditAction[1],
             Number(coverageEditAction[2]),
-            Number(coverageEditAction[3]),
-            allowCoverageWrites
+            Number(coverageEditAction[3])
           )
         );
-      } else if (request2.method === "GET" && windDown) {
+      } else if (request.method === "GET" && windDown) {
         respond(response, 200, board.readWindDown(windDown[1], Number(windDown[2])));
-      } else if (request2.method === "POST" && windDown) {
-        if (!allowWindDown || !directory || !isAbsolute2(directory))
-          throw new TaskBoardError("Wind-down is unavailable in this preview.", 503);
-        const { expected_revision } = await readTicket(request2);
+      } else if (request.method === "POST" && windDown) {
+        if (!directory || !isAbsolute(directory))
+          throw new TaskBoardError("Coverage is available in Desktop.", 503);
+        const { expected_revision } = await readTicket(request);
         respond(
           response,
           200,
           await endCoverageShift(
             board,
             directory,
-            instanceId,
             windDown[1],
             Number(windDown[2]),
             expected_revision
           )
         );
-      } else if (request2.method === "POST" && coverageCancel) {
-        const { expected_revision, active_shift_id } = await readTicket(request2);
+      } else if (request.method === "POST" && coverageCancel) {
+        const { expected_revision, active_shift_id } = await readTicket(request);
         const id = coverageCancel[1];
         if (active_shift_id !== void 0) {
           if (typeof active_shift_id !== "number")
             throw new TaskBoardError("A valid coverage shift ID is required.");
-          if (!allowCoverageWrites || !allowWindDown || !directory || !isAbsolute2(directory))
-            throw new TaskBoardError(
-              "Active cancellation is unavailable in this preview.",
-              503
-            );
+          if (!directory || !isAbsolute(directory))
+            throw new TaskBoardError("Coverage is available in Desktop.", 503);
           if (board.getCoverage(id).project_id !== CHATS_DESTINATION)
             throw new TaskBoardError("This coverage is not in Desktop Chats.", 409);
           await endCoverageShift(
             board,
             directory,
-            instanceId,
             id,
             active_shift_id,
             expected_revision,
@@ -4155,17 +3827,13 @@ function createBoardServer(board, token, directory, reportingToken, {
           );
           const saved = board.getCoverage(id);
           if (!board.cancellationAwaitingWindDown(id, saved.revision))
-            cancelCoverage(board, id, expected_revision, allowCoverageWrites);
+            cancelCoverage(board, id, expected_revision);
         } else {
-          cancelCoverage(board, id, expected_revision, allowCoverageWrites);
+          cancelCoverage(board, id, expected_revision);
         }
-        respond(
-          response,
-          200,
-          managedCoverage(board, id, allowCoverageWrites, allowWindDown)
-        );
-      } else if (request2.method === "POST" && coverageDisable) {
-        if (!directory || !isAbsolute2(directory))
+        respond(response, 200, managedCoverage(board, id));
+      } else if (request.method === "POST" && coverageDisable) {
+        if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(
           response,
@@ -4173,14 +3841,12 @@ function createBoardServer(board, token, directory, reportingToken, {
           await disableCoverageShift(
             board,
             directory,
-            instanceId,
             coverageDisable[1],
-            Number(coverageDisable[2]),
-            allowCoverageWrites
+            Number(coverageDisable[2])
           )
         );
-      } else if (request2.method === "POST" && (path === "/coverage" || coverageShift)) {
-        if (!directory || !isAbsolute2(directory))
+      } else if (request.method === "POST" && (path === "/coverage" || coverageShift)) {
+        if (!directory || !isAbsolute(directory))
           throw new TaskBoardError("Coverage is available in Desktop.", 503);
         respond(
           response,
@@ -4188,35 +3854,24 @@ function createBoardServer(board, token, directory, reportingToken, {
           coverageShift ? await armCoverageShift(
             board,
             directory,
-            instanceId,
             coverageShift[1],
-            Number(coverageShift[2]),
-            allowCoverageWrites
-          ) : await reserveCoverage(
-            board,
-            directory,
-            await readTicket(request2),
-            allowCoverageWrites
-          )
+            Number(coverageShift[2])
+          ) : await reserveCoverage(board, directory, await readTicket(request))
         );
-      } else if (request2.method === "GET" && path === "/coverage/current") {
+      } else if (request.method === "GET" && path === "/coverage/current") {
         respond(response, 200, board.coverageDisplay());
-      } else if (request2.method === "GET" && path === "/coverage/pending") {
-        const { window, previous, cancellations, edits } = board.pendingCoverage(allowCoverageWrites);
+      } else if (request.method === "GET" && path === "/coverage/pending") {
+        const { window, previous, cancellations, edits } = board.pendingCoverage();
         respond(response, 200, {
-          window: window ? coverageSnapshot(window, allowCoverageWrites) : null,
+          window: window ? coverageSnapshot(window) : null,
           previous,
           cancellations,
           edits,
-          can_schedule: allowCoverageWrites
+          can_schedule: true
         });
-      } else if (request2.method === "GET" && coverage) {
-        respond(
-          response,
-          200,
-          managedCoverage(board, coverage[1], allowCoverageWrites, allowWindDown)
-        );
-      } else if (request2.method === "GET" && path === "/on-call-board") {
+      } else if (request.method === "GET" && coverage) {
+        respond(response, 200, managedCoverage(board, coverage[1]));
+      } else if (request.method === "GET" && path === "/on-call-board") {
         const limit = url.searchParams.get("limit");
         respond(
           response,
@@ -4227,27 +3882,27 @@ function createBoardServer(board, token, directory, reportingToken, {
             limit: limit === null ? void 0 : Number(limit)
           })
         );
-      } else if (request2.method === "POST" && path === "/on-call/reports") {
-        respond(response, 201, board.createReport(await readTicket(request2)));
-      } else if (request2.method === "POST" && reportComments) {
+      } else if (request.method === "POST" && path === "/on-call/reports") {
+        respond(response, 201, board.createReport(await readTicket(request)));
+      } else if (request.method === "POST" && reportComments) {
         respond(
           response,
           200,
           board.commentAction(
             decodeURIComponent(reportComments[1]),
-            await readTicket(request2),
+            await readTicket(request),
             "on_call"
           )
         );
-      } else if (request2.method === "GET" && report) {
+      } else if (request.method === "GET" && report) {
         respond(response, 200, board.getReport(decodeURIComponent(report[1])));
-      } else if (request2.method === "PATCH" && report) {
+      } else if (request.method === "PATCH" && report) {
         respond(
           response,
           200,
-          board.updateReport(decodeURIComponent(report[1]), await readTicket(request2))
+          board.updateReport(decodeURIComponent(report[1]), await readTicket(request))
         );
-      } else if (request2.method === "GET" && path === "/task-board") {
+      } else if (request.method === "GET" && path === "/task-board") {
         const selected = url.searchParams.get("sprint_id");
         const tag = url.searchParams.get("tag_id");
         const priority = url.searchParams.get("priority_rank");
@@ -4260,32 +3915,32 @@ function createBoardServer(board, token, directory, reportingToken, {
             priority_rank: priority === null ? void 0 : Number(priority)
           })
         );
-      } else if (request2.method === "POST" && path === "/tickets") {
-        respond(response, 201, board.createTicket(await readTicket(request2)));
-      } else if (request2.method === "POST" && comments) {
+      } else if (request.method === "POST" && path === "/tickets") {
+        respond(response, 201, board.createTicket(await readTicket(request)));
+      } else if (request.method === "POST" && comments) {
         respond(
           response,
           200,
-          board.commentAction(decodeURIComponent(comments[1]), await readTicket(request2))
+          board.commentAction(decodeURIComponent(comments[1]), await readTicket(request))
         );
-      } else if (request2.method === "GET" && ticket) {
+      } else if (request.method === "GET" && ticket) {
         respond(response, 200, board.getTicket(decodeURIComponent(ticket[1])));
-      } else if (request2.method === "PATCH" && ticket) {
+      } else if (request.method === "PATCH" && ticket) {
         respond(
           response,
           200,
-          board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request2))
+          board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request))
         );
-      } else if (request2.method === "PATCH" && lane) {
-        const { name } = await readTicket(request2);
+      } else if (request.method === "PATCH" && lane) {
+        const { name } = await readTicket(request);
         respond(response, 200, board.renameLane(decodeURIComponent(lane[1]), name));
-      } else if (request2.method === "POST" && path === "/sprints") {
-        respond(response, 201, board.createSprint(await readTicket(request2)));
-      } else if (request2.method === "PATCH" && sprint) {
+      } else if (request.method === "POST" && path === "/sprints") {
+        respond(response, 201, board.createSprint(await readTicket(request)));
+      } else if (request.method === "PATCH" && sprint) {
         respond(
           response,
           200,
-          board.updateSprint(Number(sprint[1]), await readTicket(request2))
+          board.updateSprint(Number(sprint[1]), await readTicket(request))
         );
       } else {
         respond(response, 404, { error: "Not found" });
@@ -4307,10 +3962,7 @@ function startBoardService(directory, port, token) {
   refreshPrompts(directory);
   const reportingToken = randomBytes(32).toString("hex");
   const file = reportingFile(directory);
-  const server = createBoardServer(board, token, directory, reportingToken, {
-    allowCoverageWrites: true,
-    allowWindDown: true
-  });
+  const server = createBoardServer(board, token, directory, reportingToken);
   server.once("close", () => board.close());
   server.listen(port, "127.0.0.1", () => {
     const address = server.address();
@@ -4333,7 +3985,7 @@ if (import.meta.main) {
   const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
   const directory = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
-  if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute2(directory) || !token) {
+  if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute(directory) || !token) {
     throw new Error("Start this extension from OpenChamber Desktop.");
   }
   process.umask(63);

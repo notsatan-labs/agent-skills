@@ -36,7 +36,7 @@ test('expired coverage starts tomorrow in the previous timezone and preserves it
 test('coverage history retains an explicit Date range even for one calendar day', (t) => {
     const board = openTaskBoard(':memory:', { now: () => new Date('2027-01-01T08:00Z') });
     t.after(() => board.close());
-    assert.equal(board.pendingCoverage(true).previous, null);
+    assert.equal(board.pendingCoverage().previous, null);
     const settings = {
         date_range: true,
         mode: 'continuous',
@@ -57,10 +57,10 @@ test('coverage history retains an explicit Date range even for one calendar day'
     } = board.reserveCoverage(id, settings, launcher);
     const singleDay = { ...settings, date_range: false };
     assert.throws(() => board.reserveCoverage(id, singleDay, launcher), { status: 409 });
-    assert.equal(board.pendingCoverage(true).previous, null);
+    assert.equal(board.pendingCoverage().previous, null);
     board.claimCoverageLauncher(shift.id);
     board.confirmCoverageLauncher(shift.id, { taskId: 'fixture', nextRunAt: shift.starts_at });
-    assert.deepEqual(board.pendingCoverage(true).previous, {
+    assert.deepEqual(board.pendingCoverage().previous, {
         ...settings,
         starts_at: Date.parse('2027-01-02T00:30Z'),
     });
@@ -69,7 +69,7 @@ test('coverage history retains an explicit Date range even for one calendar day'
     assert.throws(() => board.reserveCoverageEdit(id, 1, settings), { status: 409 });
     assert.equal(board.getCoverageEdit(id)?.date_range, false);
     assert.equal(board.publishCoverageEdit(id, revision), true);
-    const previous = board.pendingCoverage(true).previous;
+    const previous = board.pendingCoverage().previous;
     assert.equal(previous?.date_range, false);
     assert.deepEqual(newCoverageDraft(Date.parse('2027-01-01T08:00Z'), 'UTC', previous), {
         ...singleDay,

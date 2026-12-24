@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { FleetSnapshot, WorkerAutomation, WorkerCard } from '../contracts.ts';
+import { requirePositiveInt } from './coverage-store.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
 interface WorkerRecord extends Omit<WorkerCard, 'automations'> {
@@ -15,11 +16,8 @@ interface FleetState {
     timezone: string | null;
 }
 
-function fleetId(value: unknown) {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
-        throw new TaskBoardError('A valid shift or worker ID is required.');
-    return value;
-}
+const fleetId = (value: unknown) =>
+    requirePositiveInt(value, 'A valid shift or worker ID is required.');
 
 function workerText(value: unknown, minimum: number, maximum: number) {
     const text = typeof value === 'string' ? value.trim() : '';
@@ -45,8 +43,7 @@ export function prepareCoverageFleet(
     now: () => number,
 ) {
     const stack = db.prepare(`
-        SELECT cards_shift_id, fleet_revision, shift.starts_at,
-            coalesce(shift.retained_timezone, original.timezone) AS timezone
+        SELECT cards_shift_id, fleet_revision, shift.starts_at, original.timezone
         FROM app_state LEFT JOIN coverage_shifts AS shift ON shift.id = cards_shift_id
         LEFT JOIN coverage_windows AS original
             ON original.id = shift.window_id AND original.revision = shift.window_revision
@@ -319,4 +316,58 @@ export function prepareCoverageFleet(
             });
         },
     };
+}
+
+export function applyFleetAction(
+    fleet: ReturnType<typeof prepareCoverageFleet>,
+    action: string,
+    caller: string,
+    input: Record<string, unknown>,
+) {
+    const {
+        shift_id,
+        worker_id,
+        worker_session_id,
+        title,
+        summary,
+        status,
+        automation_id,
+        label,
+        detail,
+    } = input;
+    switch (action) {
+        case 'reset':
+            return { shift_id: fleet.resetFleetCards(caller, shift_id) };
+        case 'register-worker':
+            return {
+                worker_id: fleet.registerFleetWorker(caller, worker_session_id, title, shift_id),
+            };
+        case 'update-worker':
+            return {
+                worker_id: fleet.updateFleetWorker(caller, worker_id, { title, summary, status }),
+            };
+        case 'remove-worker':
+            return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
+        case 'register-automation':
+            return {
+                automation_id: fleet.registerFleetAutomation(
+                    caller,
+                    worker_id,
+                    automation_id,
+                    label,
+                ),
+            };
+        case 'report-automation':
+            return {
+                automation_id: fleet.reportFleetAutomation(
+                    caller,
+                    worker_id,
+                    automation_id,
+                    status,
+                    detail,
+                ),
+            };
+        default:
+            throw new TaskBoardError('Route not found.', 404);
+    }
 }

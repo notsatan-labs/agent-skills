@@ -267,9 +267,6 @@ CREATE TABLE coverage_shifts (
         ),
     launcher_name TEXT NOT NULL
         CHECK (length(launcher_name) BETWEEN 1 AND 80),
-    retained_mode TEXT
-        CHECK (retained_mode IS NULL OR retained_mode IN ('continuous', 'business_hours')),
-    retained_timezone TEXT,
     lead_session_id TEXT
         CHECK (lead_session_id IS NULL OR length(lead_session_id) BETWEEN 5 AND 124),
     lead_registered_at INTEGER
@@ -314,12 +311,8 @@ CREATE TABLE coverage_edit_actions (
     next_shift_id INTEGER REFERENCES coverage_shifts(id),
     attempted_at INTEGER CHECK (attempted_at IS NULL OR attempted_at >= 0),
     confirmed_at INTEGER CHECK (confirmed_at IS NULL OR confirmed_at >= coalesce(attempted_at, 0)),
-    skipped_at INTEGER CHECK (
-        skipped_at IS NULL OR (attempted_at IS NULL AND confirmed_at IS NOT NULL AND confirmed_at = skipped_at)
-    ),
-    kept_original INTEGER NOT NULL DEFAULT 0 CHECK (kept_original = 0 OR (kept_original = 1 AND skipped_at IS NOT NULL AND previous_shift_id IS NOT NULL)),
     disable_result TEXT CHECK (
-        disable_result IS NULL OR ((kind = 'disable' OR skipped_at IS NOT NULL) AND disable_result IN ('disabled', 'missed') AND confirmed_at IS NOT NULL)
+        disable_result IS NULL OR (kind = 'disable' AND disable_result IN ('disabled', 'missed') AND confirmed_at IS NOT NULL)
     ),
     FOREIGN KEY (window_id, window_revision) REFERENCES coverage_windows(id, revision),
     UNIQUE (window_id, window_revision, previous_shift_id),

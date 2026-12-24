@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planFutureLaunchers } from '../service/coverage-edit-plan.ts';
+import { planFutureLaunchers } from '../service/coverage-edit-store.ts';
 
 const hour = 60 * 60_000;
 const now = Date.parse('2027-01-01T08:00Z');

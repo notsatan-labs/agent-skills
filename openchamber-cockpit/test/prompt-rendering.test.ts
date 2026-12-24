@@ -93,9 +93,7 @@ test('the installed bundle replaces prompt drafts on each startup', async (t) =>
 test('a new coverage reservation refreshes prompts and does not use stale output', async (t) => {
     const { directory, output, write } = fixture(t);
     const board = openTaskBoard(':memory:', { now: () => new Date('2027-01-01T08:00Z') });
-    const service = createBoardServer(board, 'dashboard', directory, undefined, {
-        allowCoverageWrites: true,
-    });
+    const service = createBoardServer(board, 'dashboard', directory);
     service.listen(0, '127.0.0.1');
     await once(service, 'listening');
     t.after(async () => {

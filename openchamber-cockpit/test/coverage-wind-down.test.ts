@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo, Socket } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createBoardServer, startBoardService } from '../service/main.ts';
+import { startBoardService } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
 
 const scheduledEnd = Date.parse('2027-01-01T17:00Z');
@@ -125,38 +125,23 @@ for (const [scenario, outcome, cancelWindow, attach] of [
         board.resetFleetCards(lead, first.id);
         board.registerFleetWorker(lead, 'ses_fixture-worker', 'Fixture worker');
 
-        async function startPreview() {
-            const service = createBoardServer(board, 'dashboard-fixture', directory);
-            service.listen(0, '127.0.0.1');
-            await once(service, 'listening');
-            return service;
-        }
         async function start() {
             const service = startBoardService(directory, 0, 'dashboard-fixture');
             await once(service, 'listening');
             return service;
         }
-        let service = await startPreview();
-        const verified = new WeakSet<Socket>();
-        const sends: { verified: boolean; body: unknown }[] = [];
+        let service = await start();
+        const sends: unknown[] = [];
         let cancellationAtSend: number | null = null;
         let activeAtSend = false;
         const desktop = createServer(async (request, response) => {
-            if (request.url === '/api/guests/cockpit/service/request') {
-                verified.add(request.socket);
-                const health = await fetch(`http://127.0.0.1:${port(service)}/health`, {
-                    headers: { authorization: 'Bearer dashboard-fixture' },
-                });
-                response.end(JSON.stringify({ status: health.status, body: await health.text() }));
-                return;
-            }
             if (request.url !== '/api/openchamber/control') {
                 response.writeHead(404).end();
                 return;
             }
             let text = '';
             for await (const chunk of request) text += chunk;
-            sends.push({ verified: verified.has(request.socket), body: JSON.parse(text) });
+            sends.push(JSON.parse(text));
             cancellationAtSend = board.getCoverage(window.id).cancellation_requested_at;
             activeAtSend = !board.fleetSnapshot().off_shift;
             if (outcome === 'unconfirmed') request.socket.destroy();
@@ -196,10 +181,6 @@ for (const [scenario, outcome, cancelWindow, attach] of [
                             : undefined,
                 },
             );
-        assert.equal((await request('POST')).status, 503);
-        assert.deepEqual(sends, []);
-        await close(service);
-        service = await start();
         assert.equal((await request('POST', window.revision + 1)).status, 409);
         const cancel = () =>
             fetch(`http://127.0.0.1:${port(service)}/coverage/${window.id}/cancel`, {
@@ -216,7 +197,7 @@ for (const [scenario, outcome, cancelWindow, attach] of [
         if (attach) {
             assert.equal((await request('POST')).status, 200);
             if (outcome === 'failed')
-                assert.equal(board.windDownControl(window.id, true)?.can_cancel, true);
+                assert.equal(board.windDownControl(window.id)?.can_cancel, true);
         }
         if (scenario === 'expired-attach') {
             t.mock.timers.setTime(next.ends_at);
@@ -244,14 +225,11 @@ for (const [scenario, outcome, cancelWindow, attach] of [
         }
         assert.deepEqual(sends, [
             {
-                verified: true,
-                body: {
-                    action: 'session.send',
-                    input: {
-                        sessionId: lead,
-                        projectId: 'openchamber:chats',
-                        prompt: exactMessage,
-                    },
+                action: 'session.send',
+                input: {
+                    sessionId: lead,
+                    projectId: 'openchamber:chats',
+                    prompt: exactMessage,
                 },
             },
         ]);
@@ -265,7 +243,7 @@ for (const [scenario, outcome, cancelWindow, attach] of [
         if (cancelWindow) {
             assert.equal(cancellationAtSend, attach ? null : requestedAt);
             assert.deepEqual(
-                board.pendingCoverage(false).cancellations.map(({ id }) => id),
+                board.pendingCoverage().cancellations.map(({ id }) => id),
                 [window.id],
             );
             const pending = board.getCoverage(window.id);

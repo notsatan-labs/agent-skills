@@ -71,9 +71,7 @@ test('cancelling a future window reconciles a lost disable reply by saved task I
         taskId: missedTask.id,
         nextRunAt: missedShift.starts_at,
     });
-    let service = createBoardServer(board, 'dashboard-fixture', directory, 'reporter-fixture', {
-        allowCoverageWrites: true,
-    });
+    let service = createBoardServer(board, 'dashboard-fixture', directory, 'reporter-fixture');
     let origin = `http://127.0.0.1:${await listen(service)}`;
     const headers = {
         authorization: 'Bearer dashboard-fixture',

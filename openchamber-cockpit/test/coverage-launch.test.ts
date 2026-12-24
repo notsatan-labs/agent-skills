@@ -54,27 +54,6 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     writeFileSync(config, JSON.stringify(target));
 
     let board = openTaskBoard(path);
-    const preview = createBoardServer(board, 'dashboard', directory, 'reporter');
-    const previewOrigin = `http://127.0.0.1:${await listen(preview)}`;
-    try {
-        const setup = await fetch(`${previewOrigin}/coverage/pending`, { headers });
-        assert.deepEqual(await setup.json(), {
-            window: null,
-            previous: null,
-            cancellations: [],
-            edits: [],
-            can_schedule: false,
-        });
-        const rejected = await fetch(`${previewOrigin}/coverage`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(input),
-        });
-        assert.equal(rejected.status, 503);
-        assert.equal((await fetch(`${previewOrigin}/coverage/${id}`, { headers })).status, 404);
-    } finally {
-        await close(preview);
-    }
     let service = startBoardService(directory, 0, 'dashboard');
     await once(service, 'listening');
     let origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;

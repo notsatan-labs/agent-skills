@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { coverageEditSnapshot } from '../service/coverage-launch.ts';
 import { launcherPromptDigest } from '../service/desktop-control.ts';
 import { createBoardServer } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
@@ -217,55 +216,6 @@ test('reserving a future edit keeps the published schedule and saves owned actio
     assert.throws(() => board.reserveCancellation(id, 4), { status: 409 });
 });
 
-test('a read-only service rejects new coverage edit reservations', async (t) => {
-    const board = openTaskBoard(':memory:', { now: () => new Date('2027-01-01T08:00Z') });
-    const server = createBoardServer(board, 'dashboard-fixture', tmpdir(), 'reporter-fixture');
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(async () => {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-        board.close();
-    });
-    const id = '039b9664-5ec4-4048-a1f2-d6baed64d5b5';
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/coverage/${id}/edit`;
-    const reserve = (role: string) =>
-        fetch(url, {
-            method: 'POST',
-            headers: {
-                authorization: `Bearer ${role}-fixture`,
-                'content-type': 'application/json',
-            },
-            body: JSON.stringify({ expected_revision: 1 }),
-        });
-    assert.equal((await reserve('reporter')).status, 403);
-    assert.equal((await reserve('dashboard')).status, 503);
-    assert.equal(board.getCoverageEdit(id), null);
-    const draft = {
-        mode: 'continuous',
-        date_range: true,
-        timezone: 'UTC',
-        starts_on: '2027-01-01',
-        starts_at_time: '09:00',
-        ends_on: '2027-01-01',
-        ends_at_time: '17:00',
-    };
-    const original = board.reserveCoverage(id, draft, {
-        projectId: 'openchamber:chats',
-        model: 'fixture/model',
-        promptDigest: launcherPromptDigest('hi'),
-    }).shifts[0];
-    board.claimCoverageLauncher(original.id);
-    board.confirmCoverageLauncher(original.id, { taskId: 'owned', nextRunAt: original.starts_at });
-    const revision = board.reserveCoverageEdit(id, 1, { ...draft, ends_at_time: '16:00' });
-    assert.deepEqual(board.getCoverageEdit(id)?.actions, []);
-    const finalized = await fetch(`${url}/${revision}/finalize`, {
-        method: 'POST',
-        headers: { authorization: 'Bearer dashboard-fixture' },
-    });
-    assert.equal(finalized.status, 200);
-    assert.equal((await finalized.json()).window.ends_at_time, '16:00');
-});
-
 test('an edit waits for an overlapping old launcher to be retired before arming its replacement', (t) => {
     const time = Date.parse('2027-01-01T08:00Z');
     const board = openTaskBoard(':memory:', { now: () => new Date(time) });
@@ -309,7 +259,7 @@ test('an edit waits for an overlapping old launcher to be retired before arming 
 });
 
 test('an unsent edit can be discarded without making a stale revision reusable', (t) => {
-    let time = Date.parse('2027-01-01T08:00Z');
+    const time = Date.parse('2027-01-01T08:00Z');
     const board = openTaskBoard(':memory:', { now: () => new Date(time) });
     t.after(() => board.close());
     const id = '84a1b445-367b-4526-a1a0-b537974c5532';
@@ -335,146 +285,26 @@ test('an unsent edit can be discarded without making a stale revision reusable',
     assert.ok(arm);
     assert.equal(board.claimCoverageEditAction(id, revision, arm.id), true);
     assert.throws(() => board.discardCoverageEdit(id, revision), { status: 409 });
-    time = Date.parse('2027-01-02T09:01Z');
-    assert.equal(board.skipExpiredCoverageEditArm(id, revision, arm.id), false);
     assert.equal(board.rejectCoverageEditArm(id, revision, arm.id), true);
-    assert.equal(board.skipExpiredCoverageEditArm(id, revision, arm.id), true);
-    assert.equal(
-        board.getCoverageEdit(id)?.actions.find(({ id }) => id === arm.id)?.skipped_at,
-        time,
-    );
     assert.equal(board.discardCoverageEdit(id, revision), true);
     assert.equal(board.getCoverage(id).revision, 1);
     assert.equal(board.getCoverageEdit(id), null);
     assert.equal(board.claimCoverageEditAction(id, revision, arm.id), false);
 
-    time = Date.parse('2027-01-01T08:00Z');
     assert.equal(board.reserveCoverageEdit(id, 1, request), revision + 1);
     assert.throws(() => board.publishCoverageEdit(id, revision), { status: 409 });
-});
-
-test('a partially applied edit preserves an original whose unsent move expired', (t) => {
-    let time = Date.parse('2027-01-01T07:00Z');
-    const board = openTaskBoard(':memory:', { now: () => new Date(time) });
-    t.after(() => board.close());
-    const id = '85170d35-9981-4a6c-97a3-dc3443f3613c';
-    const draft = {
-        mode: 'business_hours',
-        date_range: true,
-        timezone: 'UTC',
-        starts_on: '2027-01-01',
-        starts_at_time: '09:00',
-        ends_on: '2027-01-02',
-        ends_at_time: '17:00',
-    };
-    const original = board.reserveCoverage(id, draft, {
-        projectId: 'openchamber:chats',
-        model: 'fixture/model',
-        promptDigest: launcherPromptDigest('hi'),
-    });
-    for (const shift of original.shifts) {
-        board.claimCoverageLauncher(shift.id);
-        board.confirmCoverageLauncher(shift.id, {
-            taskId: `owned-${shift.occurrence}`,
-            nextRunAt: shift.starts_at,
-        });
-    }
-    const revision = board.reserveCoverageEdit(id, 1, { ...draft, timezone: 'Etc/GMT-1' });
-    const pending = board.getCoverageEdit(id);
-    assert.ok(pending);
-    const [first, second] = pending.actions;
-    assert.equal(board.claimCoverageEditAction(id, revision, second.id), true);
-    board.confirmCoverageEditLauncher(id, revision, second.id, {
-        taskId: 'owned-2',
-        nextRunAt: Date.parse('2027-01-02T08:00Z'),
-    });
-    time = Date.parse('2027-01-01T08:01Z');
-    assert.equal(board.claimCoverageEditAction(id, revision, first.id), false);
-    assert.throws(() => board.discardCoverageEdit(id, revision), { status: 409 });
-    assert.equal(
-        board.keepUnsentCoverageEditOriginal(id, revision, first.id, 'owned-1', 'retained'),
-        true,
-    );
-    assert.equal(board.publishCoverageEdit(id, revision), true);
-    assert.equal(coverageEditSnapshot(board, id, false).skipped, true);
-    assert.deepEqual(
-        board.getCoverage(id).shifts.map((shift) => [shift.native_task_id, shift.starts_at]),
-        [
-            ['owned-1', Date.parse('2027-01-01T09:00Z')],
-            ['owned-2', Date.parse('2027-01-02T08:00Z')],
-        ],
-    );
-    const nextRevision = board.reserveCoverageEdit(id, revision, draft);
-    const recovered = coverageEditSnapshot(board, id, false);
-    assert.equal(recovered.edit?.revision, nextRevision);
-    assert.equal(recovered.window.revision, revision);
-    assert.equal(recovered.skipped, true);
-});
-
-test('a kept launcher can still be edited or cancelled after the revised dates end', (t) => {
-    let time = Date.parse('2027-01-01T08:00Z');
-    const board = openTaskBoard(':memory:', { now: () => new Date(time) });
-    t.after(() => board.close());
-    const id = '631c2bf9-b5b0-4bde-9ab1-85add739414f';
-    const draft = {
-        mode: 'continuous',
-        date_range: true,
-        timezone: 'UTC',
-        starts_on: '2027-01-03',
-        starts_at_time: '09:00',
-        ends_on: '2027-01-03',
-        ends_at_time: '17:00',
-    };
-    const original = board.reserveCoverage(id, draft, {
-        projectId: 'openchamber:chats',
-        model: 'fixture/model',
-        promptDigest: launcherPromptDigest('hi'),
-    }).shifts[0];
-    board.claimCoverageLauncher(original.id);
-    board.confirmCoverageLauncher(original.id, { taskId: 'owned', nextRunAt: original.starts_at });
-    const revision = board.reserveCoverageEdit(id, 1, {
-        ...draft,
-        mode: 'business_hours',
-        starts_on: '2027-01-01',
-        ends_on: '2027-01-02',
-    });
-    const actions = board.getCoverageEdit(id)?.actions;
-    const arm = actions?.find(({ kind }) => kind === 'arm');
-    const move = actions?.find(({ kind }) => kind === 'move');
-    assert.ok(arm && move);
-    board.claimCoverageEditAction(id, revision, arm.id);
-    board.confirmCoverageEditLauncher(id, revision, arm.id, {
-        taskId: 'addition',
-        nextRunAt: Date.parse('2027-01-02T09:00Z'),
-    });
-    time = Date.parse('2027-01-01T09:01Z');
-    assert.equal(
-        board.keepUnsentCoverageEditOriginal(id, revision, move.id, 'owned', 'retained'),
-        true,
-    );
-    assert.equal(board.publishCoverageEdit(id, revision), true);
-    time = Date.parse('2027-01-02T18:00Z');
-    assert.equal(board.coverageDisplay().window?.id, id);
-    const followup = board.reserveCoverageEdit(id, revision, { ...draft, starts_at_time: '10:00' });
-    assert.equal(board.discardCoverageEdit(id, followup), true);
-    board.reserveCancellation(id, revision);
-    assert.equal(board.getCoverage(id).cancellation_requested_at, time);
 });
 
 test('the dashboard publishes a moved launcher by exact readback after restart', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'coverage-edit-http-'));
     const directory = join(root, 'guest-data', 'cockpit');
-    const chats = join(root, 'chats');
     mkdirSync(directory, { recursive: true });
     const projectId = 'openchamber:chats';
-    const storageId = `path_${Buffer.from(chats.replaceAll('\\', '/')).toString('base64url')}`;
     const clock = Date.parse('2027-01-01T08:00Z');
     t.mock.method(Date, 'now', () => clock);
     const pathToDb = join(directory, 'board.sqlite');
     let board = openTaskBoard(pathToDb, { now: () => new Date(clock) });
-    let service = createBoardServer(board, 'dashboard-fixture', directory, 'reporter-fixture', {
-        allowCoverageWrites: true,
-    });
+    let service = createBoardServer(board, 'dashboard-fixture', directory, 'reporter-fixture');
     const id = '663805f9-8410-4790-b9d5-40aa55a4d74b';
     const draft = {
         mode: 'continuous',
@@ -511,21 +341,10 @@ test('the dashboard publishes a moved launcher by exact readback after restart',
     let writes = 0;
     let hideTask = false;
     const desktop = createServer(async (req, res) => {
-        if (req.url === '/api/guests/cockpit/service/request') {
-            const health = await fetch(`${origin}/health`, { headers });
-            res.end(JSON.stringify({ status: health.status, body: await health.text() }));
-            return;
-        }
-        if (req.url === `/api/projects/${storageId}/identity`) {
-            res.end(JSON.stringify({ projectId: storageId, identity: null }));
-            return;
-        }
         let body = '';
         for await (const chunk of req) body += chunk;
         const { action, input } = JSON.parse(body);
-        if (action === 'projects.list') {
-            res.end(JSON.stringify({ projects: [{ id: projectId, path: chats }] }));
-        } else if (action === 'schedule.list') {
+        if (action === 'schedule.list') {
             res.end(JSON.stringify({ tasks: hideTask ? [] : [task] }));
         } else {
             writes++;
@@ -562,6 +381,12 @@ test('the dashboard publishes a moved launcher by exact readback after restart',
         }),
     );
     const path = () => `${origin}/coverage/${id}/edit`;
+    const forbidden = await fetch(path(), {
+        method: 'POST',
+        headers: { ...headers, authorization: 'Bearer reporter-fixture' },
+        body: JSON.stringify({ expected_revision: 1 }),
+    });
+    assert.equal(forbidden.status, 403);
     const reserve = await fetch(path(), {
         method: 'POST',
         headers,
@@ -589,7 +414,7 @@ test('the dashboard publishes a moved launcher by exact readback after restart',
     await once(service, 'listening');
     origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
     const restored = await (await fetch(path(), { headers })).json();
-    assert.equal(restored.window.can_schedule, false);
+    assert.equal(restored.window.can_schedule, true);
     assert.equal(restored.edit.actions[0].attempted_at, clock);
     hideTask = false;
     const result = await apply();

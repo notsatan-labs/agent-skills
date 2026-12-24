@@ -13,12 +13,9 @@ import type {
     TicketComments,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
-import { prepareCoverageCancellation } from './coverage-cancellation-store.ts';
 import { prepareCoverageEdits } from './coverage-edit-store.ts';
 import { prepareCoverageFleet } from './coverage-fleet-store.ts';
-import { prepareCoverageLeads } from './coverage-lead-store.ts';
 import { prepareCoverageStore } from './coverage-store.ts';
-import { prepareCoverageWindDown } from './coverage-wind-down-store.ts';
 import {
     parseReportObservation,
     prepareOnCallReports,
@@ -136,16 +133,13 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         transact(database, 'BEGIN IMMEDIATE', operation);
     const nowMilliseconds = () => now().getTime();
     const coverage = prepareCoverageStore(database, writeCoverage, nowMilliseconds);
-    const cancellation = prepareCoverageCancellation(database, writeCoverage, nowMilliseconds);
     const coverageEdits = prepareCoverageEdits(
         database,
         writeCoverage,
         nowMilliseconds,
         coverage.getCoverage,
     );
-    const coverageLeads = prepareCoverageLeads(database, writeCoverage, nowMilliseconds);
     const coverageFleet = prepareCoverageFleet(database, writeCoverage, nowMilliseconds);
-    const coverageWindDown = prepareCoverageWindDown(database, writeCoverage, nowMilliseconds);
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
     ) AS approval_needed`;
@@ -367,15 +361,11 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
 
     return {
         ...coverage,
-        ...cancellation,
         ...coverageEdits,
-        ...coverageLeads,
         ...coverageFleet,
-        ...coverageWindDown,
         fleetSnapshot: () => transact(database, 'BEGIN', coverageFleet.fleetSnapshot),
         coverageDisplay: () => transact(database, 'BEGIN', coverage.coverageDisplay),
-        pendingCoverage: (allowWrites: boolean) =>
-            transact(database, 'BEGIN', () => coverage.pendingCoverage(allowWrites)),
+        pendingCoverage: () => transact(database, 'BEGIN', () => coverage.pendingCoverage()),
         onCallSnapshot(input: Record<string, unknown> = {}) {
             return transact(database, 'BEGIN', () => reports.snapshot(input));
         },
