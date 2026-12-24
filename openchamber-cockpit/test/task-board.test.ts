@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -212,38 +212,4 @@ test('priority filters tickets without reordering the lane', (t) => {
         priority_rank: null,
     });
     assert.equal(cleared.priority_rank, null);
-});
-
-test('a version-one board upgrades and renaming a lane preserves its ticket placement and revisions', (t) => {
-    const directory = mkdtempSync(join(tmpdir(), 'task-board-'));
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const path = join(directory, 'board.sqlite');
-    const original = new DatabaseSync(path);
-    original.exec(readFileSync(new URL('../service/schema.sql', import.meta.url), 'utf8'));
-    original.exec(`
-        PRAGMA user_version = 1;
-        BEGIN;
-        INSERT INTO tickets (id, origin, creator, title) VALUES (1, 'manual', 'human', 'Existing ticket');
-        INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank) VALUES (1, 'task', 'review', 1);
-        COMMIT;
-    `);
-    original.close();
-
-    const board = openTaskBoard(path);
-    t.after(() => board.close());
-    const before = board.snapshot();
-    const detail = board.getTicket('CPK:1');
-    assert.equal(detail.priority_rank, null);
-    assert.throws(() => board.renameLane('review', '   '), /lane name/);
-    assert.deepEqual(board.snapshot(), before);
-    board.renameLane('review', 'Ready to review');
-
-    const after = board.snapshot();
-    assert.equal(after.revision, before.revision + 1);
-    assert.deepEqual(
-        after.lanes.find(({ id }) => id === 'review'),
-        { id: 'review', name: 'Ready to review' },
-    );
-    assert.deepEqual(after.tickets, before.tickets);
-    assert.deepEqual(board.getTicket('CPK:1'), detail);
 });

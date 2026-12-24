@@ -3317,28 +3317,6 @@ function prepareTicketSources(database) {
 }
 
 // service/task-board.ts
-var MIGRATIONS = [
-  "schema.sql",
-  "ticket-details.sql",
-  "sprints.sql",
-  "tags.sql",
-  "priority.sql",
-  "ticket-sources.sql",
-  "ticket-links.sql",
-  "ticket-sessions.sql",
-  "ticket-comments.sql",
-  "on-call-reports.sql",
-  "report-observation.sql",
-  "coverage.sql",
-  "coverage-cancellation.sql",
-  "coverage-edit.sql",
-  "coverage-lead.sql",
-  "coverage-fleet.sql",
-  "coverage-wind-down.sql",
-  "coverage-form-defaults.sql",
-  "schema-v19.sql"
-  // Preserve the migration number for existing databases.
-];
 function transact(database, begin, operation) {
   database.exec(begin);
   try {
@@ -3398,14 +3376,9 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   try {
     database.exec("PRAGMA journal_mode = WAL");
     transact(database, "BEGIN IMMEDIATE", () => {
-      const version = database.prepare("PRAGMA user_version").get()?.user_version;
-      if (typeof version !== "number" || version < 0 || version > MIGRATIONS.length) {
-        throw new Error("This database requires a newer version of the extension.");
-      }
-      for (let i = version; i < MIGRATIONS.length; i++) {
-        database.exec(readFileSync3(new URL(MIGRATIONS[i], import.meta.url), "utf8"));
-        database.exec(`PRAGMA user_version = ${i + 1}`);
-      }
+      const initialized = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_state'").get();
+      if (!initialized)
+        database.exec(readFileSync3(new URL("schema.sql", import.meta.url), "utf8"));
     });
   } catch (error) {
     database.close();

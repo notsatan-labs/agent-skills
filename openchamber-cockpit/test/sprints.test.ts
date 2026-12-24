@@ -1,8 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openTaskBoard } from '../service/task-board.ts';
 
@@ -145,66 +141,4 @@ test('sprints keep distinct memberships and show the live state of past tickets'
         /Sprint not found/,
     );
     assert.deepEqual(board.snapshot(), beforeNoOp);
-});
-
-test('upgrading a populated version-two board preserves status and rejects On-Call membership', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'sprint-migrate-'));
-    const path = join(directory, 'board.sqlite');
-    try {
-        const original = new DatabaseSync(path);
-        try {
-            for (const migration of ['schema.sql', 'ticket-details.sql']) {
-                original.exec(
-                    readFileSync(new URL(`../service/${migration}`, import.meta.url), 'utf8'),
-                );
-            }
-            original.exec(`
-                PRAGMA user_version = 2;
-                BEGIN;
-                INSERT INTO tickets (id, origin, creator, title, resolved_at, row_version) VALUES
-                    (1, 'manual', 'human', 'Already resolved', 1800000000000, 5),
-                    (2, 'manual', 'human', 'On-Call ticket', NULL, 1);
-                INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank) VALUES
-                    (1, 'task', 'review', 1), (2, 'on_call', NULL, 1);
-                INSERT INTO ticket_events (ticket_id, kind, actor, changed_fields)
-                    VALUES (1, 'edited', 'human', '["resolved"]');
-                COMMIT;
-            `);
-        } finally {
-            original.close();
-        }
-        const board = openTaskBoard(path);
-        try {
-            const ticket = board.getTicket('CPK:1');
-            assert.equal(ticket.resolved, true);
-            assert.equal(ticket.row_version, 5);
-            assert.deepEqual(ticket.activity[0].changed_fields, ['resolved']);
-            assert.deepEqual(ticket.sprints, []);
-            const sprint = board.createSprint({
-                name: 'New sprint',
-                starts_on: '2027-01-01',
-                ends_on: '2027-01-14',
-                timezone: 'UTC',
-            });
-            const migrated = new DatabaseSync(path);
-            try {
-                assert.throws(
-                    () =>
-                        migrated
-                            .prepare(
-                                'INSERT INTO sprint_memberships(ticket_id, sprint_id) VALUES(2, ?)',
-                            )
-                            .run(sprint.id),
-                    /FOREIGN KEY constraint failed/,
-                );
-                assert.deepEqual(migrated.prepare('PRAGMA foreign_key_check').all(), []);
-            } finally {
-                migrated.close();
-            }
-        } finally {
-            board.close();
-        }
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
 });
