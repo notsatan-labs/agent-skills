@@ -39,7 +39,6 @@ test('coverage history retains an explicit Date range even for one calendar day'
     assert.equal(board.pendingCoverage(true).previous, null);
     const settings = {
         date_range: true,
-        repeat: false,
         mode: 'continuous',
         timezone: 'Asia/Tokyo',
         starts_on: '2027-01-02',

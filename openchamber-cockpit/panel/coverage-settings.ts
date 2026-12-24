@@ -105,8 +105,7 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
             menuHeading.textContent = active ? 'Continuous coverage' : 'Coverage settings';
         }
         const hours = coverageHours(coverage);
-        const repeat = coverage.repeat ? 'Repeat monthly' : 'Repeat off';
-        summary.textContent = `${dateRange(coverage, false)} · ${hours} · ${coverage.timezone} · ${repeat}`;
+        summary.textContent = `${dateRange(coverage, false)} · ${hours} · ${coverage.timezone}`;
         return Boolean(active);
     }
 

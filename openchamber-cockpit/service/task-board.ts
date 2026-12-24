@@ -53,7 +53,7 @@ const MIGRATIONS = [
     'coverage-fleet.sql',
     'coverage-wind-down.sql',
     'coverage-form-defaults.sql',
-    'coverage-repeat.sql',
+    'schema-v19.sql', // Preserve the migration number for existing databases.
 ];
 
 type CommentBoard = 'task' | 'on_call';

@@ -28,7 +28,7 @@ export function prepareCoverageEdits(
     readCoverage: (id: string) => SavedCoverageWindow & { shifts: SavedCoverageShift[] },
 ) {
     const draft = db.prepare(`
-        SELECT revision, request_fields, mode, timezone, date_range, repeat, starts_on, starts_at_time, ends_on, ends_at_time
+        SELECT revision, request_fields, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time
         FROM coverage_windows WHERE id = ? AND staged_at IS NOT NULL
     `);
     const actions = db.prepare(`
@@ -45,10 +45,10 @@ export function prepareCoverageEdits(
     const stageWindow = db.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range, repeat
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range
         ) VALUES (
             $id, $revision, $request_fields, $mode, $timezone, $starts_on, $starts_at_time,
-            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range, $repeat
+            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range
         )
     `);
     const stageShift = db.prepare(`
@@ -223,7 +223,7 @@ export function prepareCoverageEdits(
         getCoverageEdit(id: string) {
             const row = draft.get(id);
             if (!row) return null;
-            const { request_fields: _request, date_range, repeat, ...window } = row;
+            const { request_fields: _request, date_range, ...window } = row;
             return {
                 id,
                 ...(window as unknown as Pick<
@@ -237,7 +237,6 @@ export function prepareCoverageEdits(
                     | 'ends_at_time'
                 >),
                 date_range: Boolean(date_range),
-                repeat: Boolean(repeat),
                 actions: actions.all(id, row.revision) as unknown as SavedCoverageEditAction[],
             };
         },
@@ -415,7 +414,7 @@ export function prepareCoverageEdits(
                 input.ends_on,
                 input.ends_at_time,
                 input.starts_now ?? false,
-                input.repeat ?? false,
+                false, // Preserve the stored identity of existing one-time edits.
             ]);
             return write(() => {
                 const saved = readCoverage(id);
@@ -446,51 +445,37 @@ export function prepareCoverageEdits(
                     saved.effective_ends_at <= time
                 )
                     throw new TaskBoardError('This coverage window is no longer editable.', 409);
-                const preserveMonthlyAnchor = saved.repeat && input.starts_on === saved.starts_on;
-                const { first_shift: _first, ...updated } = planCoverage(
-                    input,
-                    time,
-                    preserveMonthlyAnchor,
-                );
-                const history = retainedActive.all(
-                    id,
-                    expectedRevision,
-                    time,
-                ) as unknown as SavedCoverageShift[];
-                const existing = [...saved.shifts, ...history];
+                const { first_shift: _first, ...updated } = planCoverage(input, time);
+                if (
+                    overlap.get({
+                        id,
+                        ends: updated.ends_at,
+                        starts: updated.starts_at,
+                        project: project_id,
+                    })
+                )
+                    throw new TaskBoardError(
+                        'A coverage window is already reserved for this time.',
+                        409,
+                    );
                 const requested = [];
                 for (const shift of coverageShifts(updated)) {
-                    if (shift.starts_at <= time) {
-                        // A past anchor can keep the repeat dates, but it cannot schedule a launch.
-                        if (
-                            shift.ends_at > time &&
-                            !existing.some(
-                                (prior) =>
-                                    prior.starts_at <= time && prior.ends_at >= shift.ends_at,
-                            )
-                        )
-                            throw new TaskBoardError(
-                                'A shift that has already started cannot be added or extended. Choose a future start.',
-                            );
-                        continue;
-                    }
                     if (requested.length === MAX_DAILY_SHIFTS)
                         throw new TaskBoardError(
                             'Reserve at most 366 daily coverage shifts at a time.',
                         );
                     requested.push(shift);
                 }
-                if (overlap(id, project_id, updated, time))
-                    throw new TaskBoardError(
-                        'A coverage window is already reserved for this time.',
-                        409,
-                    );
-                const plan = planFutureLaunchers(existing, requested, time);
+                const history = retainedActive.all(
+                    id,
+                    expectedRevision,
+                    time,
+                ) as unknown as SavedCoverageShift[];
+                const plan = planFutureLaunchers([...saved.shifts, ...history], requested, time);
                 const revision = (latest.get(id)?.revision as number) + 1;
                 stageWindow.run({
                     ...updated,
                     date_range: Number(updated.date_range),
-                    repeat: Number(updated.repeat),
                     id,
                     revision,
                     request_fields: requestFields,

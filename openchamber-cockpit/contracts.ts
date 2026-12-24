@@ -167,7 +167,6 @@ export interface CoverageDraft {
     mode: CoverageMode;
     timezone: string;
     date_range?: boolean;
-    repeat?: boolean;
     starts_on: string;
     ends_on: string;
     starts_at_time: string;
@@ -246,7 +245,6 @@ export interface CoverageWindowSummary {
 }
 
 export interface CoverageDisplayWindow extends CoverageWindowSummary {
-    repeat?: boolean;
     shifts: {
         starts_at: number;
         ends_at: number;
