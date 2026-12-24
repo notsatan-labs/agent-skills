@@ -6,7 +6,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createBoardServer } from '../service/main.ts';
+import { createBoardServer, startBoardService } from '../service/main.ts';
+import { readReportingAddress, reportingFile } from '../service/reporting-address.ts';
 import { openTaskBoard } from '../service/task-board.ts';
 
 async function listen(server: Server) {
@@ -26,8 +27,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     const path = join(directory, 'cockpit.sqlite');
     const headers = { authorization: 'Bearer dashboard', 'content-type': 'application/json' };
     const id = '75ec63bb-9f48-4cfa-a5ec-477d0d7b6b21';
-    let now = Date.parse('2027-01-01T08:00:00Z');
-    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T08:00:00Z') });
     const input = {
         id,
         mode: 'business_hours',
@@ -52,7 +52,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     const config = join(directory, 'coverage-launcher.json');
     writeFileSync(config, JSON.stringify(target));
 
-    let board = openTaskBoard(path, { now: () => new Date(now) });
+    let board = openTaskBoard(path);
     const legacy = board.reserveCoverage('60e4175a-9c4b-4fce-9817-4e802650a15b', input, {
         projectId: 'path_legacy',
         model: target.model,
@@ -78,10 +78,9 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     } finally {
         await close(preview);
     }
-    let service = createBoardServer(board, 'dashboard', directory, 'reporter', {
-        allowCoverageWrites: true,
-    });
-    let origin = `http://127.0.0.1:${await listen(service)}`;
+    let service = startBoardService(directory, 0, 'dashboard');
+    await once(service, 'listening');
+    let origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
     let hideReadback = true;
     let rejectCreate = true;
     let firstTask: object | undefined;
@@ -182,7 +181,8 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     const legacyLookup = await fetch(`${origin}/coverage/${legacy.id}`, { headers });
     assert.equal(legacyLookup.status, 200);
     assert.equal((await legacyLookup.json()).can_schedule, false);
-    assert.equal((await save('Bearer reporter')).status, 403);
+    const { token } = readReportingAddress(reportingFile(directory));
+    assert.equal((await save(`Bearer ${token}`)).status, 403);
     assert.equal((await save()).status, 200);
     assert.equal((await pending()).id, id);
     assert.deepEqual(actions, []);
@@ -204,8 +204,8 @@ test('coverage retries reconcile only their reserved shift and leave later shift
 
     await close(service);
     board.close();
-    now = Date.parse('2027-01-02T01:00:00Z');
-    board = openTaskBoard(path, { now: () => new Date(now) });
+    t.mock.timers.setTime(Date.parse('2027-01-02T01:00:00Z'));
+    board = openTaskBoard(path);
     service = createBoardServer(board, 'dashboard', directory, 'reporter');
     origin = `http://127.0.0.1:${await listen(service)}`;
     hideReadback = false;
@@ -235,4 +235,11 @@ test('coverage retries reconcile only their reserved shift and leave later shift
         'schedule.list',
         'schedule.list',
     ]);
+
+    await close(service);
+    service = startBoardService(directory, 0, 'dashboard');
+    await once(service, 'listening');
+    origin = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
+    const setup = await fetch(`${origin}/coverage/pending`, { headers });
+    assert.equal((await setup.json()).can_schedule, true);
 });

@@ -102,7 +102,6 @@ export function createBoardServer(
     token: string,
     directory?: string,
     reportingToken?: string,
-    // Desktop does not enforce machine-only storage on its native write today.
     {
         allowCoverageWrites = false,
         allowWindDown = false,
@@ -491,7 +490,10 @@ export function startBoardService(directory: string, port: number, token: string
     refreshPrompts(directory);
     const reportingToken = randomBytes(32).toString('hex');
     const file = reportingFile(directory);
-    const server = createBoardServer(board, token, directory, reportingToken);
+    const server = createBoardServer(board, token, directory, reportingToken, {
+        allowCoverageWrites: true,
+        allowWindDown: true,
+    });
     server.once('close', () => board.close());
     server.listen(port, '127.0.0.1', () => {
         const address = server.address();

@@ -216,7 +216,7 @@ test('reserving a future edit keeps the published schedule and saves owned actio
     assert.throws(() => board.reserveCancellation(id, 4), { status: 409 });
 });
 
-test('coverage edit reservation is gated in the installed service', async (t) => {
+test('a read-only service rejects new coverage edit reservations', async (t) => {
     const board = openTaskBoard(':memory:', { now: () => new Date('2027-01-01T08:00Z') });
     const server = createBoardServer(board, 'dashboard-fixture', tmpdir(), 'reporter-fixture');
     server.listen(0, '127.0.0.1');

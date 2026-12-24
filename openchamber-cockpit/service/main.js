@@ -2513,6 +2513,16 @@ function prepareCoverageWindDown(db, write, now) {
               "Check the pending edit before cancelling coverage.",
               409
             );
+          if (!endedByRequest && hasActiveOrImminentShift.get(
+            window,
+            revision,
+            current.ends_at + LAUNCHER_LEAD_TIME_MS,
+            current.ends_at
+          ))
+            throw new TaskBoardError(
+              "The next shift starts too close to cutoff. End this shift before cancelling the window.",
+              409
+            );
           reserveCancellation.run(stamp, shift, window, current.revision);
           bump.run();
         }
@@ -4308,7 +4318,10 @@ function startBoardService(directory, port, token) {
   refreshPrompts(directory);
   const reportingToken = randomBytes(32).toString("hex");
   const file = reportingFile(directory);
-  const server = createBoardServer(board, token, directory, reportingToken);
+  const server = createBoardServer(board, token, directory, reportingToken, {
+    allowCoverageWrites: true,
+    allowWindDown: true
+  });
   server.once("close", () => board.close());
   server.listen(port, "127.0.0.1", () => {
     const address = server.address();

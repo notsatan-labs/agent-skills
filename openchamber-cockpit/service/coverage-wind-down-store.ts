@@ -152,6 +152,19 @@ export function prepareCoverageWindDown(
                             'Check the pending edit before cancelling coverage.',
                             409,
                         );
+                    if (
+                        !endedByRequest &&
+                        hasActiveOrImminentShift.get(
+                            window,
+                            revision,
+                            current.ends_at + LAUNCHER_LEAD_TIME_MS,
+                            current.ends_at,
+                        )
+                    )
+                        throw new TaskBoardError(
+                            'The next shift starts too close to cutoff. End this shift before cancelling the window.',
+                            409,
+                        );
                     reserveCancellation.run(stamp, shift, window, current.revision);
                     bump.run();
                 }
