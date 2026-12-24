@@ -12,6 +12,7 @@ import {
     readOriginalCoverageLauncher,
     scheduleCoverageLauncher,
 } from './desktop-control.ts';
+import { refreshPrompts, renderPrompts } from './prompt-rendering.ts';
 import type { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
@@ -37,14 +38,24 @@ function requireMachineOnlyWrites(allowed: boolean) {
 }
 
 async function configuredLauncher(directory: string) {
+    let target: ReturnType<typeof coverageLauncherTarget>;
     try {
         const raw = await readFile(join(directory, 'coverage-launcher.json'), 'utf8');
-        const target = coverageLauncherTarget(JSON.parse(raw));
-        return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
+        target = coverageLauncherTarget(JSON.parse(raw));
     } catch (error) {
         if (error instanceof TaskBoardError) throw error;
         throw new TaskBoardError('The native coverage launcher is not configured.', 503);
     }
+    const marker = '{{COCKPIT_PROMPTS_DIR}}';
+    if (target.prompt.includes(marker)) {
+        const prepared = renderPrompts(directory);
+        if (!prepared) throw new TaskBoardError('No On-Call prompt templates are configured.', 503);
+        target.prompt = target.prompt.replaceAll(marker, () => prepared.prompts_dir);
+        target = coverageLauncherTarget(target);
+    } else {
+        refreshPrompts(directory);
+    }
+    return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
 }
 
 async function matchingLauncher(directory: string, launcher: ReturnType<typeof launcherFor>) {
@@ -293,6 +304,7 @@ export async function applyCoverageEditAction(
             if (action.kind === 'move') {
                 if (!previous?.native_task_id)
                     throw new TaskBoardError('The edit has no confirmed launcher to move.', 409);
+                if (claim) refreshPrompts(directory);
                 receipt = await moveCoverageLauncher(
                     directory,
                     instanceId,

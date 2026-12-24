@@ -54,6 +54,28 @@ export function reportTools(endpoint: string): ReportingTool[] {
             },
         },
         {
+            name: 'cpk_render_prompts',
+            description:
+                'Rebuild the local prompt files and return their directory for your active shift.',
+            input: {
+                type: 'object',
+                properties: { shift_id: { type: 'integer', minimum: 1 } },
+                required: ['shift_id'],
+                additionalProperties: false,
+            },
+            options: { codemode: false },
+            async execute({ shift_id }, context) {
+                const prepared = await reportRequest(
+                    endpoint,
+                    context,
+                    'POST',
+                    '/agent/coverage/render-prompts',
+                    { shift_id },
+                );
+                return { content: JSON.stringify(prepared) };
+            },
+        },
+        {
             name: 'cpk_create_ticket',
             description: 'Create an On-Call report in Reports Backlog and return its CPK.',
             input: {

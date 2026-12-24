@@ -17,6 +17,7 @@ import { registerLead, type ScheduledLeadVerifier } from './coverage-lead.ts';
 import { planCoverage } from './coverage-plan.ts';
 import { endCoverageShift } from './coverage-wind-down.ts';
 import { CHATS_DESTINATION, desktopSchedulerStatus } from './desktop-control.ts';
+import { refreshPrompts, renderPrompts } from './prompt-rendering.ts';
 import {
     publishReportingAddress,
     removeReportingAddress,
@@ -171,6 +172,20 @@ export function createBoardServer(
                     throw new TaskBoardError('Coverage is available in Desktop.', 503);
                 const { shift_id } = await readTicket(request);
                 respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
+            } else if (request.method === 'POST' && path === '/agent/coverage/render-prompts') {
+                const caller = reportingSession(request);
+                if (!directory || !isAbsolute(directory))
+                    throw new TaskBoardError('On-Call prompts are available in Desktop.', 503);
+                const { shift_id } = await readTicket(request);
+                const shift = board.leadCandidate(shift_id, caller);
+                if (shift.lead_session_id !== caller)
+                    throw new TaskBoardError('Only the registered Lead can render prompts.', 403);
+                if (!shift.active)
+                    throw new TaskBoardError('Only the active shift can render prompts.', 409);
+                const prepared = renderPrompts(directory);
+                if (!prepared)
+                    throw new TaskBoardError('No On-Call prompt templates are configured.', 503);
+                respond(response, 200, prepared);
             } else if (request.method === 'POST' && path === '/agent/attach-chat') {
                 const caller = reportingSession(request);
                 const { cpk } = await readTicket(request);
@@ -473,6 +488,7 @@ export function createBoardServer(
 
 export function startBoardService(directory: string, port: number, token: string) {
     const board = openTaskBoard(join(directory, 'cockpit.sqlite'));
+    refreshPrompts(directory);
     const reportingToken = randomBytes(32).toString('hex');
     const file = reportingFile(directory);
     const server = createBoardServer(board, token, directory, reportingToken);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -37,7 +37,16 @@ test('coverage retries reconcile only their reserved shift and leave later shift
         ends_on: '2027-01-02',
         ends_at_time: '17:00',
     };
-    const target = { projectId: 'openchamber:chats', model: 'sample/model', prompt: 'hi' };
+    const target = {
+        projectId: 'openchamber:chats',
+        model: 'sample/model',
+        prompt: 'Read {{COCKPIT_PROMPTS_DIR}} for your launch instructions.',
+    };
+    const templates = join(directory, 'prompts');
+    const rendered = join(directory, 'rendered-prompts');
+    mkdirSync(templates);
+    writeFileSync(join(templates, 'prompt-lead.md'), 'Watch {{SOURCE}}.');
+    writeFileSync(join(templates, 'secrets.yaml'), 'SOURCE: "Initial feed"\n');
     const chats = join(root, 'chats');
     const chatsStorageId = `path_${Buffer.from(chats.replaceAll('\\', '/')).toString('base64url')}`;
     const config = join(directory, 'coverage-launcher.json');
@@ -108,7 +117,11 @@ test('coverage retries reconcile only their reserved shift and leave later shift
         actions.push(action);
         assert.equal(native.projectId, target.projectId);
         if (action === 'schedule.create') {
-            assert.equal(native.prompt, target.prompt);
+            assert.equal(native.prompt, `Read ${rendered} for your launch instructions.`);
+            assert.equal(
+                readFileSync(join(rendered, 'prompt-lead.md'), 'utf8'),
+                'Watch Updated feed.\n',
+            );
             assert.equal(native.model, target.model);
             const occurrence = Number(native.name.split(':').at(-1));
             const saved = board.getCoverage(id).shifts[occurrence - 1];
@@ -173,6 +186,7 @@ test('coverage retries reconcile only their reserved shift and leave later shift
     assert.equal((await save()).status, 200);
     assert.equal((await pending()).id, id);
     assert.deepEqual(actions, []);
+    writeFileSync(join(templates, 'secrets.yaml'), 'SOURCE: "Updated feed"\n');
     assert.equal((await arm()).status, 404);
     assert.equal(board.getCoverage(id).shifts[0].attempted_at, null);
     assert.ok(board.getCoverage(id).shifts[0].rejected_at);
