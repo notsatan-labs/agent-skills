@@ -1988,7 +1988,7 @@ function prepareCoverageFleet(db, write, now) {
     "UPDATE app_state SET cards_shift_id = ?, fleet_revision = fleet_revision + 1 WHERE id = 1"
   );
   const currentWorkers = db.prepare(`
-        SELECT id, title, summary, status, reported_at
+        SELECT id, worker_session_id, title, summary, status, reported_at
         FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
     `);
   const findWorker = db.prepare(

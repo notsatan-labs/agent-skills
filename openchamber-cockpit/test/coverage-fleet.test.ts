@@ -169,6 +169,7 @@ test('reporting tools scope worker writes and expose the latest cards to the das
     const response = await fetch(url, { headers: { authorization: 'Bearer dashboard-fixture' } });
     assert.equal(response.status, 200);
     const cards: FleetSnapshot = await response.json();
+    assert.equal(cards.workers[0].worker_session_id, worker);
     assert.equal(cards.workers[0].summary, 'Watching the queue');
     assert.equal(cards.workers[0].status, 'sleeping');
     assert.equal(cards.workers[0].automations[0].outcome, 'succeeded');

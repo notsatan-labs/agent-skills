@@ -15,6 +15,7 @@ type ReportFields = Pick<
 
 export function connectReportViewer(
     openUrl: (url: string) => Promise<void>,
+    openChat: (id: string) => Promise<void>,
     changeComment: (key: string, input: Record<string, unknown>) => Promise<TicketComments>,
     readReport: (key: string) => Promise<OnCallReport>,
     updateReport: (key: string, input: Record<string, unknown>) => Promise<OnCallReport>,
@@ -38,6 +39,7 @@ export function connectReportViewer(
     const resolved = form.elements.namedItem('resolved') as HTMLInputElement;
     const archived = form.elements.namedItem('archived') as HTMLInputElement;
     const actions = getElement('report-view-actions', HTMLElement);
+    const openOriginal = getElement('open-report-chat', HTMLButtonElement);
     const edit = getElement('edit-report', HTMLButtonElement);
     const cancel = getElement('cancel-report-edit', HTMLButtonElement);
     const save = getElement('save-report', HTMLButtonElement);
@@ -58,6 +60,7 @@ export function connectReportViewer(
 
     function render(report: OnCallReport) {
         current = report;
+        openOriginal.hidden = !/^ses_[a-z0-9_-]{1,120}$/i.test(report.creator);
         heading.textContent = `${report.key} · ${report.title}`;
         summary.textContent = [
             report.archived
@@ -147,6 +150,25 @@ export function connectReportViewer(
         showError(error);
         edit.focus();
     }
+
+    openOriginal.addEventListener('click', async () => {
+        const report = current;
+        if (!report || openOriginal.hidden || !form.hidden) return;
+        if (comments.hasPending()) {
+            showError(error, 'Finish or discard your comment before opening the chat.');
+            return;
+        }
+        showError(error);
+        openOriginal.disabled = true;
+        try {
+            await openChat(report.creator);
+        } catch (failure) {
+            if (current === report && dialog.open)
+                showError(error, errorMessage(failure, 'Could not open the original chat.'));
+        } finally {
+            openOriginal.disabled = false;
+        }
+    });
 
     edit.addEventListener('click', async () => {
         const opened = current;

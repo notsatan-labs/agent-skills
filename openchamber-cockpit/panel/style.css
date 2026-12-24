@@ -438,6 +438,7 @@ summary { cursor: pointer; }
     min-height: 148px;
 }
 .worker-cards > li { padding: 16px 18px; font-size: .93rem; overflow-wrap: anywhere; }
+.worker-cards h3 > button { text-align: start; }
 .worker-cards > li > header strong { font-size: .8rem; }
 .worker-cards [data-status="running"] { color: light-dark(#346543, #adc9a9); }
 .worker-cards [data-status="sleeping"] { color: light-dark(#365e87, #b2c4dd); }

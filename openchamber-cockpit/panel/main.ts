@@ -105,6 +105,7 @@ const relationshipEditor = connectRelationshipEditor((key) => {
     if (canLeaveTicket()) void openTicket(key, true);
 });
 const showChats = connectChatViewer(host, canLeaveTicket);
+const openChat = (id: string) => host.openSession(id);
 const commentEditor = connectCommentEditor(
     (key, input) => request<TicketComments>('POST', `${ticketPath(key)}/comments`, input),
     (key) => request<TicketComments>('GET', ticketPath(key)),
@@ -112,6 +113,7 @@ const commentEditor = connectCommentEditor(
 );
 const showReport = connectReportViewer(
     (url) => host.openUrl(url),
+    openChat,
     (key, input) => request<TicketComments>('POST', `${reportPath(key)}/comments`, input),
     (key) => request<OnCallReport>('GET', reportPath(key)),
     (key, input) => request<OnCallReport>('PATCH', reportPath(key), input),
@@ -185,6 +187,7 @@ const onCallView = connectOnCallView(
         }),
     (key) => request<OnCallReport>('GET', reportPath(key)),
     showReport,
+    openChat,
     updateCoverageControls,
 );
 

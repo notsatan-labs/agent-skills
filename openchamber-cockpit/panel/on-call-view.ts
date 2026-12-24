@@ -32,6 +32,7 @@ export function connectOnCallView(
     getReports: (bucket: ReportBucket, limit: number, cursor?: string) => Promise<OnCallSnapshot>,
     readReport: (key: string) => Promise<OnCallReport>,
     showReport: (report: OnCallReport, returnFocus: () => void) => void,
+    openChat: (id: string) => Promise<void>,
     updateCoverageControls: (coverage: CoverageDisplayWindow | null) => Promise<void>,
 ) {
     const nav = getElement('coverage-nav', HTMLElement);
@@ -49,7 +50,7 @@ export function connectOnCallView(
     const clockLabel = getElement('coverage-clock-label', HTMLElement);
     const clockValue = getElement('coverage-clock-value', HTMLElement);
     const reports = getElement('on-call-reports', HTMLElement);
-    const workers = connectWorkerCards();
+    const workers = connectWorkerCards(openChat);
     let coverage: CoverageDisplayWindow | null = null;
     let coverageReadyForMotion = false;
     let clockUpdate: number | undefined;

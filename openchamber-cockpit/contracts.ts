@@ -266,6 +266,7 @@ export interface WorkerAutomation {
 
 export interface WorkerCard {
     id: number;
+    worker_session_id: string;
     title: string;
     summary: string;
     status: 'running' | 'sleeping' | 'finished';
