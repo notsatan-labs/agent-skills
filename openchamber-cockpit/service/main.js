@@ -1044,6 +1044,9 @@ function planCoverage(input, now) {
   if (input.starts_now !== void 0 && typeof input.starts_now !== "boolean") {
     throw new TaskBoardError("Start now must be true or false.");
   }
+  if (input.date_range !== void 0 && typeof input.date_range !== "boolean") {
+    throw new TaskBoardError("Choose Single day or Date range.");
+  }
   if (input.repeat !== void 0 && input.repeat !== false) {
     throw new TaskBoardError("Repeating coverage is not available yet.");
   }
@@ -1057,6 +1060,7 @@ function planCoverage(input, now) {
   const plan = {
     mode: input.mode,
     timezone: clock.resolvedOptions().timeZone,
+    date_range: input.date_range === true || start.day !== end.day,
     starts_on: start.day,
     ends_on: end.day,
     starts_at_time: start.time,
@@ -1349,7 +1353,7 @@ function prepareCoverageOverlap(database) {
 }
 function prepareCoverageStore(database, write, now) {
   const readWindow = database.prepare(`
-        SELECT id, revision, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time,
+        SELECT id, revision, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time,
             starts_at, ends_at, project_id, model, prompt_digest, request_fields,
             cancellation_requested_at, cancelled_at, effective_ends_at
         FROM coverage_effective_windows WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
@@ -1420,6 +1424,17 @@ function prepareCoverageStore(database, write, now) {
         WHERE cancellation_requested_at IS NOT NULL AND cancelled_at IS NULL
         ORDER BY cancellation_requested_at, starts_at, id
     `);
+  const previousCoverage = database.prepare(`
+        SELECT mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time, starts_at
+        FROM coverage_windows AS window
+        WHERE staged_at IS NULL AND superseded_at IS NULL AND EXISTS (
+            SELECT 1 FROM coverage_revision_shifts AS membership
+            JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+            WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                AND shift.native_task_id IS NOT NULL
+        )
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `);
   const pendingEdits = database.prepare(`
         SELECT id, mode, timezone, starts_at, ends_at FROM coverage_windows
         WHERE staged_at IS NOT NULL ORDER BY staged_at, id
@@ -1428,8 +1443,8 @@ function prepareCoverageStore(database, write, now) {
   const insertWindow = database.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest
-        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, date_range
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
   const insertShift = database.prepare(`
         INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at, launcher_name)
@@ -1473,17 +1488,23 @@ function prepareCoverageStore(database, write, now) {
   function getCoverage(id) {
     const row = readWindow.get(id);
     if (!row) throw new TaskBoardError("Coverage window not found.", 404);
-    const { request_fields: _request, ...window } = row;
+    const { request_fields: _request, date_range, ...window } = row;
     const shifts = readShifts.all(id, window.revision);
-    return { ...window, shifts };
+    return {
+      ...window,
+      date_range: Boolean(date_range),
+      shifts
+    };
   }
   return {
     getCoverage,
     pendingCoverage(allowWrites) {
       const time = now();
       const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
+      const previous = previousCoverage.get();
       return {
         window: pending ? getCoverage(pending.id) : null,
+        previous: previous ? { ...previous, date_range: Boolean(previous.date_range) } : null,
         cancellations: pendingCancellation.all(),
         edits: pendingEdits.all()
       };
@@ -1522,7 +1543,8 @@ function prepareCoverageStore(database, write, now) {
       return write(() => {
         const priorWindow = readWindow.get(id);
         if (priorWindow) {
-          if (priorWindow.request_fields !== requestFields)
+          const dateRange = input.date_range === true || priorWindow.starts_on !== priorWindow.ends_on;
+          if (priorWindow.request_fields !== requestFields || Boolean(priorWindow.date_range) !== dateRange)
             throw new TaskBoardError(
               "This coverage reservation already has different settings.",
               409
@@ -1553,7 +1575,8 @@ function prepareCoverageStore(database, write, now) {
           window.ends_at,
           target.projectId,
           target.model,
-          target.promptDigest
+          target.promptDigest,
+          Number(window.date_range)
         );
         let occurrence = 0;
         for (const shift of coverageShifts(window)) {
@@ -1631,7 +1654,7 @@ function prepareCoverageStore(database, write, now) {
 // service/coverage-edit-store.ts
 function prepareCoverageEdits(db, write, now, readCoverage) {
   const draft = db.prepare(`
-        SELECT revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time
+        SELECT revision, request_fields, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time
         FROM coverage_windows WHERE id = ? AND staged_at IS NOT NULL
     `);
   const actions = db.prepare(`
@@ -1648,10 +1671,10 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
   const stageWindow = db.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range
         ) VALUES (
             $id, $revision, $request_fields, $mode, $timezone, $starts_on, $starts_at_time,
-            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at
+            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range
         )
     `);
   const stageShift = db.prepare(`
@@ -1825,10 +1848,11 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
     getCoverageEdit(id) {
       const row = draft.get(id);
       if (!row) return null;
-      const { request_fields: _request, ...window } = row;
+      const { request_fields: _request, date_range, ...window } = row;
       return {
         id,
         ...window,
+        date_range: Boolean(date_range),
         actions: actions.all(id, row.revision)
       };
     },
@@ -1965,7 +1989,9 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
           );
         const pending = draft.get(id);
         if (pending) {
-          if (pending.request_fields === requestFields) return pending.revision;
+          const dateRange = input.date_range === true || pending.starts_on !== pending.ends_on;
+          if (pending.request_fields === requestFields && Boolean(pending.date_range) === dateRange)
+            return pending.revision;
           throw new TaskBoardError(
             "Check the pending edit before changing these settings.",
             409
@@ -2002,6 +2028,7 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
         const revision = latest.get(id)?.revision + 1;
         stageWindow.run({
           ...updated,
+          date_range: Number(updated.date_range),
           id,
           revision,
           request_fields: requestFields,
@@ -3315,7 +3342,8 @@ var MIGRATIONS = [
   "coverage-edit.sql",
   "coverage-lead.sql",
   "coverage-fleet.sql",
-  "coverage-wind-down.sql"
+  "coverage-wind-down.sql",
+  "coverage-form-defaults.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);
@@ -4214,9 +4242,10 @@ function createBoardServer(board, token, directory, reportingToken, {
       } else if (request2.method === "GET" && path === "/coverage/current") {
         respond(response, 200, board.coverageDisplay());
       } else if (request2.method === "GET" && path === "/coverage/pending") {
-        const { window, cancellations, edits } = board.pendingCoverage(allowCoverageWrites);
+        const { window, previous, cancellations, edits } = board.pendingCoverage(allowCoverageWrites);
         respond(response, 200, {
           window: window ? coverageSnapshot(window, allowCoverageWrites) : null,
+          previous,
           cancellations,
           edits,
           can_schedule: allowCoverageWrites

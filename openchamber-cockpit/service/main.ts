@@ -385,9 +385,11 @@ export function createBoardServer(
             } else if (request.method === 'GET' && path === '/coverage/current') {
                 respond(response, 200, board.coverageDisplay());
             } else if (request.method === 'GET' && path === '/coverage/pending') {
-                const { window, cancellations, edits } = board.pendingCoverage(allowCoverageWrites);
+                const { window, previous, cancellations, edits } =
+                    board.pendingCoverage(allowCoverageWrites);
                 respond(response, 200, {
                     window: window ? coverageSnapshot(window, allowCoverageWrites) : null,
+                    previous,
                     cancellations,
                     edits,
                     can_schedule: allowCoverageWrites,

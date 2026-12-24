@@ -300,7 +300,7 @@
         <form id="coverage-form">
             <header>
                 <h2 id="coverage-form-heading">Set your coverage</h2>
-                <p id="coverage-form-zone" class="source-meta"></p>
+                <p id="coverage-form-hint" class="source-meta" hidden>Only future shifts change.</p>
                 <p id="coverage-form-availability" class="source-meta" role="status" hidden>Scheduling is unavailable until Desktop can keep these tasks on this machine.</p>
             </header>
             <div id="coverage-fields-scroll" class="coverage-fields-scroll">
@@ -308,8 +308,8 @@
                 <div class="coverage-choice">
                     <span id="coverage-span-label">Choose</span>
                     <div class="coverage-options" role="group" aria-labelledby="coverage-span-label">
-                        <label><input class="visually-hidden" id="coverage-single" type="radio" name="coverage-span" checked>Single day</label>
-                        <label><input class="visually-hidden" id="coverage-range" type="radio" name="coverage-span">Date range</label>
+                        <label><input class="visually-hidden" id="coverage-single" type="radio" name="coverage-span">Single day</label>
+                        <label><input class="visually-hidden" id="coverage-range" type="radio" name="coverage-span" checked>Date range</label>
                     </div>
                 </div>
                 <div class="coverage-calendar">
@@ -328,7 +328,6 @@
                         <input id="coverage-start-time" type="time" aria-label="Start time" required>
                     </div>
                 </div>
-                <label id="coverage-start-now-option" class="coverage-start-now"><input id="coverage-start-now" type="checkbox">Start now</label>
                 <div class="coverage-choice" role="group" aria-labelledby="coverage-end-label">
                     <span id="coverage-end-label">Window ends</span>
                     <div class="coverage-time-fields">
@@ -336,14 +335,20 @@
                         <input id="coverage-end-time" type="time" aria-label="End time" required>
                     </div>
                 </div>
+                <label id="coverage-start-now-option" class="coverage-choice">
+                    <span>Start now</span><input id="coverage-start-now" type="checkbox">
+                </label>
+                <div class="coverage-choice"><span>Repeat</span><span class="coverage-repeat">Off</span></div>
+                <label class="coverage-choice">
+                    <span>Timezone</span><select id="coverage-timezone"></select>
+                </label>
                 <div class="coverage-choice coverage-hours">
-                    <strong id="coverage-hours-label">On-Call Hours</strong>
+                    <strong id="coverage-hours-label">On-Call Timings</strong>
                     <div class="coverage-options" role="group" aria-labelledby="coverage-hours-label">
                         <label><input class="visually-hidden" id="coverage-continuous" type="radio" name="coverage-mode">24/7</label>
                         <label><input class="visually-hidden" id="coverage-business" type="radio" name="coverage-mode" checked>09:00–17:00</label>
                     </div>
                 </div>
-                <div class="coverage-choice"><span>Repeat</span><span class="coverage-repeat">Off</span></div>
             </fieldset>
             </div>
             <p id="coverage-form-status" class="source-meta" role="status" hidden></p>

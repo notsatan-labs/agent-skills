@@ -490,10 +490,11 @@ form label { display: grid; gap: 4px; }
 form p { margin: 0; }
 form footer { justify-content: flex-end; }
 .coverage-dialog {
+    --coverage-width: 360px;
     --coverage-offset: clamp(12px, var(--coverage-top), max(12px, 100dvh - 420px));
     position: fixed;
-    inset: var(--coverage-offset) clamp(12px, var(--coverage-right), max(12px, 100% - 372px)) auto auto;
-    width: min(360px, calc(100% - 24px));
+    inset: var(--coverage-offset) clamp(12px, var(--coverage-right), max(12px, 100% - var(--coverage-width) - 12px)) auto auto;
+    width: min(var(--coverage-width), calc(100% - 24px));
     max-width: none;
     max-height: calc(100dvh - var(--coverage-offset) - 12px);
     overflow: clip;
@@ -504,11 +505,17 @@ form footer { justify-content: flex-end; }
 }
 .coverage-dialog::backdrop { background: transparent; }
 .coverage-dialog h2 { margin-block-end: 4px; font-size: .93rem; }
+#coverage-dialog {
+    --coverage-width: 396px;
+    --coverage-offset: clamp(12px, var(--coverage-top), max(12px, 100dvh - 462px));
+    padding: 13px;
+}
 #coverage-form {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: calc(100dvh - var(--coverage-offset) - 38px);
+    zoom: 1.1;
+    max-height: calc((100dvh - var(--coverage-offset) - 40px) / 1.1);
 }
 .coverage-inputs {
     display: grid;
@@ -569,9 +576,9 @@ form footer { justify-content: flex-end; }
 }
 .coverage-time-fields { flex-wrap: wrap; justify-content: end; }
 .coverage-time-fields input { color: inherit; width: auto; max-width: 100%; }
-#coverage-start-now-option { display: flex; justify-self: end; align-items: center; }
 #coverage-start-now-option[hidden] { display: none; }
 #coverage-start-now { width: auto; }
+#coverage-timezone { width: auto; max-width: 72%; }
 .coverage-hours, .coverage-form-actions {
     padding-block-start: 7px;
     border-top: 1px solid var(--oc-border, #383730);

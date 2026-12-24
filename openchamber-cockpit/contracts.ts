@@ -166,12 +166,15 @@ export type CoverageMode = 'business_hours' | 'continuous';
 export interface CoverageDraft {
     mode: CoverageMode;
     timezone: string;
+    date_range?: boolean;
     starts_on: string;
     ends_on: string;
     starts_at_time: string;
     ends_at_time: string;
     starts_now: boolean;
 }
+
+export type PreviousCoverage = Omit<CoverageDraft, 'starts_now'> & { starts_at: number };
 
 export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
     id: string;
@@ -211,6 +214,7 @@ export interface WindDownControl extends WindDownReceipt {
 
 export interface CoverageSetup {
     window: CoverageReservation | null;
+    previous: PreviousCoverage | null;
     cancellations: CoverageWindowSummary[];
     edits: CoverageWindowSummary[];
     can_schedule: boolean;

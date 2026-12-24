@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CoverageDisplay, CoverageDisplayWindow } from '../contracts.ts';
+import type { CoverageDisplay, CoverageDisplayWindow, PreviousCoverage } from '../contracts.ts';
 import {
     type CoveragePlan,
     coverageLauncherName,
@@ -82,7 +82,7 @@ export function prepareCoverageStore(
     now: () => number,
 ) {
     const readWindow = database.prepare(`
-        SELECT id, revision, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time,
+        SELECT id, revision, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time,
             starts_at, ends_at, project_id, model, prompt_digest, request_fields,
             cancellation_requested_at, cancelled_at, effective_ends_at
         FROM coverage_effective_windows WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
@@ -153,6 +153,17 @@ export function prepareCoverageStore(
         WHERE cancellation_requested_at IS NOT NULL AND cancelled_at IS NULL
         ORDER BY cancellation_requested_at, starts_at, id
     `);
+    const previousCoverage = database.prepare(`
+        SELECT mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time, starts_at
+        FROM coverage_windows AS window
+        WHERE staged_at IS NULL AND superseded_at IS NULL AND EXISTS (
+            SELECT 1 FROM coverage_revision_shifts AS membership
+            JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+            WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                AND shift.native_task_id IS NOT NULL
+        )
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `);
     const pendingEdits = database.prepare(`
         SELECT id, mode, timezone, starts_at, ends_at FROM coverage_windows
         WHERE staged_at IS NOT NULL ORDER BY staged_at, id
@@ -161,8 +172,8 @@ export function prepareCoverageStore(
     const insertWindow = database.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest
-        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, date_range
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertShift = database.prepare(`
         INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at, launcher_name)
@@ -207,9 +218,13 @@ export function prepareCoverageStore(
     function getCoverage(id: string) {
         const row = readWindow.get(id);
         if (!row) throw new TaskBoardError('Coverage window not found.', 404);
-        const { request_fields: _request, ...window } = row;
+        const { request_fields: _request, date_range, ...window } = row;
         const shifts = readShifts.all(id, window.revision) as unknown as SavedCoverageShift[];
-        return { ...(window as unknown as SavedCoverageWindow), shifts };
+        return {
+            ...(window as unknown as SavedCoverageWindow),
+            date_range: Boolean(date_range),
+            shifts,
+        };
     }
 
     return {
@@ -217,8 +232,14 @@ export function prepareCoverageStore(
         pendingCoverage(allowWrites: boolean) {
             const time = now();
             const pending = pendingWindow.get(time, Number(allowWrites), CHATS_DESTINATION, time);
+            const previous = previousCoverage.get() as
+                | (Omit<PreviousCoverage, 'date_range'> & { date_range: 0 | 1 })
+                | undefined;
             return {
                 window: pending ? getCoverage(pending.id as string) : null,
+                previous: previous
+                    ? { ...previous, date_range: Boolean(previous.date_range) }
+                    : null,
                 cancellations: pendingCancellation.all(),
                 edits: pendingEdits.all(),
             };
@@ -263,7 +284,12 @@ export function prepareCoverageStore(
             return write(() => {
                 const priorWindow = readWindow.get(id);
                 if (priorWindow) {
-                    if (priorWindow.request_fields !== requestFields)
+                    const dateRange =
+                        input.date_range === true || priorWindow.starts_on !== priorWindow.ends_on;
+                    if (
+                        priorWindow.request_fields !== requestFields ||
+                        Boolean(priorWindow.date_range) !== dateRange
+                    )
                         throw new TaskBoardError(
                             'This coverage reservation already has different settings.',
                             409,
@@ -297,6 +323,7 @@ export function prepareCoverageStore(
                     target.projectId,
                     target.model,
                     target.promptDigest,
+                    Number(window.date_range),
                 );
                 let occurrence = 0;
                 for (const shift of coverageShifts(window)) {

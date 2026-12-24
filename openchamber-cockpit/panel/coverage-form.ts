@@ -4,7 +4,8 @@ import type {
     CoverageReservation,
     CoverageSetup,
 } from '../contracts.ts';
-import { connectCoverageCalendar, moveCalendarDate } from './coverage-calendar.ts';
+import { connectCoverageCalendar } from './coverage-calendar.ts';
+import { coverageDay, newCoverageDraft } from './coverage-defaults.ts';
 import { errorMessage, getElement, showError } from './dom.ts';
 
 interface CoverageActions {
@@ -26,15 +27,6 @@ interface EditSession {
     reservation: { revision: number; draft: CoverageDraft } | null;
     verifyActions: boolean;
     finished: boolean;
-}
-
-function today(timeZone?: string) {
-    return new Intl.DateTimeFormat('sv-SE', {
-        timeZone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-    }).format(Date.now());
 }
 
 function canArm(window: CoverageReservation, shift: CoverageReservation['shifts'][number]) {
@@ -76,6 +68,7 @@ function editableDates(saved: CoverageReservation): CoverageDraft {
     return {
         mode: saved.mode,
         timezone: saved.timezone,
+        date_range: saved.date_range,
         starts_on,
         starts_at_time,
         ends_on,
@@ -93,7 +86,8 @@ export function connectCoverageForm(actions: CoverageActions) {
     const fields = getElement('coverage-inputs', HTMLFieldSetElement);
     const status = getElement('coverage-form-status', HTMLElement);
     const error = getElement('coverage-form-error', HTMLElement);
-    const zone = getElement('coverage-form-zone', HTMLElement);
+    const hint = getElement('coverage-form-hint', HTMLElement);
+    const timezone = getElement('coverage-timezone', HTMLSelectElement);
     const availability = getElement('coverage-form-availability', HTMLElement);
     const range = getElement('coverage-range', HTMLInputElement);
     const single = getElement('coverage-single', HTMLInputElement);
@@ -107,7 +101,11 @@ export function connectCoverageForm(actions: CoverageActions) {
     const endTime = getElement('coverage-end-time', HTMLInputElement);
     const close = getElement('close-coverage', HTMLButtonElement);
     const save = getElement('save-coverage', HTMLButtonElement);
-    let timezone = '';
+    const machineZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const zones = new Set(['UTC', ...Intl.supportedValuesOf('timeZone')]);
+    for (const zone of [...zones].sort()) {
+        timezone.add(new Option(zone.replaceAll('_', ' '), zone));
+    }
     let launcher: HTMLButtonElement = setup;
     let reading = 0;
     let saving = false;
@@ -133,7 +131,7 @@ export function connectCoverageForm(actions: CoverageActions) {
     });
 
     function updateDates(cursor?: string, focus = false) {
-        const minimum = pending?.starts_on ?? today(editing ? timezone : undefined);
+        const minimum = pending?.starts_on ?? coverageDay(Date.now(), timezone.value);
         if (startNow.checked) startDay.value = minimum;
         if (single.checked) endDay.value = startDay.value;
         startDay.min = minimum;
@@ -185,27 +183,29 @@ export function connectCoverageForm(actions: CoverageActions) {
     }
 
     function showWindow(window: CoverageReservation | null, draft?: CoverageDraft) {
-        const now = new Date(Date.now());
-        const start = moveCalendarDate(today(), 'day', now.getHours() < 9 ? 0 : 1);
         pending = window;
         heading.textContent = editing
             ? 'Edit coverage'
             : window
               ? 'Finish setting coverage'
               : 'Set your coverage';
-        const values = window ?? draft;
-        timezone = values?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-        zone.textContent = `${editing ? 'Only future shifts change.' : 'Choose a window.'} Time zone: ${timezone}.`;
+        const values = window ?? draft ?? newCoverageDraft(Date.now(), machineZone(), null);
+        if (!zones.has(values.timezone)) {
+            zones.add(values.timezone);
+            timezone.add(new Option(values.timezone.replaceAll('_', ' '), values.timezone));
+        }
+        timezone.value = values.timezone;
+        hint.hidden = !editing;
         availability.hidden = allowNewCoverage || Boolean(window) || reservationUnconfirmed;
-        startDay.value = values?.starts_on ?? start;
-        endDay.value = values?.ends_on ?? start;
-        startTime.value = values?.starts_at_time ?? '09:00';
-        endTime.value = values?.ends_at_time ?? '17:00';
+        startDay.value = values.starts_on;
+        endDay.value = values.ends_on;
+        startTime.value = values.starts_at_time;
+        endTime.value = values.ends_at_time;
         startNow.checked = draft?.starts_now ?? false;
         startNowOption.hidden = Boolean(editing);
-        range.checked = startDay.value !== endDay.value;
+        range.checked = values.date_range === true || startDay.value !== endDay.value;
         single.checked = !range.checked;
-        continuous.checked = values?.mode === 'continuous';
+        continuous.checked = values.mode === 'continuous';
         business.checked = !continuous.checked;
         rangeStart = undefined;
         explicitDates = undefined;
@@ -261,18 +261,24 @@ export function connectCoverageForm(actions: CoverageActions) {
                 reservationUnconfirmed && attempt
                     ? {
                           window: await actions.readReservation(attempt.id),
+                          previous: null,
                           can_schedule: allowNewCoverage,
                       }
                     : await actions.readSetup();
             if (!dialog.open || requested !== reading) return;
-            const { window, can_schedule } = setup;
+            const { window, previous, can_schedule } = setup;
             allowNewCoverage = can_schedule;
             const draft = reservationUnconfirmed ? attempt?.draft : undefined;
             reservationUnconfirmed = false;
-            showWindow(window, window ? undefined : draft);
+            showWindow(
+                window,
+                window
+                    ? undefined
+                    : (draft ?? newCoverageDraft(Date.now(), machineZone(), previous ?? null)),
+            );
             save.disabled = window ? !hasPendingShifts(window) : !allowNewCoverage;
             if (window) describeProgress(window);
-            (window ? (save.disabled ? close : save) : single).focus();
+            (window ? (save.disabled ? close : save) : range.checked ? range : single).focus();
         } catch (failure) {
             if (!dialog.open || requested !== reading) return;
             if (!edit && reservationUnconfirmed && attempt) {
@@ -287,7 +293,8 @@ export function connectCoverageForm(actions: CoverageActions) {
     function readDraft(): CoverageDraft {
         return {
             mode: continuous.checked ? 'continuous' : 'business_hours',
-            timezone,
+            timezone: timezone.value,
+            date_range: range.checked,
             starts_on: startDay.value,
             ends_on: endDay.value,
             starts_at_time: startTime.value,
@@ -347,6 +354,8 @@ export function connectCoverageForm(actions: CoverageActions) {
         const sameDraft =
             values.mode === draft.mode &&
             values.timezone === draft.timezone &&
+            values.date_range ===
+                (draft.date_range === true || draft.starts_on !== draft.ends_on) &&
             values.starts_on === draft.starts_on &&
             values.starts_at_time === draft.starts_at_time &&
             values.ends_on === draft.ends_on &&
@@ -507,6 +516,10 @@ export function connectCoverageForm(actions: CoverageActions) {
             updateDates(input === endDay ? endDay.value : startDay.value);
         });
     }
+    timezone.addEventListener('change', () => {
+        rangeStart = undefined;
+        updateDates(startDay.value);
+    });
     startNow.addEventListener('change', () => {
         if (startNow.checked) explicitDates = { start: startDay.value, end: endDay.value };
         else if (explicitDates) {

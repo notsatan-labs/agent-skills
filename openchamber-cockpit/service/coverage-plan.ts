@@ -5,6 +5,7 @@ const DAY = 86_400_000;
 const MINUTE = 60_000;
 
 export interface CoveragePlan extends Omit<CoverageDraft, 'starts_now'> {
+    date_range: boolean;
     starts_at: number;
     ends_at: number;
 }
@@ -114,6 +115,9 @@ export function planCoverage(
     if (input.starts_now !== undefined && typeof input.starts_now !== 'boolean') {
         throw new TaskBoardError('Start now must be true or false.');
     }
+    if (input.date_range !== undefined && typeof input.date_range !== 'boolean') {
+        throw new TaskBoardError('Choose Single day or Date range.');
+    }
     if (input.repeat !== undefined && input.repeat !== false) {
         throw new TaskBoardError('Repeating coverage is not available yet.');
     }
@@ -129,6 +133,7 @@ export function planCoverage(
     const plan: CoveragePlan = {
         mode: input.mode,
         timezone: clock.resolvedOptions().timeZone,
+        date_range: input.date_range === true || start.day !== end.day,
         starts_on: start.day,
         ends_on: end.day,
         starts_at_time: start.time,

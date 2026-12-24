@@ -28,7 +28,7 @@ export function prepareCoverageEdits(
     readCoverage: (id: string) => SavedCoverageWindow & { shifts: SavedCoverageShift[] },
 ) {
     const draft = db.prepare(`
-        SELECT revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on, ends_at_time
+        SELECT revision, request_fields, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time
         FROM coverage_windows WHERE id = ? AND staged_at IS NOT NULL
     `);
     const actions = db.prepare(`
@@ -45,10 +45,10 @@ export function prepareCoverageEdits(
     const stageWindow = db.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range
         ) VALUES (
             $id, $revision, $request_fields, $mode, $timezone, $starts_on, $starts_at_time,
-            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at
+            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range
         )
     `);
     const stageShift = db.prepare(`
@@ -223,7 +223,7 @@ export function prepareCoverageEdits(
         getCoverageEdit(id: string) {
             const row = draft.get(id);
             if (!row) return null;
-            const { request_fields: _request, ...window } = row;
+            const { request_fields: _request, date_range, ...window } = row;
             return {
                 id,
                 ...(window as unknown as Pick<
@@ -236,6 +236,7 @@ export function prepareCoverageEdits(
                     | 'ends_on'
                     | 'ends_at_time'
                 >),
+                date_range: Boolean(date_range),
                 actions: actions.all(id, row.revision) as unknown as SavedCoverageEditAction[],
             };
         },
@@ -425,7 +426,13 @@ export function prepareCoverageEdits(
                     );
                 const pending = draft.get(id);
                 if (pending) {
-                    if (pending.request_fields === requestFields) return pending.revision as number;
+                    const dateRange =
+                        input.date_range === true || pending.starts_on !== pending.ends_on;
+                    if (
+                        pending.request_fields === requestFields &&
+                        Boolean(pending.date_range) === dateRange
+                    )
+                        return pending.revision as number;
                     throw new TaskBoardError(
                         'Check the pending edit before changing these settings.',
                         409,
@@ -468,6 +475,7 @@ export function prepareCoverageEdits(
                 const revision = (latest.get(id)?.revision as number) + 1;
                 stageWindow.run({
                     ...updated,
+                    date_range: Number(updated.date_range),
                     id,
                     revision,
                     request_fields: requestFields,

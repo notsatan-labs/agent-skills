@@ -52,6 +52,7 @@ const MIGRATIONS = [
     'coverage-lead.sql',
     'coverage-fleet.sql',
     'coverage-wind-down.sql',
+    'coverage-form-defaults.sql',
 ];
 
 type CommentBoard = 'task' | 'on_call';
