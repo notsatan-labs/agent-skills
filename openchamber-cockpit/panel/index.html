@@ -53,7 +53,7 @@
                         <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
                         <svg class="refresh-outline" aria-hidden="true"><path pathLength="1"></path></svg>
                     </button>
-                    <button class="primary" type="button" id="set-coverage" aria-haspopup="dialog" hidden>+ Set coverage <span aria-hidden="true">▾</span></button>
+                    <button class="primary" type="button" id="set-coverage" aria-haspopup="dialog" hidden>+ Add On-Call</button>
                     <div id="recover-cancellation" class="actions" hidden></div>
                 </div>
             </header>
@@ -299,7 +299,7 @@
     <dialog id="coverage-dialog" class="coverage-dialog" aria-labelledby="coverage-form-heading" closedby="any">
         <form id="coverage-form">
             <header>
-                <h2 id="coverage-form-heading">Set your coverage</h2>
+                <h2 id="coverage-form-heading">Add On-Call</h2>
                 <p id="coverage-form-hint" class="source-meta" hidden>Only future shifts change.</p>
                 <p id="coverage-form-availability" class="source-meta" role="status" hidden>Scheduling is unavailable until Desktop can keep these tasks on this machine.</p>
             </header>
@@ -335,12 +335,17 @@
                         <input id="coverage-end-time" type="time" aria-label="End time" required>
                     </div>
                 </div>
-                <label id="coverage-start-now-option" class="coverage-choice">
-                    <span>Start now</span><input id="coverage-start-now" type="checkbox">
-                </label>
-                <div class="coverage-choice"><span>Repeat</span><span class="coverage-repeat">Off</span></div>
+                <div id="coverage-start-now-option" class="coverage-choice">
+                    <span id="coverage-start-now-label">Start now</span>
+                    <button id="coverage-start-now" class="coverage-switch" type="button" aria-labelledby="coverage-start-now-label" aria-pressed="false">Off</button>
+                </div>
+                <div class="coverage-choice">
+                    <span id="coverage-repeat-label">Repeat monthly</span>
+                    <button id="coverage-repeat" class="coverage-switch" type="button" aria-labelledby="coverage-repeat-label" aria-pressed="false" title="Repeat this window in each of the next three months">Off</button>
+                </div>
                 <label class="coverage-choice">
-                    <span>Timezone</span><select id="coverage-timezone"></select>
+                    <span>Timezone</span>
+                    <span class="coverage-timezone-control"><select id="coverage-timezone"></select></span>
                 </label>
                 <div class="coverage-choice coverage-hours">
                     <strong id="coverage-hours-label">On-Call Timings</strong>
@@ -355,7 +360,7 @@
             <p id="coverage-form-error" class="error" role="alert" hidden></p>
             <footer class="actions coverage-form-actions">
                 <button type="button" id="close-coverage">Cancel</button>
-                <button class="primary" type="button" id="save-coverage">Save window</button>
+                <button class="primary" type="button" id="save-coverage">Save Schedule</button>
             </footer>
         </form>
     </dialog>

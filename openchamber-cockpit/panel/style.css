@@ -511,6 +511,7 @@ form footer { justify-content: flex-end; }
     padding: 13px;
 }
 #coverage-form {
+    --coverage-time-width: 7rem;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -535,14 +536,14 @@ form footer { justify-content: flex-end; }
     gap: 5px;
 }
 .coverage-choice, .coverage-month { justify-content: space-between; }
-.coverage-options label, .coverage-repeat, .coverage-time-fields input {
+.coverage-options label, .coverage-switch, .coverage-time-fields input, #coverage-timezone {
     padding: 3px 6px;
     border: 1px solid var(--oc-border, #383730);
     border-radius: 4px;
     background: var(--oc-bg, #191917);
 }
 .coverage-options label { cursor: pointer; }
-.coverage-options label:has(:checked) {
+.coverage-options label:has(:checked), .coverage-switch[aria-pressed="true"] {
     color: var(--oc-primary-text, #f0bc9c);
     border-color: color-mix(in srgb, var(--oc-primary-text, #f0bc9c) 62%, var(--oc-border, #383730));
 }
@@ -556,7 +557,8 @@ form footer { justify-content: flex-end; }
     border-radius: 6px;
     background: color-mix(in srgb, var(--oc-bg, #191917) 35%, var(--oc-elevated, #23221e));
 }
-.coverage-month button { padding: 0 5px; border: 0; }
+.coverage-month { padding-block: 3px; text-align: center; }
+.coverage-month button { padding: 3px 8px; border: 0; }
 .coverage-weekdays, .coverage-days {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -576,9 +578,26 @@ form footer { justify-content: flex-end; }
 }
 .coverage-time-fields { flex-wrap: wrap; justify-content: end; }
 .coverage-time-fields input { color: inherit; width: auto; max-width: 100%; }
+.coverage-time-fields input[type="time"], #coverage-timezone {
+    width: var(--coverage-time-width);
+    max-width: 100%;
+}
 #coverage-start-now-option[hidden] { display: none; }
-#coverage-start-now { width: auto; }
-#coverage-timezone { width: auto; max-width: 72%; }
+.coverage-switch { min-width: 2.5em; }
+.coverage-timezone-control { position: relative; display: flex; min-width: 0; }
+.coverage-timezone-control::after {
+    content: "";
+    position: absolute;
+    inset-block-start: calc(50% - .35em);
+    inset-inline-end: .65em;
+    width: .45em;
+    height: .45em;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+    pointer-events: none;
+}
+#coverage-timezone { appearance: none; padding-inline-end: 1.5em; text-overflow: ellipsis; }
 .coverage-hours, .coverage-form-actions {
     padding-block-start: 7px;
     border-top: 1px solid var(--oc-border, #383730);

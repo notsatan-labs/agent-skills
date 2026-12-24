@@ -93,8 +93,6 @@ export async function reserveCoverage(
 ) {
     if (typeof input.id !== 'string')
         throw new TaskBoardError('A valid coverage reservation ID is required.');
-    if (input.repeat !== undefined && input.repeat !== false)
-        throw new TaskBoardError('Repeating coverage is not available yet.');
     let target: Parameters<Board['reserveCoverage']>[2];
     try {
         const saved = board.getCoverage(input.id);

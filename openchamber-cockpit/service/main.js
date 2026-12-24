@@ -680,8 +680,6 @@ function coverageSnapshot({ prompt_digest: _digest, ...window }, allowWrites) {
 async function reserveCoverage(board, directory, input, allowWrites) {
   if (typeof input.id !== "string")
     throw new TaskBoardError("A valid coverage reservation ID is required.");
-  if (input.repeat !== void 0 && input.repeat !== false)
-    throw new TaskBoardError("Repeating coverage is not available yet.");
   let target;
   try {
     const saved = board.getCoverage(input.id);
@@ -961,6 +959,7 @@ async function registerLead(board, shiftId, caller, verifyLead) {
 // service/coverage-plan.ts
 var DAY = 864e5;
 var MINUTE = 6e4;
+var MONTHLY_REPEATS = 3;
 function coverageLauncherName(id, revision, occurrence) {
   return `On-Call launcher \xB7 ${id}:${revision}:${occurrence}`;
 }
@@ -1022,22 +1021,47 @@ function minuteOnDay(clock, day, time) {
   }
   return { day, time, instant: matches[0] };
 }
-function* coverageShifts(plan) {
-  if (plan.mode === "continuous") {
-    yield { starts_at: plan.starts_at, ends_at: plan.ends_at };
-    return;
-  }
-  const clock = coverageClock(plan.timezone);
-  let day = plan.starts_on;
-  while (true) {
-    const start = Math.max(plan.starts_at, minuteOnDay(clock, day, "09:00").instant);
-    const end = Math.min(plan.ends_at, minuteOnDay(clock, day, "17:00").instant);
-    if (start < end) yield { starts_at: start, ends_at: end };
-    if (day === plan.ends_on) return;
-    day = new Date(Date.parse(day) + DAY).toISOString().slice(0, 10);
+function* coverageWindows(plan, clock = coverageClock(plan.timezone)) {
+  let cutoff = plan.repeat ? minuteOnDay(clock, plan.ends_on, plan.ends_at_time).instant : plan.ends_at;
+  yield {
+    starts_on: plan.starts_on,
+    ends_on: plan.ends_on,
+    starts_at: plan.starts_at,
+    ends_at: cutoff
+  };
+  if (!plan.repeat) return;
+  const anchor = /* @__PURE__ */ new Date(`${plan.starts_on}T00:00:00Z`);
+  const duration = Date.parse(plan.ends_on) - anchor.getTime();
+  for (let month = 1; month <= MONTHLY_REPEATS; month++) {
+    const date = new Date(anchor);
+    date.setUTCMonth(anchor.getUTCMonth() + month + 1, 0);
+    date.setUTCDate(Math.min(anchor.getUTCDate(), date.getUTCDate()));
+    const starts_on = date.toISOString().split("T")[0];
+    const ends_on = new Date(date.getTime() + duration).toISOString().split("T")[0];
+    const starts_at = minuteOnDay(clock, starts_on, plan.starts_at_time).instant;
+    if (starts_at < cutoff) throw new TaskBoardError("Monthly coverage windows overlap.");
+    cutoff = minuteOnDay(clock, ends_on, plan.ends_at_time).instant;
+    yield { starts_on, ends_on, starts_at, ends_at: cutoff };
   }
 }
-function planCoverage(input, now) {
+function* coverageShifts(plan) {
+  const clock = coverageClock(plan.timezone);
+  for (const window of coverageWindows(plan, clock)) {
+    if (plan.mode === "continuous") {
+      yield { starts_at: window.starts_at, ends_at: window.ends_at };
+      continue;
+    }
+    let day = window.starts_on;
+    while (true) {
+      const start = Math.max(window.starts_at, minuteOnDay(clock, day, "09:00").instant);
+      const end = Math.min(window.ends_at, minuteOnDay(clock, day, "17:00").instant);
+      if (start < end) yield { starts_at: start, ends_at: end };
+      if (day === window.ends_on) break;
+      day = new Date(Date.parse(day) + DAY).toISOString().slice(0, 10);
+    }
+  }
+}
+function planCoverage(input, now, preserveMonthlyAnchor = false) {
   if (input.mode !== "business_hours" && input.mode !== "continuous") {
     throw new TaskBoardError("Choose 24/7 or 09:00\u201317:00 coverage.");
   }
@@ -1047,20 +1071,21 @@ function planCoverage(input, now) {
   if (input.date_range !== void 0 && typeof input.date_range !== "boolean") {
     throw new TaskBoardError("Choose Single day or Date range.");
   }
-  if (input.repeat !== void 0 && input.repeat !== false) {
-    throw new TaskBoardError("Repeating coverage is not available yet.");
+  if (input.repeat !== void 0 && typeof input.repeat !== "boolean") {
+    throw new TaskBoardError("Choose whether coverage repeats monthly.");
   }
   const clock = coverageClock(input.timezone);
   const end = minuteOnDay(clock, input.ends_on, input.ends_at_time);
   const nextMinute = Math.ceil((now + MINUTE) / MINUTE) * MINUTE;
   const start = input.starts_now ? { ...wallClock(clock, nextMinute), instant: nextMinute } : minuteOnDay(clock, input.starts_on, input.starts_at_time);
-  if (start.instant <= now || start.instant >= end.instant || start.day > end.day) {
+  if (!preserveMonthlyAnchor && start.instant <= now || start.instant >= end.instant || start.day > end.day) {
     throw new TaskBoardError("Coverage must start in the future and end after it starts.");
   }
   const plan = {
     mode: input.mode,
     timezone: clock.resolvedOptions().timeZone,
     date_range: input.date_range === true || start.day !== end.day,
+    repeat: input.repeat === true,
     starts_on: start.day,
     ends_on: end.day,
     starts_at_time: start.time,
@@ -1068,6 +1093,9 @@ function planCoverage(input, now) {
     starts_at: start.instant,
     ends_at: end.instant
   };
+  if (plan.repeat) {
+    for (const window of coverageWindows(plan, clock)) plan.ends_at = window.ends_at;
+  }
   const first = coverageShifts(plan).next();
   if (first.done) throw new TaskBoardError("The window does not include an On-Call shift.");
   if (input.starts_now && first.value.starts_at !== start.instant) {
@@ -1331,29 +1359,42 @@ function planFutureLaunchers(stored, requested, now) {
 // service/coverage-store.ts
 var MAX_DAILY_SHIFTS = 366;
 function prepareCoverageOverlap(database) {
-  return database.prepare(`
-        SELECT 1 FROM coverage_windows AS window
+  const candidates = database.prepare(`
+        SELECT timezone, repeat, starts_on, ends_on, starts_at_time, ends_at_time, starts_at, ends_at,
+            EXISTS (SELECT 1 FROM coverage_revision_shifts AS membership
+                JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+                WHERE membership.window_id = window.id AND membership.window_revision = window.revision
+                    AND shift.starts_at < $ends AND shift.ends_at > $starts
+                    AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+            ) AS attempted_overlap
+        FROM coverage_windows AS window
         WHERE id <> $id AND cancelled_at IS NULL AND superseded_at IS NULL
-            AND (
-                (starts_at < $ends AND ends_at > $starts)
-                OR EXISTS (SELECT 1 FROM coverage_revision_shifts AS membership
-                    JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-                    WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-                        AND shift.starts_at < $ends AND shift.ends_at > $starts
-                        AND shift.attempted_at IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL)
-            )
+            AND ((starts_at < $ends AND ends_at > $starts) OR attempted_overlap)
             AND (project_id = $project OR EXISTS (
                 SELECT 1 FROM coverage_revision_shifts AS membership
                 JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
                 WHERE membership.window_id = window.id AND membership.window_revision = window.revision
                     AND shift.attempted_at IS NOT NULL
             ))
-        LIMIT 1
     `);
+  return (id, project, plan, after = plan.starts_at) => {
+    for (const { starts_at, ends_at: ends } of coverageWindows(plan)) {
+      if (ends <= after) continue;
+      const starts = Math.max(starts_at, after);
+      for (const row of candidates.all({ id, project, starts, ends })) {
+        if (row.attempted_overlap || !row.repeat) return true;
+        const saved = row;
+        for (const window of coverageWindows({ ...saved, repeat: true })) {
+          if (window.starts_at < ends && window.ends_at > starts) return true;
+        }
+      }
+    }
+    return false;
+  };
 }
 function prepareCoverageStore(database, write, now) {
   const readWindow = database.prepare(`
-        SELECT id, revision, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time,
+        SELECT id, revision, mode, timezone, date_range, repeat, starts_on, starts_at_time, ends_on, ends_at_time,
             starts_at, ends_at, project_id, model, prompt_digest, request_fields,
             cancellation_requested_at, cancelled_at, effective_ends_at
         FROM coverage_effective_windows WHERE id = ? AND staged_at IS NULL AND superseded_at IS NULL
@@ -1370,26 +1411,22 @@ function prepareCoverageStore(database, write, now) {
     `);
   const displayWindow = database.prepare(`
         WITH candidates AS (
-            SELECT id, revision, mode, timezone, starts_at,
-                effective_ends_at AS ends_at,
-                EXISTS (
-                    SELECT 1 FROM coverage_revision_shifts AS membership
-                    JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-                    WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-                        AND shift.starts_at <= $now AND shift.effective_ends_at > $now
-                        AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
-                ) AS active
-            FROM coverage_effective_windows AS window WHERE cancelled_at IS NULL
-                AND staged_at IS NULL AND superseded_at IS NULL
-                AND EXISTS (
-                    SELECT 1 FROM coverage_revision_shifts AS membership
-                    JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-                    WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-                        AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
-                )
+            SELECT window.id, window.revision, window.mode, window.timezone, window.repeat,
+                window.starts_at, window.effective_ends_at AS ends_at,
+                max(shift.starts_at <= $now AND shift.effective_ends_at > $now) AS active,
+                min(shift.starts_at) FILTER (WHERE shift.starts_at > $now) AS next_start
+            FROM coverage_effective_windows AS window
+            JOIN coverage_revision_shifts AS membership
+                ON membership.window_id = window.id AND membership.window_revision = window.revision
+            JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
+            WHERE window.cancelled_at IS NULL AND window.staged_at IS NULL AND window.superseded_at IS NULL
+                AND window.effective_ends_at > $now
+                AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
+            GROUP BY window.id, window.revision
         )
-        SELECT id, revision, mode, timezone, starts_at, ends_at FROM candidates
-        WHERE ends_at > $now ORDER BY active DESC, starts_at, revision DESC LIMIT 1
+        SELECT id, revision, mode, timezone, repeat, starts_at, ends_at FROM candidates
+        ORDER BY active DESC, CASE WHEN NOT active THEN next_start END NULLS LAST, starts_at, revision DESC
+        LIMIT 1
     `);
   const displayShifts = database.prepare(`
         SELECT shift.starts_at, shift.effective_ends_at AS ends_at, shift.ends_at AS planned_ends_at,
@@ -1425,7 +1462,7 @@ function prepareCoverageStore(database, write, now) {
         ORDER BY cancellation_requested_at, starts_at, id
     `);
   const previousCoverage = database.prepare(`
-        SELECT mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time, starts_at
+        SELECT mode, timezone, date_range, repeat, starts_on, starts_at_time, ends_on, ends_at_time, starts_at
         FROM coverage_windows AS window
         WHERE staged_at IS NULL AND superseded_at IS NULL AND EXISTS (
             SELECT 1 FROM coverage_revision_shifts AS membership
@@ -1443,8 +1480,8 @@ function prepareCoverageStore(database, write, now) {
   const insertWindow = database.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, date_range
-        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, date_range, repeat
+        ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
   const insertShift = database.prepare(`
         INSERT INTO coverage_shifts (window_id, window_revision, occurrence, starts_at, ends_at, launcher_name)
@@ -1488,11 +1525,12 @@ function prepareCoverageStore(database, write, now) {
   function getCoverage(id) {
     const row = readWindow.get(id);
     if (!row) throw new TaskBoardError("Coverage window not found.", 404);
-    const { request_fields: _request, date_range, ...window } = row;
+    const { request_fields: _request, date_range, repeat, ...window } = row;
     const shifts = readShifts.all(id, window.revision);
     return {
       ...window,
       date_range: Boolean(date_range),
+      repeat: Boolean(repeat),
       shifts
     };
   }
@@ -1504,7 +1542,11 @@ function prepareCoverageStore(database, write, now) {
       const previous = previousCoverage.get();
       return {
         window: pending ? getCoverage(pending.id) : null,
-        previous: previous ? { ...previous, date_range: Boolean(previous.date_range) } : null,
+        previous: previous ? {
+          ...previous,
+          date_range: Boolean(previous.date_range),
+          repeat: Boolean(previous.repeat)
+        } : null,
         cancellations: pendingCancellation.all(),
         edits: pendingEdits.all()
       };
@@ -1513,7 +1555,7 @@ function prepareCoverageStore(database, write, now) {
       const revision = readRevision.get()?.coverage_revision;
       const saved = displayWindow.get({ now: now() });
       if (!saved) return { revision, window: null };
-      const { revision: windowRevision, ...window } = saved;
+      const { revision: windowRevision, repeat, ...window } = saved;
       const shifts = displayShifts.all(window.id, windowRevision).map(({ starts_at, ends_at, planned_ends_at, mode, timezone }) => ({
         starts_at,
         ends_at,
@@ -1523,7 +1565,11 @@ function prepareCoverageStore(database, write, now) {
       }));
       return {
         revision,
-        window: { ...window, shifts }
+        window: {
+          ...window,
+          repeat: Boolean(repeat),
+          shifts
+        }
       };
     },
     reserveCoverage(id, input, target) {
@@ -1544,7 +1590,7 @@ function prepareCoverageStore(database, write, now) {
         const priorWindow = readWindow.get(id);
         if (priorWindow) {
           const dateRange = input.date_range === true || priorWindow.starts_on !== priorWindow.ends_on;
-          if (priorWindow.request_fields !== requestFields || Boolean(priorWindow.date_range) !== dateRange)
+          if (priorWindow.request_fields !== requestFields || Boolean(priorWindow.date_range) !== dateRange || Boolean(priorWindow.repeat) !== (input.repeat ?? false))
             throw new TaskBoardError(
               "This coverage reservation already has different settings.",
               409
@@ -1552,12 +1598,7 @@ function prepareCoverageStore(database, write, now) {
           return getCoverage(id);
         }
         const window = planCoverage(input, now());
-        if (overlap.get({
-          id,
-          ends: window.ends_at,
-          starts: window.starts_at,
-          project: target.projectId
-        }))
+        if (overlap(id, target.projectId, window))
           throw new TaskBoardError(
             "A coverage window is already reserved for this time.",
             409
@@ -1576,7 +1617,8 @@ function prepareCoverageStore(database, write, now) {
           target.projectId,
           target.model,
           target.promptDigest,
-          Number(window.date_range)
+          Number(window.date_range),
+          Number(window.repeat)
         );
         let occurrence = 0;
         for (const shift of coverageShifts(window)) {
@@ -1654,7 +1696,7 @@ function prepareCoverageStore(database, write, now) {
 // service/coverage-edit-store.ts
 function prepareCoverageEdits(db, write, now, readCoverage) {
   const draft = db.prepare(`
-        SELECT revision, request_fields, mode, timezone, date_range, starts_on, starts_at_time, ends_on, ends_at_time
+        SELECT revision, request_fields, mode, timezone, date_range, repeat, starts_on, starts_at_time, ends_on, ends_at_time
         FROM coverage_windows WHERE id = ? AND staged_at IS NOT NULL
     `);
   const actions = db.prepare(`
@@ -1671,10 +1713,10 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
   const stageWindow = db.prepare(`
         INSERT INTO coverage_windows (
             id, revision, request_fields, mode, timezone, starts_on, starts_at_time, ends_on,
-            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range
+            ends_at_time, starts_at, ends_at, project_id, model, prompt_digest, staged_at, date_range, repeat
         ) VALUES (
             $id, $revision, $request_fields, $mode, $timezone, $starts_on, $starts_at_time,
-            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range
+            $ends_on, $ends_at_time, $starts_at, $ends_at, $project_id, $model, $prompt_digest, $staged_at, $date_range, $repeat
         )
     `);
   const stageShift = db.prepare(`
@@ -1848,11 +1890,12 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
     getCoverageEdit(id) {
       const row = draft.get(id);
       if (!row) return null;
-      const { request_fields: _request, date_range, ...window } = row;
+      const { request_fields: _request, date_range, repeat, ...window } = row;
       return {
         id,
         ...window,
         date_range: Boolean(date_range),
+        repeat: Boolean(repeat),
         actions: actions.all(id, row.revision)
       };
     },
@@ -2000,35 +2043,46 @@ function prepareCoverageEdits(db, write, now, readCoverage) {
         const { project_id, model, prompt_digest } = saved;
         if (project_id !== CHATS_DESTINATION || saved.cancellation_requested_at !== null || saved.effective_ends_at <= time)
           throw new TaskBoardError("This coverage window is no longer editable.", 409);
-        const { first_shift: _first, ...updated } = planCoverage(input, time);
-        if (overlap.get({
+        const preserveMonthlyAnchor = saved.repeat && input.starts_on === saved.starts_on;
+        const { first_shift: _first, ...updated } = planCoverage(
+          input,
+          time,
+          preserveMonthlyAnchor
+        );
+        const history = retainedActive.all(
           id,
-          ends: updated.ends_at,
-          starts: updated.starts_at,
-          project: project_id
-        }))
-          throw new TaskBoardError(
-            "A coverage window is already reserved for this time.",
-            409
-          );
+          expectedRevision,
+          time
+        );
+        const existing = [...saved.shifts, ...history];
         const requested = [];
         for (const shift of coverageShifts(updated)) {
+          if (shift.starts_at <= time) {
+            if (shift.ends_at > time && !existing.some(
+              (prior) => prior.starts_at <= time && prior.ends_at >= shift.ends_at
+            ))
+              throw new TaskBoardError(
+                "A shift that has already started cannot be added or extended. Choose a future start."
+              );
+            continue;
+          }
           if (requested.length === MAX_DAILY_SHIFTS)
             throw new TaskBoardError(
               "Reserve at most 366 daily coverage shifts at a time."
             );
           requested.push(shift);
         }
-        const history = retainedActive.all(
-          id,
-          expectedRevision,
-          time
-        );
-        const plan = planFutureLaunchers([...saved.shifts, ...history], requested, time);
+        if (overlap(id, project_id, updated, time))
+          throw new TaskBoardError(
+            "A coverage window is already reserved for this time.",
+            409
+          );
+        const plan = planFutureLaunchers(existing, requested, time);
         const revision = latest.get(id)?.revision + 1;
         stageWindow.run({
           ...updated,
           date_range: Number(updated.date_range),
+          repeat: Number(updated.repeat),
           id,
           revision,
           request_fields: requestFields,
@@ -3343,7 +3397,8 @@ var MIGRATIONS = [
   "coverage-lead.sql",
   "coverage-fleet.sql",
   "coverage-wind-down.sql",
-  "coverage-form-defaults.sql"
+  "coverage-form-defaults.sql",
+  "coverage-repeat.sql"
 ];
 function transact(database, begin, operation) {
   database.exec(begin);

@@ -42,7 +42,7 @@ function hasPendingShifts(window: CoverageReservation) {
 
 function editableDates(saved: CoverageReservation): CoverageDraft {
     const now = Date.now();
-    if (saved.starts_at > now) return { ...saved, starts_now: false };
+    if (saved.repeat || saved.starts_at > now) return { ...saved, starts_now: false };
     const savedEnd = saved.effective_ends_at ?? saved.ends_at;
     const next = saved.shifts.find(({ starts_at }) => starts_at > now);
     const start =
@@ -93,8 +93,9 @@ export function connectCoverageForm(actions: CoverageActions) {
     const single = getElement('coverage-single', HTMLInputElement);
     const continuous = getElement('coverage-continuous', HTMLInputElement);
     const business = getElement('coverage-business', HTMLInputElement);
-    const startNow = getElement('coverage-start-now', HTMLInputElement);
-    const startNowOption = getElement('coverage-start-now-option', HTMLLabelElement);
+    const startNow = getElement('coverage-start-now', HTMLButtonElement);
+    const repeat = getElement('coverage-repeat', HTMLButtonElement);
+    const startNowOption = getElement('coverage-start-now-option', HTMLElement);
     const startDay = getElement('coverage-start-day', HTMLInputElement);
     const endDay = getElement('coverage-end-day', HTMLInputElement);
     const startTime = getElement('coverage-start-time', HTMLInputElement);
@@ -117,8 +118,14 @@ export function connectCoverageForm(actions: CoverageActions) {
     let explicitDates: { start: string; end: string } | undefined;
     let editing: EditSession | null = null;
 
+    const isOn = (button: HTMLButtonElement) => button.getAttribute('aria-pressed') === 'true';
+    function setSwitch(button: HTMLButtonElement, enabled: boolean) {
+        button.setAttribute('aria-pressed', String(enabled));
+        button.textContent = enabled ? 'On' : 'Off';
+    }
+
     const drawCalendar = connectCoverageCalendar((day) => {
-        if (startNow.checked) endDay.value = day;
+        if (isOn(startNow)) endDay.value = day;
         else if (single.checked || rangeStart === undefined) {
             startDay.value = day;
             endDay.value = day;
@@ -131,21 +138,27 @@ export function connectCoverageForm(actions: CoverageActions) {
     });
 
     function updateDates(cursor?: string, focus = false) {
-        const minimum = pending?.starts_on ?? coverageDay(Date.now(), timezone.value);
-        if (startNow.checked) startDay.value = minimum;
+        timezone.title = timezone.selectedOptions[0]?.text ?? '';
+        const today = coverageDay(Date.now(), timezone.value);
+        const saved = editing?.state?.window;
+        const minimum =
+            pending?.starts_on ??
+            (saved?.repeat && saved.starts_on < today ? saved.starts_on : today);
+        const immediate = isOn(startNow);
+        if (immediate) startDay.value = minimum;
         if (single.checked) endDay.value = startDay.value;
         startDay.min = minimum;
         endDay.min = startDay.value || minimum;
-        startDay.disabled = startNow.checked;
-        startTime.disabled = startNow.checked;
+        startDay.disabled = immediate;
+        startTime.disabled = immediate;
         endDay.disabled = single.checked;
         drawCalendar({
             startsOn: startDay.value,
             endsOn: endDay.value,
             minimumDate: minimum,
-            cursor: startNow.checked && single.checked ? startDay.value : cursor,
+            cursor: immediate && single.checked ? startDay.value : cursor,
             focus,
-            disabled: startNow.checked && single.checked,
+            disabled: immediate && single.checked,
         });
     }
 
@@ -176,7 +189,7 @@ export function connectCoverageForm(actions: CoverageActions) {
                 : 'Save changes'
             : locked
               ? 'Retry scheduling'
-              : 'Save window';
+              : 'Save Schedule';
         close.textContent = locked ? 'Close' : 'Cancel';
         if (canDiscardEdit()) close.textContent = 'Discard edit';
         save.hidden = Boolean(editing?.finished);
@@ -188,7 +201,7 @@ export function connectCoverageForm(actions: CoverageActions) {
             ? 'Edit coverage'
             : window
               ? 'Finish setting coverage'
-              : 'Set your coverage';
+              : 'Add On-Call';
         const values = window ?? draft ?? newCoverageDraft(Date.now(), machineZone(), null);
         if (!zones.has(values.timezone)) {
             zones.add(values.timezone);
@@ -201,7 +214,8 @@ export function connectCoverageForm(actions: CoverageActions) {
         endDay.value = values.ends_on;
         startTime.value = values.starts_at_time;
         endTime.value = values.ends_at_time;
-        startNow.checked = draft?.starts_now ?? false;
+        setSwitch(startNow, draft?.starts_now ?? false);
+        setSwitch(repeat, values.repeat === true);
         startNowOption.hidden = Boolean(editing);
         range.checked = values.date_range === true || startDay.value !== endDay.value;
         single.checked = !range.checked;
@@ -295,11 +309,12 @@ export function connectCoverageForm(actions: CoverageActions) {
             mode: continuous.checked ? 'continuous' : 'business_hours',
             timezone: timezone.value,
             date_range: range.checked,
+            repeat: isOn(repeat),
             starts_on: startDay.value,
             ends_on: endDay.value,
             starts_at_time: startTime.value,
             ends_at_time: endTime.value,
-            starts_now: startNow.checked,
+            starts_now: isOn(startNow),
         };
     }
 
@@ -354,6 +369,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         const sameDraft =
             values.mode === draft.mode &&
             values.timezone === draft.timezone &&
+            Boolean(values.repeat) === Boolean(draft.repeat) &&
             values.date_range ===
                 (draft.date_range === true || draft.starts_on !== draft.ends_on) &&
             values.starts_on === draft.starts_on &&
@@ -520,8 +536,11 @@ export function connectCoverageForm(actions: CoverageActions) {
         rangeStart = undefined;
         updateDates(startDay.value);
     });
-    startNow.addEventListener('change', () => {
-        if (startNow.checked) explicitDates = { start: startDay.value, end: endDay.value };
+    repeat.addEventListener('click', () => setSwitch(repeat, !isOn(repeat)));
+    startNow.addEventListener('click', () => {
+        const immediate = !isOn(startNow);
+        setSwitch(startNow, immediate);
+        if (immediate) explicitDates = { start: startDay.value, end: endDay.value };
         else if (explicitDates) {
             startDay.value = explicitDates.start;
             endDay.value = explicitDates.end;
