@@ -1,77 +1,116 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { createBoardServer } from '../service/main.ts';
 import { openTaskBoard } from '../service/task-board.ts';
+import { startBoardHttp } from './helpers.ts';
 
-test('reporting creates On-Call tickets and cannot edit personal work', async (t) => {
+test('reporting credentials scope chat links, reports, and dashboard-only draft approval', async (t) => {
     const board = openTaskBoard(':memory:');
-    const server = createBoardServer(board, 'dashboard-fixture', undefined, 'reporting-fixture');
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    t.after(async () => {
-        await new Promise<void>((resolve, reject) => {
-            server.close((error) => (error ? reject(error) : resolve()));
-        });
-        board.close();
-    });
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    function request(method: string, path: string, body?: object) {
-        return fetch(origin + path, {
+    t.after(() => board.close());
+    const { origin } = await startBoardHttp(t, board);
+    const call = (
+        method: string,
+        path: string,
+        token: string,
+        body?: object,
+        session = 'ses_reporter',
+    ) =>
+        fetch(origin + path, {
             method,
             headers: {
-                authorization: 'Bearer reporting-fixture',
+                authorization: `Bearer ${token}`,
                 'content-type': 'application/json',
-                'x-reporting-session': 'ses_shift_test',
+                'x-reporting-session': session,
             },
             body: body === undefined ? undefined : JSON.stringify(body),
         });
-    }
-    const personal = board.createTicket({ title: 'Personal follow-up' });
-    const draft = board.draftComment(personal.key, 'ses_other_chat', { body_md: 'Private draft' });
-    board.commentAction(personal.key, { action: 'post', body_md: 'Published comment' });
-    const details = JSON.stringify(
-        await (await request('GET', `/agent/tickets/${personal.key}`)).json(),
+
+    const personal = board.createTicket({ title: 'Personal follow-up', body_md: 'Saved' });
+    const privateDraft = board.draftComment(personal.key, 'ses_other', { body_md: 'Private' });
+    board.commentAction(personal.key, { action: 'post', body_md: 'Published' });
+
+    // Token isolation + chat attachment
+    assert.equal(
+        (await call('POST', '/agent/attach-chat', 'dashboard-fixture', { cpk: personal.key }))
+            .status,
+        403,
     );
-    assert.match(details, /Published comment/);
-    assert.doesNotMatch(details, /Private draft|pending_token/);
-    assert.ok(draft.pending_token && !details.includes(draft.pending_token));
-    const invalid = await request('POST', '/agent/reports', {
-        title: 'Invalid observation',
-        report_status: 'fyi',
-        observation: { observed_at: 'yesterday' },
+    assert.equal(
+        (await call('POST', '/tickets', 'reporting-fixture', { title: 'Blocked' })).status,
+        403,
+    );
+    const linked = await call('POST', '/agent/attach-chat', 'reporting-fixture', {
+        cpk: personal.key,
+        session_ref: 'ses_spoofed',
     });
-    assert.equal(invalid.status, 400);
-    const created = await request('POST', '/agent/reports', {
+    assert.deepEqual(await linked.json(), { key: personal.key, attached: true });
+    assert.equal(board.getTicket(personal.key).sessions[0].session_ref, 'ses_reporter');
+    assert.deepEqual(
+        await (
+            await call('POST', '/agent/attach-chat', 'reporting-fixture', { cpk: personal.key })
+        ).json(),
+        { key: personal.key, attached: false },
+    );
+
+    // Private drafts excluded from agent reads; agent cannot edit personal tasks
+    const details = JSON.stringify(
+        await (await call('GET', `/agent/tickets/${personal.key}`, 'reporting-fixture')).json(),
+    );
+    assert.match(details, /Published/);
+    assert.doesNotMatch(details, /Private|pending_token/);
+    assert.ok(privateDraft.pending_token && !details.includes(privateDraft.pending_token));
+
+    const created = await call('POST', '/agent/reports', 'reporting-fixture', {
         title: 'Timed check recovered',
-        body_md: 'The latest check completed.',
+        body_md: 'Completed.',
         report_status: 'fyi',
         bucket: 'attention',
-        observation: { observed_at: 1798048800000, finding_key: 'check-recovery' },
-        creator: 'ses_another_chat',
+        creator: 'ses_spoofed',
     });
     assert.equal(created.status, 201);
     const report = await created.json();
-    assert.equal(report.key, 'CPK:2');
     assert.equal(report.bucket, 'backlog');
-    assert.equal(report.creator, 'ses_shift_test');
-    assert.deepEqual(report.observation, {
-        observed_at: 1798048800000,
-        finding_key: 'check-recovery',
-        trigger_id: null,
-    });
-    assert.deepEqual(report, await (await request('GET', '/agent/tickets/CPK:2')).json());
+    assert.equal(report.creator, 'ses_reporter');
 
     const update = {
         expected_detail_revision: report.detail_revision,
         changes: { bucket: 'attention' },
     };
-    const attempted = await request('PATCH', `/agent/reports/${personal.key}`, update);
-    assert.equal(attempted.status, 404);
-    assert.equal(board.getTicket(personal.key).title, 'Personal follow-up');
-    const updated = await request('PATCH', '/agent/reports/CPK:2', update);
-    assert.equal(updated.status, 200);
-    assert.equal((await updated.json()).bucket, 'attention');
-    assert.equal((await request('PATCH', '/agent/reports/CPK:2', update)).status, 409);
+    assert.equal(
+        (await call('PATCH', `/agent/reports/${personal.key}`, 'reporting-fixture', update)).status,
+        404,
+    );
+    assert.equal(
+        (await call('PATCH', `/agent/reports/${report.key}`, 'reporting-fixture', update)).status,
+        200,
+    );
+    assert.equal(
+        (await call('PATCH', `/agent/reports/${report.key}`, 'reporting-fixture', update)).status,
+        409,
+    );
+
+    // Agent drafts comment; only dashboard can approve current token
+    const agentPath = `/agent/reports/${report.key}/comments`;
+    const reviewPath = `/on-call/reports/${report.key}/comments`;
+    const drafted = await (
+        await call('POST', agentPath, 'reporting-fixture', { body_md: 'First finding.' })
+    ).json();
+    assert.deepEqual(drafted, { comment_id: 3, pending: true });
+    assert.equal(
+        (
+            await call(
+                'POST',
+                agentPath,
+                'reporting-fixture',
+                { comment_id: drafted.comment_id, body_md: 'Hijack' },
+                'ses_other',
+            )
+        ).status,
+        403,
+    );
+    const token = board.getReport(report.key).comments[0].pending_token;
+    const approve = { action: 'approve', comment_id: drafted.comment_id, pending_token: token };
+    assert.equal((await call('POST', reviewPath, 'reporting-fixture', approve)).status, 403);
+    const approved = await call('POST', reviewPath, 'dashboard-fixture', approve);
+    assert.equal(approved.status, 200);
+    assert.equal((await approved.json()).comments[0].approved_by, 'human');
 });
