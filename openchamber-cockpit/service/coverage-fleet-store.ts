@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { FleetSnapshot, WorkerAutomation, WorkerCard } from '../contracts.ts';
 import { requirePositiveInt } from './coverage-store.ts';
@@ -89,16 +90,28 @@ export function prepareCoverageFleet(
         'UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?',
     );
     const currentAutomations = db.prepare(`
-        SELECT automation.* FROM worker_automations AS automation
+        SELECT automation.worker_id, automation.automation_id, automation.label,
+            automation.outcome, automation.detail, automation.last_run_at, automation.last_success_at
+        FROM worker_automations AS automation
         JOIN fleet_runs AS worker ON worker.id = automation.worker_id
         WHERE worker.shift_id = ? AND worker.hidden_at IS NULL
-        ORDER BY worker.id, automation.automation_id
+        ORDER BY worker.id,
+            (automation.outcome = 'failed') DESC,
+            (automation.last_run_at IS NULL) ASC,
+            automation.last_run_at DESC,
+            automation.rowid ASC
     `);
     const findAutomation = db.prepare(
-        'SELECT label FROM worker_automations WHERE worker_id = ? AND automation_id = ?',
+        'SELECT label, report_token FROM worker_automations WHERE worker_id = ? AND automation_id = ?',
     );
+    const findAutomationByToken = db.prepare(`
+        SELECT automation.worker_id, automation.automation_id, worker.shift_id, worker.hidden_at
+        FROM worker_automations AS automation
+        JOIN fleet_runs AS worker ON worker.id = automation.worker_id
+        WHERE automation.report_token = ?
+    `);
     const insertAutomation = db.prepare(
-        'INSERT INTO worker_automations (worker_id, automation_id, label) VALUES (?, ?, ?)',
+        'INSERT INTO worker_automations (worker_id, automation_id, label, report_token) VALUES (?, ?, ?, ?)',
     );
     const readShiftWorkers = db.prepare(
         'SELECT worker_session_id FROM fleet_runs WHERE shift_id = ? ORDER BY id',
@@ -106,7 +119,7 @@ export function prepareCoverageFleet(
     const updateAutomation = db.prepare(`
         UPDATE worker_automations SET outcome = $outcome, detail = $detail,
             last_run_at = max(coalesce(last_run_at, $stamp), $stamp),
-            last_success_at = CASE WHEN $outcome = 'succeeded'
+            last_success_at = CASE WHEN $outcome IN ('ok', 'updated')
                 THEN max(coalesce(last_run_at, $stamp), $stamp) ELSE last_success_at END
         WHERE worker_id = $worker AND automation_id = $key
     `);
@@ -282,12 +295,15 @@ export function prepareCoverageFleet(
             return write(() => {
                 const saved = requireAutomationOwner(id, caller);
                 const prior = findAutomation.get(id, key);
-                if (prior?.label === title) return key;
+                if (prior?.label === title) {
+                    return { automation_id: key, report_token: prior.report_token as string };
+                }
                 if (prior || saved.status === 'finished')
                     throw new TaskBoardError('This automation cannot be registered.', 409);
-                insertAutomation.run(id, key, title);
+                const reportToken = randomBytes(32).toString('hex');
+                insertAutomation.run(id, key, title, reportToken);
                 bump.run(saved.shift_id);
-                return key;
+                return { automation_id: key, report_token: reportToken };
             });
         },
         reportFleetAutomation(
@@ -299,8 +315,10 @@ export function prepareCoverageFleet(
         ) {
             const id = fleetId(worker);
             const key = automationKey(automation);
-            if (outcome !== 'succeeded' && outcome !== 'failed')
-                throw new TaskBoardError('Choose a succeeded or failed automation outcome.');
+            if (outcome !== 'ok' && outcome !== 'updated' && outcome !== 'failed')
+                throw new TaskBoardError(
+                    'Choose ok, updated, or failed for the automation outcome.',
+                );
             const text = detail === undefined ? null : workerText(detail, 0, 400);
             return write(() => {
                 const saved = requireAutomationOwner(id, caller);
@@ -320,6 +338,37 @@ export function prepareCoverageFleet(
                 return key;
             });
         },
+        reportAutomationByToken(token: string, outcome: unknown, detail?: unknown) {
+            if (!/^[a-f0-9]{64}$/.test(token)) throw new TaskBoardError('Unauthorized', 403);
+            return write(() => {
+                const row = findAutomationByToken.get(token) as
+                    | {
+                          worker_id: number;
+                          automation_id: string;
+                          shift_id: number;
+                          hidden_at: number | null;
+                      }
+                    | undefined;
+                if (!row) throw new TaskBoardError('Invalid automation token.', 403);
+                requireActiveShift(row.shift_id);
+                if (row.hidden_at !== null)
+                    throw new TaskBoardError('This worker card was removed.', 409);
+                if (outcome !== 'ok' && outcome !== 'updated' && outcome !== 'failed')
+                    throw new TaskBoardError(
+                        'Choose ok, updated, or failed for the automation outcome.',
+                    );
+                const text = detail === undefined ? null : workerText(detail, 0, 400);
+                updateAutomation.run({
+                    worker: row.worker_id,
+                    key: row.automation_id,
+                    outcome,
+                    detail: text,
+                    stamp: now(),
+                });
+                bump.run(row.shift_id);
+                return { worker_id: row.worker_id, automation_id: row.automation_id };
+            });
+        },
     };
 }
 
@@ -328,6 +377,7 @@ export function applyFleetAction(
     action: string,
     caller: string,
     input: Record<string, unknown>,
+    reportingFilePath?: string,
 ) {
     const {
         shift_id,
@@ -353,15 +403,19 @@ export function applyFleetAction(
             };
         case 'remove-worker':
             return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
-        case 'register-automation':
+        case 'register-automation': {
+            const registered = fleet.registerFleetAutomation(
+                caller,
+                worker_id,
+                automation_id,
+                label,
+            );
             return {
-                automation_id: fleet.registerFleetAutomation(
-                    caller,
-                    worker_id,
-                    automation_id,
-                    label,
-                ),
+                ...registered,
+                report_path: '/automations/report',
+                ...(reportingFilePath ? { reporting_file: reportingFilePath } : {}),
             };
+        }
         case 'report-automation':
             return {
                 automation_id: fleet.reportFleetAutomation(

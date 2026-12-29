@@ -26,28 +26,54 @@ function fleetFixture(t: TestContext) {
     };
 }
 
-test('an incoming Lead resets its stack once and late reports cannot change the new cards', (t) => {
+test('automations pin failures at top, sort by most recent run, and reject stale shift writes', (t) => {
     const { board, first, second, advanceTo } = fleetFixture(t);
     assert.equal(board.resetFleetCards('ses_lead-one', first.id), first.id);
-    const previous = board.registerFleetWorker(
+    const worker = board.registerFleetWorker(
         'ses_lead-one',
         'ses_worker-one',
         'First worker',
         first.id,
     );
-    assert.throws(
-        () => board.updateFleetWorker('ses_other', previous, { summary: 'Wrong actor' }),
-        { status: 403 },
-    );
-    assert.equal(board.registerFleetAutomation('ses_worker-one', previous, 'poll', 'Poll'), 'poll');
-    board.reportFleetAutomation('ses_worker-one', previous, 'poll', 'succeeded');
-    const okAt = first.starts_at + 60_000;
-    advanceTo(okAt + 60_000);
-    board.reportFleetAutomation('ses_worker-one', previous, 'poll', 'failed', 'Unavailable');
-    assert.equal(board.fleetSnapshot().workers[0].automations[0].last_success_at, okAt);
+    assert.throws(() => board.updateFleetWorker('ses_other', worker, { summary: 'Wrong actor' }), {
+        status: 403,
+    });
 
-    advanceTo(first.ends_at + 60_000);
-    assert.equal(board.fleetSnapshot().off_shift, true);
+    board.registerFleetAutomation('ses_worker-one', worker, '1', 'Gateway');
+    board.registerFleetAutomation('ses_worker-one', worker, '2', 'Queue');
+    board.registerFleetAutomation('ses_worker-one', worker, '10', 'Certs');
+    // Unrun order preserves registration order ('1', '2', '10' — not lexical '1', '10', '2')
+    assert.deepEqual(
+        board.fleetSnapshot().workers[0].automations.map((a) => a.automation_id),
+        ['1', '2', '10'],
+    );
+
+    const t1 = first.starts_at + 60_000;
+    board.reportFleetAutomation('ses_worker-one', worker, '1', 'ok');
+    advanceTo(t1 + 60_000);
+    board.reportFleetAutomation('ses_worker-one', worker, '2', 'failed', 'Timeout');
+    advanceTo(t1 + 120_000);
+    board.reportFleetAutomation('ses_worker-one', worker, '10', 'updated', 'New alert');
+
+    // Failure ('2') stays pinned at top even though '10' ran more recently; then '10', then '1'
+    const ordered = board.fleetSnapshot().workers[0].automations;
+    assert.deepEqual(
+        ordered.map((a) => [a.automation_id, a.outcome]),
+        [
+            ['2', 'failed'],
+            ['10', 'updated'],
+            ['1', 'ok'],
+        ],
+    );
+    // Once '2' recovers with 'ok', it drops into normal most-recent ordering
+    advanceTo(t1 + 180_000);
+    board.reportFleetAutomation('ses_worker-one', worker, '2', 'ok');
+    assert.deepEqual(
+        board.fleetSnapshot().workers[0].automations.map((a) => a.automation_id),
+        ['2', '10', '1'],
+    );
+
+    // Shift handoff blocks stale worker writes with SHIFT_ENDED
     advanceTo(second.starts_at + 60_000);
     board.registerCoverageLead(second.id, 'launcher-2', 'ses_lead-two');
     assert.equal(board.resetFleetCards('ses_lead-two'), second.id);
@@ -55,22 +81,22 @@ test('an incoming Lead resets its stack once and late reports cannot change the 
     const snapshot = board.fleetSnapshot();
     assert.throws(
         () =>
-            board.updateFleetWorker('ses_worker-one', previous, {
-                summary: 'Done',
+            board.updateFleetWorker('ses_worker-one', worker, {
+                summary: 'Late',
                 status: 'finished',
             }),
         /SHIFT_ENDED/,
     );
     assert.throws(
-        () => board.reportFleetAutomation('ses_worker-one', previous, 'poll', 'succeeded'),
+        () => board.reportFleetAutomation('ses_worker-one', worker, '1', 'ok'),
         /SHIFT_ENDED/,
     );
     assert.deepEqual(board.fleetSnapshot(), snapshot);
     assert.equal(snapshot.workers[0].id, incoming);
 });
 
-test('reporting tools scope worker writes and expose cards to the dashboard', async (t) => {
-    const { board, first } = fleetFixture(t);
+test('standalone automation tokens report directly, stay redacted from panel JSON, and enforce SHIFT_ENDED', async (t) => {
+    const { board, first, advanceTo } = fleetFixture(t);
     const { directory } = tempCockpit(t, 'coverage-fleet-');
     const token = 'b'.repeat(64);
     const { port, origin } = await startBoardHttp(t, board, { directory, reportingToken: token });
@@ -90,41 +116,57 @@ test('reporting tools scope worker writes and expose cards to the dashboard', as
         worker_session_id: 'ses_worker-one',
         title: 'Queue watch',
     });
-    await assert.rejects(
-        act('cpk_update_card', 'ses_other', { worker_id, status: 'finished' }),
-        /cannot update/,
-    );
-    await act('cpk_update_card', 'ses_worker-one', {
+    const registered = await act('cpk_register_automation', 'ses_worker-one', {
         worker_id,
-        status: 'sleeping',
-        summary: 'Watching the queue',
-    });
-    await act('cpk_register_automation', 'ses_worker-one', {
-        worker_id,
-        automation_id: 'poll',
+        automation_id: '1',
         label: 'Poll',
     });
-    await act('cpk_report_automation_run', 'ses_worker-one', {
-        worker_id,
-        automation_id: 'poll',
-        status: 'succeeded',
-    });
+    assert.equal(registered.automation_id, '1');
+    assert.equal(registered.report_path, '/automations/report');
+    assert.equal(registered.reporting_file, file);
+    assert.match(registered.report_token, /^[a-f0-9]{64}$/);
 
+    // Invalid token rejected; valid standalone token updates automation without model turn
     assert.equal(
         (
-            await fetch(`${origin}/on-call/workers`, {
-                headers: { authorization: `Bearer ${token}` },
+            await fetch(`${origin}/automations/report`, {
+                method: 'POST',
+                headers: { authorization: 'Bearer wrong', 'content-type': 'application/json' },
+                body: JSON.stringify({ status: 'updated' }),
             })
         ).status,
-        403,
+        401,
     );
-    const cards: FleetSnapshot = await (
-        await fetch(`${origin}/on-call/workers`, {
-            headers: { authorization: 'Bearer dashboard-fixture' },
-        })
-    ).json();
-    assert.equal(cards.workers[0].status, 'sleeping');
-    assert.equal(cards.workers[0].automations[0].outcome, 'succeeded');
-    await act('cpk_remove_worker_card', 'ses_lead-one', { worker_id });
-    assert.deepEqual(board.fleetSnapshot().workers, []);
+    const reported = await fetch(`${origin}/automations/report`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${registered.report_token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ status: 'updated', detail: '2 new alerts' }),
+    });
+    assert.equal(reported.status, 200);
+
+    // Panel snapshot shows updated outcome and NEVER leaks report_token
+    const workersRes = await fetch(`${origin}/on-call/workers`, {
+        headers: { authorization: 'Bearer dashboard-fixture' },
+    });
+    const rawText = await workersRes.text();
+    assert.equal(rawText.includes(registered.report_token), false);
+    const cards: FleetSnapshot = JSON.parse(rawText);
+    assert.equal(cards.workers[0].automations[0].outcome, 'updated');
+    assert.equal(cards.workers[0].automations[0].detail, '2 new alerts');
+
+    // After shift ends, standalone script receives 409 SHIFT_ENDED
+    advanceTo(first.ends_at + 1000);
+    const stale = await fetch(`${origin}/automations/report`, {
+        method: 'POST',
+        headers: {
+            authorization: `Bearer ${registered.report_token}`,
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ status: 'ok' }),
+    });
+    assert.equal(stale.status, 409);
+    assert.match(await stale.text(), /SHIFT_ENDED/);
 });

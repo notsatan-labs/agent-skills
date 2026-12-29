@@ -444,9 +444,16 @@ summary { cursor: pointer; }
     border-top: 1px solid var(--oc-border, #383730);
     color: var(--oc-muted, #adab9d);
     font-size: .8rem;
+    max-height: 5.1rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
 }
 .worker-automations li { display: grid; grid-template-columns: .9rem 1fr; gap: 4px; padding-top: 6px; }
-.worker-automations li:has([data-outcome="succeeded"]) .automation-icon { color: light-dark(#346543, #adc9a9); }
+.worker-automations li:has([data-outcome="ok"]) .automation-icon { color: light-dark(#346543, #adc9a9); }
+.worker-automations li:has([data-outcome="updated"]) :is(.automation-icon, [data-outcome="updated"]) {
+    color: var(--oc-warning-text, #eec479);
+}
 .worker-automations li:has([data-outcome="failed"]) :is(.automation-icon, [data-outcome="failed"]) {
     color: var(--oc-danger-text, light-dark(#9b2922, #ffb29d));
 }

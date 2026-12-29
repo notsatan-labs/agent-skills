@@ -225,7 +225,7 @@ export function reportTools(endpoint: string): ReportingTool[] {
             {
                 worker_id: ID,
                 automation_id: AUTOMATION,
-                status: { type: 'string', enum: ['succeeded', 'failed'] },
+                status: { type: 'string', enum: ['ok', 'updated', 'failed'] },
                 detail: { type: 'string', maxLength: 400 },
             },
             ['worker_id', 'automation_id', 'status'],

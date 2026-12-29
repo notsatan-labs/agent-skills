@@ -9,13 +9,24 @@ function renderAutomation(automation: WorkerAutomation, clock: Intl.DateTimeForm
     icon.className = 'automation-icon';
     icon.setAttribute('aria-hidden', 'true');
     icon.textContent =
-        automation.outcome === 'failed' ? '!' : automation.outcome === 'succeeded' ? '✓' : '·';
+        automation.outcome === 'failed'
+            ? '!'
+            : automation.outcome === 'updated'
+              ? '●'
+              : automation.outcome === 'ok'
+                ? '✓'
+                : '·';
     const content = document.createElement('div');
     const name = document.createElement('strong');
     name.textContent = automation.label;
     const status = document.createElement('span');
     if (automation.outcome) status.dataset.outcome = automation.outcome;
-    const result = automation.outcome === 'failed' ? 'Failed' : 'Succeeded';
+    const result =
+        automation.outcome === 'failed'
+            ? 'Failed'
+            : automation.outcome === 'updated'
+              ? 'Updates found'
+              : 'Normal';
     status.textContent =
         automation.last_run_at === null
             ? ' · Waiting for first run'

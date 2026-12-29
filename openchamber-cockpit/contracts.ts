@@ -230,7 +230,7 @@ export interface CoverageDisplay {
 export interface WorkerAutomation {
     automation_id: string;
     label: string;
-    outcome: 'succeeded' | 'failed' | null;
+    outcome: 'ok' | 'updated' | 'failed' | null;
     detail: string | null;
     last_run_at: number | null;
     last_success_at: number | null;

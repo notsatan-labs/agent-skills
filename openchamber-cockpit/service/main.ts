@@ -107,7 +107,27 @@ export function createBoardServer(
     };
 
     return createServer({ requestTimeout: 15_000 }, async (request, response) => {
-        const provided = Buffer.from(request.headers.authorization ?? '');
+        const authHeader = request.headers.authorization ?? '';
+        if (request.method === 'POST' && request.url === '/automations/report') {
+            try {
+                const match = /^Bearer ([a-f0-9]{64})$/.exec(authHeader);
+                if (!match) {
+                    respond(response, 401, { error: 'Unauthorized' });
+                    return;
+                }
+                const { status, detail } = await readTicket(request);
+                respond(response, 200, board.reportAutomationByToken(match[1], status, detail));
+            } catch (error) {
+                if (error instanceof TaskBoardError) {
+                    respond(response, error.status, { error: error.message });
+                } else {
+                    console.error('Service request failed:', error);
+                    respond(response, 500, { error: 'Could not complete the request.' });
+                }
+            }
+            return;
+        }
+        const provided = Buffer.from(authHeader);
         const matches = (bearer: Buffer) =>
             provided.length === bearer.length && timingSafeEqual(provided, bearer);
         const agent = reporting !== undefined && matches(reporting);
@@ -178,7 +198,13 @@ export function createBoardServer(
                 respond(
                     response,
                     200,
-                    applyFleetAction(board, path.slice('/agent/fleet/'.length), caller, input),
+                    applyFleetAction(
+                        board,
+                        path.slice('/agent/fleet/'.length),
+                        caller,
+                        input,
+                        directory ? reportingFile(directory) : undefined,
+                    ),
                 );
             } else if (request.method === 'POST' && path === '/agent/reports') {
                 const caller = reportingSession(request);

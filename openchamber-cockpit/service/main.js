@@ -1,5 +1,5 @@
 // service/main.ts
-import { randomBytes, randomUUID as randomUUID4, timingSafeEqual } from "node:crypto";
+import { randomBytes as randomBytes2, randomUUID as randomUUID4, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { isAbsolute, join as join5 } from "node:path";
 
@@ -213,6 +213,9 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
 // node_modules/@openchamber/sdk/dist/service-surface.js
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+
+// service/coverage-fleet-store.ts
+import { randomBytes } from "node:crypto";
 
 // service/desktop-control.ts
 import { createHash } from "node:crypto";
@@ -1080,16 +1083,28 @@ function prepareCoverageFleet(db, write, now) {
     "UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?"
   );
   const currentAutomations = db.prepare(`
-        SELECT automation.* FROM worker_automations AS automation
+        SELECT automation.worker_id, automation.automation_id, automation.label,
+            automation.outcome, automation.detail, automation.last_run_at, automation.last_success_at
+        FROM worker_automations AS automation
         JOIN fleet_runs AS worker ON worker.id = automation.worker_id
         WHERE worker.shift_id = ? AND worker.hidden_at IS NULL
-        ORDER BY worker.id, automation.automation_id
+        ORDER BY worker.id,
+            (automation.outcome = 'failed') DESC,
+            (automation.last_run_at IS NULL) ASC,
+            automation.last_run_at DESC,
+            automation.rowid ASC
     `);
   const findAutomation = db.prepare(
-    "SELECT label FROM worker_automations WHERE worker_id = ? AND automation_id = ?"
+    "SELECT label, report_token FROM worker_automations WHERE worker_id = ? AND automation_id = ?"
   );
+  const findAutomationByToken = db.prepare(`
+        SELECT automation.worker_id, automation.automation_id, worker.shift_id, worker.hidden_at
+        FROM worker_automations AS automation
+        JOIN fleet_runs AS worker ON worker.id = automation.worker_id
+        WHERE automation.report_token = ?
+    `);
   const insertAutomation = db.prepare(
-    "INSERT INTO worker_automations (worker_id, automation_id, label) VALUES (?, ?, ?)"
+    "INSERT INTO worker_automations (worker_id, automation_id, label, report_token) VALUES (?, ?, ?, ?)"
   );
   const readShiftWorkers = db.prepare(
     "SELECT worker_session_id FROM fleet_runs WHERE shift_id = ? ORDER BY id"
@@ -1097,7 +1112,7 @@ function prepareCoverageFleet(db, write, now) {
   const updateAutomation = db.prepare(`
         UPDATE worker_automations SET outcome = $outcome, detail = $detail,
             last_run_at = max(coalesce(last_run_at, $stamp), $stamp),
-            last_success_at = CASE WHEN $outcome = 'succeeded'
+            last_success_at = CASE WHEN $outcome IN ('ok', 'updated')
                 THEN max(coalesce(last_run_at, $stamp), $stamp) ELSE last_success_at END
         WHERE worker_id = $worker AND automation_id = $key
     `);
@@ -1245,19 +1260,24 @@ function prepareCoverageFleet(db, write, now) {
       return write(() => {
         const saved = requireAutomationOwner(id, caller);
         const prior = findAutomation.get(id, key);
-        if (prior?.label === title) return key;
+        if (prior?.label === title) {
+          return { automation_id: key, report_token: prior.report_token };
+        }
         if (prior || saved.status === "finished")
           throw new TaskBoardError("This automation cannot be registered.", 409);
-        insertAutomation.run(id, key, title);
+        const reportToken = randomBytes(32).toString("hex");
+        insertAutomation.run(id, key, title, reportToken);
         bump.run(saved.shift_id);
-        return key;
+        return { automation_id: key, report_token: reportToken };
       });
     },
     reportFleetAutomation(caller, worker, automation, outcome, detail) {
       const id = fleetId(worker);
       const key = automationKey(automation);
-      if (outcome !== "succeeded" && outcome !== "failed")
-        throw new TaskBoardError("Choose a succeeded or failed automation outcome.");
+      if (outcome !== "ok" && outcome !== "updated" && outcome !== "failed")
+        throw new TaskBoardError(
+          "Choose ok, updated, or failed for the automation outcome."
+        );
       const text = detail === void 0 ? null : workerText(detail, 0, 400);
       return write(() => {
         const saved = requireAutomationOwner(id, caller);
@@ -1276,10 +1296,34 @@ function prepareCoverageFleet(db, write, now) {
         bump.run(saved.shift_id);
         return key;
       });
+    },
+    reportAutomationByToken(token, outcome, detail) {
+      if (!/^[a-f0-9]{64}$/.test(token)) throw new TaskBoardError("Unauthorized", 403);
+      return write(() => {
+        const row = findAutomationByToken.get(token);
+        if (!row) throw new TaskBoardError("Invalid automation token.", 403);
+        requireActiveShift(row.shift_id);
+        if (row.hidden_at !== null)
+          throw new TaskBoardError("This worker card was removed.", 409);
+        if (outcome !== "ok" && outcome !== "updated" && outcome !== "failed")
+          throw new TaskBoardError(
+            "Choose ok, updated, or failed for the automation outcome."
+          );
+        const text = detail === void 0 ? null : workerText(detail, 0, 400);
+        updateAutomation.run({
+          worker: row.worker_id,
+          key: row.automation_id,
+          outcome,
+          detail: text,
+          stamp: now()
+        });
+        bump.run(row.shift_id);
+        return { worker_id: row.worker_id, automation_id: row.automation_id };
+      });
     }
   };
 }
-function applyFleetAction(fleet, action, caller, input) {
+function applyFleetAction(fleet, action, caller, input, reportingFilePath) {
   const {
     shift_id,
     worker_id,
@@ -1304,15 +1348,19 @@ function applyFleetAction(fleet, action, caller, input) {
       };
     case "remove-worker":
       return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
-    case "register-automation":
+    case "register-automation": {
+      const registered = fleet.registerFleetAutomation(
+        caller,
+        worker_id,
+        automation_id,
+        label
+      );
       return {
-        automation_id: fleet.registerFleetAutomation(
-          caller,
-          worker_id,
-          automation_id,
-          label
-        )
+        ...registered,
+        report_path: "/automations/report",
+        ...reportingFilePath ? { reporting_file: reportingFilePath } : {}
       };
+    }
     case "report-automation":
       return {
         automation_id: fleet.reportFleetAutomation(
@@ -3265,7 +3313,27 @@ function createBoardServer(board, token, directory, reportingToken, {
     return directory;
   };
   return createServer({ requestTimeout: 15e3 }, async (request, response) => {
-    const provided = Buffer.from(request.headers.authorization ?? "");
+    const authHeader = request.headers.authorization ?? "";
+    if (request.method === "POST" && request.url === "/automations/report") {
+      try {
+        const match = /^Bearer ([a-f0-9]{64})$/.exec(authHeader);
+        if (!match) {
+          respond(response, 401, { error: "Unauthorized" });
+          return;
+        }
+        const { status, detail } = await readTicket(request);
+        respond(response, 200, board.reportAutomationByToken(match[1], status, detail));
+      } catch (error) {
+        if (error instanceof TaskBoardError) {
+          respond(response, error.status, { error: error.message });
+        } else {
+          console.error("Service request failed:", error);
+          respond(response, 500, { error: "Could not complete the request." });
+        }
+      }
+      return;
+    }
+    const provided = Buffer.from(authHeader);
     const matches = (bearer) => provided.length === bearer.length && timingSafeEqual(provided, bearer);
     const agent = reporting !== void 0 && matches(reporting);
     if (!agent && !matches(expected)) {
@@ -3334,7 +3402,13 @@ function createBoardServer(board, token, directory, reportingToken, {
         respond(
           response,
           200,
-          applyFleetAction(board, path.slice("/agent/fleet/".length), caller, input)
+          applyFleetAction(
+            board,
+            path.slice("/agent/fleet/".length),
+            caller,
+            input,
+            directory ? reportingFile(directory) : void 0
+          )
         );
       } else if (request.method === "POST" && path === "/agent/reports") {
         const caller = reportingSession(request);
@@ -3507,7 +3581,7 @@ function createBoardServer(board, token, directory, reportingToken, {
 function startBoardService(directory, port, token) {
   const board = openTaskBoard(join5(directory, "cockpit.sqlite"));
   refreshPrompts(directory);
-  const reportingToken = randomBytes(32).toString("hex");
+  const reportingToken = randomBytes2(32).toString("hex");
   const file = reportingFile(directory);
   const serviceHost = createServiceHost({ env: process.env });
   const sessionControl = { stop: (id) => serviceHost.sessions.stop(id) };
