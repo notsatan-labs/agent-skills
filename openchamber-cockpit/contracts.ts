@@ -181,57 +181,27 @@ export interface CoverageReservation extends Omit<CoverageDraft, 'starts_now'> {
     revision: number;
     starts_at: number;
     ends_at: number;
-    effective_ends_at: number;
-    can_schedule: boolean;
-    cancellation_requested_at: number | null;
     cancelled_at: number | null;
-    waiting_for_wind_down?: boolean;
-    wind_down?: WindDownControl | null;
+    active_shift: {
+        shift_id: number;
+        starts_at: number;
+        ends_at: number;
+        has_lead: boolean;
+        ended_at: number | null;
+    } | null;
     shifts: {
+        id: number;
         occurrence: number;
         starts_at: number;
         ends_at: number;
         effective_ends_at: number;
-        attempted_at: number | null;
         native_task_id: string | null;
         disabled_at: number | null;
-        missed_at: number | null;
     }[];
 }
 
-export interface WindDownReceipt {
-    shift_id: number;
-    requested_at: number | null;
-    delivery: 'accepted' | 'failed' | 'unconfirmed' | null;
-}
-
-export interface WindDownControl extends WindDownReceipt {
-    starts_at: number;
-    can_request: boolean;
-    can_cancel: boolean;
-    active: boolean;
-}
-
 export interface CoverageSetup {
-    window: CoverageReservation | null;
     previous: PreviousCoverage | null;
-    cancellations: CoverageWindowSummary[];
-    edits: CoverageWindowSummary[];
-    can_schedule: boolean;
-}
-
-export interface CoverageEditState {
-    window: CoverageReservation;
-    edit:
-        | (Omit<CoverageDraft, 'starts_now'> & {
-              revision: number;
-              actions: {
-                  id: number;
-                  attempted_at: number | null;
-                  confirmed_at: number | null;
-              }[];
-          })
-        | null;
 }
 
 export interface CoverageWindowSummary {

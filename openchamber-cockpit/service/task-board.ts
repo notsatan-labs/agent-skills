@@ -14,7 +14,6 @@ import type {
     TicketSession,
 } from '../contracts.ts';
 import { parseTicketId } from '../ticket-key.ts';
-import { prepareCoverageEdits } from './coverage-edit-store.ts';
 import { prepareCoverageFleet } from './coverage-fleet-store.ts';
 import { prepareCoverageStore } from './coverage-store.ts';
 import {
@@ -141,12 +140,6 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const reports = prepareOnCallReports(database);
     const nowMilliseconds = () => now().getTime();
     const coverage = prepareCoverageStore(database, write, nowMilliseconds);
-    const coverageEdits = prepareCoverageEdits(
-        database,
-        write,
-        nowMilliseconds,
-        coverage.getCoverage,
-    );
     const coverageFleet = prepareCoverageFleet(database, write, nowMilliseconds);
     const awaitingApproval = `EXISTS (
         SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
@@ -359,11 +352,10 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
 
     return {
         ...coverage,
-        ...coverageEdits,
         ...coverageFleet,
         fleetSnapshot: () => read(coverageFleet.fleetSnapshot),
         coverageDisplay: () => read(coverage.coverageDisplay),
-        pendingCoverage: () => read(() => coverage.pendingCoverage()),
+        coverageSetup: () => read(coverage.coverageSetup),
         onCallSnapshot: (input: Record<string, unknown> = {}) =>
             read(() => reports.snapshot(input)),
         createReport(input: Record<string, unknown>, actor = 'human'): OnCallReport {

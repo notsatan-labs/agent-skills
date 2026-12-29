@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
+import { coverageLauncherName, coverageShifts, planCoverage } from '../service/coverage-plan.ts';
 import { createBoardServer } from '../service/main.ts';
 import type { openTaskBoard } from '../service/task-board.ts';
 
@@ -101,13 +102,13 @@ export function seedConfirmedCoverage(
         promptDigest: 'a'.repeat(64),
     },
 ) {
-    const window = board.reserveCoverage(id, draft, target);
-    for (const shift of window.shifts) {
-        board.claimCoverageLauncher(shift.id);
-        board.confirmCoverageLauncher(shift.id, {
-            taskId: `launcher-${shift.occurrence}`,
-            nextRunAt: shift.starts_at,
-        });
-    }
-    return board.getCoverage(id);
+    const plan = planCoverage(draft, Date.parse('2026-01-01T00:00Z'));
+    const shifts = [...coverageShifts(plan)].map((shift, index) => ({
+        occurrence: index + 1,
+        starts_at: shift.starts_at,
+        ends_at: shift.ends_at,
+        launcher_name: coverageLauncherName(id, index + 1),
+        native_task_id: `launcher-${index + 1}`,
+    }));
+    return board.saveCoverageWindow(id, plan, target, shifts);
 }

@@ -43,20 +43,16 @@ export function prepareCoverageFleet(
     now: () => number,
 ) {
     const stack = db.prepare(`
-        SELECT cards_shift_id, fleet_revision, shift.starts_at, original.timezone
+        SELECT cards_shift_id, fleet_revision, shift.starts_at, shift.timezone
         FROM app_state LEFT JOIN coverage_shifts AS shift ON shift.id = cards_shift_id
-        LEFT JOIN coverage_windows AS original
-            ON original.id = shift.window_id AND original.revision = shift.window_revision
         WHERE app_state.id = 1
     `);
     const active = db.prepare(`
-        SELECT shift.id FROM coverage_revision_shifts AS membership
-        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-        JOIN coverage_windows AS window ON window.id = membership.window_id AND window.revision = membership.window_revision
+        SELECT shift.id FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
         WHERE shift.starts_at <= $now AND shift.effective_ends_at > $now
-            AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
-            AND window.staged_at IS NULL AND window.superseded_at IS NULL AND window.cancelled_at IS NULL
-            AND (window.cancellation_requested_at IS NULL OR window.wind_down_cancel_shift_id = shift.id)
+            AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL
+            AND window.cancelled_at IS NULL
         ORDER BY shift.starts_at DESC LIMIT 1
     `);
     const shift = db.prepare(

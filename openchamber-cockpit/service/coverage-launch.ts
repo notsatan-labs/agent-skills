@@ -1,23 +1,22 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { CoverageEditState } from '../contracts.ts';
-import { requirePositiveInt } from './coverage-store.ts';
+import { coverageLauncherName, coverageShifts, planCoverage } from './coverage-plan.ts';
+import { planFutureLaunchers, requirePositiveInt } from './coverage-store.ts';
 import {
     coverageLauncherTarget,
-    disableCoverageLauncher,
+    createCoverageLauncher,
+    deleteCoverageLauncher,
     launcherPromptDigest,
     moveCoverageLauncher,
-    NativeLauncherRejectedError,
-    readCoverageLauncher,
-    scheduleCoverageLauncher,
     sendWindDownPrompt,
+    validateLauncherStart,
 } from './desktop-control.ts';
 import { refreshPrompts, renderPrompts } from './prompt-rendering.ts';
 import type { openTaskBoard } from './task-board.ts';
 import { TaskBoardError } from './task-board-error.ts';
 
 type Board = ReturnType<typeof openTaskBoard>;
-type SavedCoverage = ReturnType<Board['getCoverage']>;
 
 export type ScheduledLeadVerifier = (candidate: {
     taskId: string;
@@ -29,14 +28,15 @@ export type ScheduledLeadVerifier = (candidate: {
     startsAt: number;
 }) => Promise<boolean>;
 
-function launcherFor(window: SavedCoverage, shift: SavedCoverage['shifts'][number]) {
-    return {
-        projectId: window.project_id,
-        model: window.model,
-        promptDigest: window.prompt_digest,
-        name: shift.launcher_name,
-        startsAt: shift.starts_at,
-    };
+let coverageQueue: Promise<unknown> = Promise.resolve();
+
+function serialized<T>(operation: () => Promise<T>): Promise<T> {
+    const run = coverageQueue.then(operation, operation);
+    coverageQueue = run.then(
+        () => undefined,
+        () => undefined,
+    );
+    return run;
 }
 
 async function configuredLauncher(directory: string) {
@@ -62,295 +62,225 @@ async function configuredLauncher(directory: string) {
     return { ...target, promptDigest: launcherPromptDigest(target.prompt) };
 }
 
-async function matchingLauncher(directory: string, launcher: ReturnType<typeof launcherFor>) {
-    const target = await configuredLauncher(directory);
-    if (
-        target.projectId !== launcher.projectId ||
-        target.model !== launcher.model ||
-        target.promptDigest !== launcher.promptDigest
-    )
-        throw new TaskBoardError(
-            'The configured launcher changed after this coverage was reserved.',
-            409,
-        );
-    return { ...launcher, prompt: target.prompt };
+export function createCoverage(board: Board, directory: string, input: Record<string, unknown>) {
+    return serialized(async () => {
+        const id = input.id === undefined ? randomUUID() : input.id;
+        if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
+            throw new TaskBoardError('A valid coverage reservation ID is required.');
+        const plan = planCoverage(input, Date.now());
+        const shifts = [...coverageShifts(plan)];
+        board.assertNoCoverageOverlap(id, shifts);
+        const target = await configuredLauncher(directory);
+
+        const created: {
+            occurrence: number;
+            starts_at: number;
+            ends_at: number;
+            launcher_name: string;
+            native_task_id: string;
+        }[] = [];
+        try {
+            for (const [index, shift] of shifts.entries()) {
+                const occurrence = index + 1;
+                const name = coverageLauncherName(id, occurrence);
+                const taskId = await createCoverageLauncher(directory, {
+                    ...target,
+                    name,
+                    startsAt: shift.starts_at,
+                });
+                created.push({
+                    occurrence,
+                    starts_at: shift.starts_at,
+                    ends_at: shift.ends_at,
+                    launcher_name: name,
+                    native_task_id: taskId,
+                });
+            }
+            return board.saveCoverageWindow(id, plan, target, created);
+        } catch (error) {
+            let cleanupFailed = false;
+            for (const entry of created) {
+                try {
+                    await deleteCoverageLauncher(directory, target.projectId, entry.native_task_id);
+                } catch {
+                    cleanupFailed = true;
+                }
+            }
+            if (cleanupFailed) {
+                throw new TaskBoardError(
+                    'Coverage was only partially scheduled and cleanup failed. Check OpenChamber Scheduled tasks.',
+                    503,
+                );
+            }
+            throw error;
+        }
+    });
 }
 
-export function coverageSnapshot({ prompt_digest: _digest, ...window }: SavedCoverage) {
-    return {
-        ...window,
-        can_schedule: window.cancellation_requested_at === null,
-    };
-}
-
-export async function reserveCoverage(
+export function editCoverage(
     board: Board,
     directory: string,
+    id: string,
     input: Record<string, unknown>,
 ) {
-    if (typeof input.id !== 'string')
-        throw new TaskBoardError('A valid coverage reservation ID is required.');
-    let target: Parameters<Board['reserveCoverage']>[2];
-    try {
-        const saved = board.getCoverage(input.id);
-        target = {
-            projectId: saved.project_id,
-            model: saved.model,
-            promptDigest: saved.prompt_digest,
-        };
-    } catch (error) {
-        if (!(error instanceof TaskBoardError) || error.status !== 404) throw error;
-        target = await configuredLauncher(directory);
-    }
-    return coverageSnapshot(board.reserveCoverage(input.id, input, target));
-}
+    return serialized(async () => {
+        const expectedRevision = requirePositiveInt(
+            input.expected_revision,
+            'A coverage revision is required.',
+        );
+        if (input.starts_now === true)
+            throw new TaskBoardError('Choose a scheduled start when editing coverage.');
+        const saved = board.getCoverage(id);
+        if (saved.cancelled_at !== null)
+            throw new TaskBoardError('This coverage window is no longer editable.', 409);
+        if (saved.revision !== expectedRevision)
+            throw new TaskBoardError('Coverage settings changed. Refresh and try again.', 409);
 
-export async function armCoverageShift(
-    board: Board,
-    directory: string,
-    id: string,
-    occurrence: number,
-) {
-    const window = board.getCoverage(id);
-    const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
-    if (!shift) throw new TaskBoardError('Coverage shift not found.', 404);
-    if (!shift.native_task_id) {
-        const launcher = launcherFor(window, shift);
-        if (shift.attempted_at !== null) {
-            const receipt = await readCoverageLauncher(
-                directory,
-                launcher,
-                shift.acknowledged ? shift.acknowledged_task_id : undefined,
-            );
-            board.confirmCoverageLauncher(shift.id, receipt);
-        } else {
-            if (window.cancellation_requested_at !== null)
-                throw new TaskBoardError('This coverage window is being cancelled.', 409);
-            const target = await matchingLauncher(directory, launcher);
-            try {
-                const receipt = await scheduleCoverageLauncher(directory, target, {
-                    claim() {
-                        if (!board.claimCoverageLauncher(shift.id))
-                            throw new TaskBoardError(
-                                'This native launcher is already being confirmed.',
-                                409,
-                            );
-                    },
-                    acknowledge(taskId) {
-                        board.noteCoverageAcknowledgment(shift.id, taskId);
-                    },
+        const now = Date.now();
+        const plan = planCoverage(input, now);
+        const requested = [...coverageShifts(plan)];
+        board.assertNoCoverageOverlap(id, requested);
+        const diff = planFutureLaunchers(saved.shifts, requested, now);
+        const target = diff.create.length > 0 ? await configuredLauncher(directory) : undefined;
+        if (diff.move.length > 0 && !target) refreshPrompts(directory);
+
+        // Delete removed tasks first so moved/new tasks never overlap them in Desktop.
+        const removed: number[] = [];
+        try {
+            for (const shift of diff.remove) {
+                if (shift.native_task_id)
+                    await deleteCoverageLauncher(directory, saved.project_id, shift.native_task_id);
+                removed.push(shift.id);
+            }
+            const moved: { id: number; starts_at: number; ends_at: number }[] = [];
+            for (const item of diff.move) {
+                if (!item.shift.native_task_id) continue;
+                validateLauncherStart(item.shift.starts_at);
+                await moveCoverageLauncher(
+                    directory,
+                    saved.project_id,
+                    item.shift.native_task_id,
+                    item.starts_at,
+                );
+                moved.push({ id: item.shift.id, starts_at: item.starts_at, ends_at: item.ends_at });
+            }
+            const created: {
+                occurrence: number;
+                starts_at: number;
+                ends_at: number;
+                launcher_name: string;
+                native_task_id: string;
+            }[] = [];
+            let nextOccurrence = board.nextCoverageOccurrence(id);
+            for (const shift of diff.create) {
+                if (!target) break;
+                const occurrence = nextOccurrence++;
+                const name = coverageLauncherName(id, occurrence);
+                const taskId = await createCoverageLauncher(directory, {
+                    ...target,
+                    name,
+                    startsAt: shift.starts_at,
                 });
-                board.confirmCoverageLauncher(shift.id, receipt);
-            } catch (error) {
-                if (error instanceof NativeLauncherRejectedError)
-                    board.rejectCoverageLauncher(shift.id);
-                throw error;
+                created.push({
+                    occurrence,
+                    starts_at: shift.starts_at,
+                    ends_at: shift.ends_at,
+                    launcher_name: name,
+                    native_task_id: taskId,
+                });
             }
+            return board.commitCoverageEdit(id, expectedRevision, plan, {
+                kept: diff.keep.map(({ shift, ends_at }) => ({ id: shift.id, ends_at })),
+                moved,
+                removed,
+                created,
+            });
+        } catch (error) {
+            if (removed.length > 0) board.markShiftsDisabled(id, removed);
+            throw error;
         }
-    }
-    return coverageSnapshot(board.getCoverage(id));
-}
-
-export function coverageEditSnapshot(board: Board, id: string): CoverageEditState {
-    const window = coverageSnapshot(board.getCoverage(id));
-    const pending = board.getCoverageEdit(id);
-    if (!pending) return { window, edit: null };
-    const { actions, ...draft } = pending;
-    return {
-        window,
-        edit: {
-            ...draft,
-            actions: actions.map(({ id: actionId, kind, attempted_at, confirmed_at }) => ({
-                id: actionId,
-                kind,
-                attempted_at,
-                confirmed_at,
-            })),
-        },
-    };
-}
-
-function publishReadyEdit(board: Board, id: string, revision: number) {
-    const draft = board.getCoverageEdit(id);
-    if (
-        draft?.revision === revision &&
-        draft.actions.every(({ confirmed_at }) => confirmed_at !== null)
-    )
-        board.publishCoverageEdit(id, revision);
-    return coverageEditSnapshot(board, id);
-}
-
-export function reserveCoverageEdit(board: Board, id: string, input: Record<string, unknown>) {
-    const revision = board.reserveCoverageEdit(id, input.expected_revision, input);
-    return publishReadyEdit(board, id, revision);
-}
-
-export async function applyCoverageEditAction(
-    board: Board,
-    directory: string,
-    id: string,
-    revision: number,
-    actionId: number,
-) {
-    requirePositiveInt(revision, 'A coverage revision and edit action are required.');
-    requirePositiveInt(actionId, 'A coverage revision and edit action are required.');
-    const window = board.getCoverage(id);
-    if (window.revision === revision) return coverageEditSnapshot(board, id);
-    const edit = board.getCoverageEdit(id);
-    if (!edit || edit.revision !== revision)
-        throw new TaskBoardError('Coverage settings changed. Check the latest edit.', 409);
-    const action = edit.actions.find(({ id }) => id === actionId);
-    if (!action) throw new TaskBoardError('Coverage edit action not found.', 404);
-
-    if (action.confirmed_at === null) {
-        const claim =
-            action.attempted_at === null
-                ? () => {
-                      if (!board.claimCoverageEditAction(id, revision, actionId))
-                          throw new TaskBoardError(
-                              'The native edit is already pending or too close to its start.',
-                              409,
-                          );
-                  }
-                : undefined;
-        const previous =
-            action.previous_shift_id === null
-                ? null
-                : board.getCoverageEditShift(id, action.previous_shift_id);
-        const next =
-            action.next_shift_id === null
-                ? null
-                : board.getCoverageEditShift(id, action.next_shift_id);
-        if (action.kind === 'disable') {
-            if (!previous?.native_task_id)
-                throw new TaskBoardError('The edit has no confirmed launcher to disable.', 409);
-            const result = await disableCoverageLauncher(
-                directory,
-                launcherFor(window, previous),
-                previous.native_task_id,
-                claim,
-            );
-            board.confirmCoverageEditDisable(
-                id,
-                revision,
-                actionId,
-                previous.native_task_id,
-                result,
-            );
-        } else {
-            if (!next) throw new TaskBoardError('The edit has no saved launch time.', 409);
-            const launcher = launcherFor(window, next);
-            let receipt: Awaited<ReturnType<typeof readCoverageLauncher>>;
-            if (action.kind === 'move') {
-                if (!previous?.native_task_id)
-                    throw new TaskBoardError('The edit has no confirmed launcher to move.', 409);
-                if (claim) refreshPrompts(directory);
-                receipt = await moveCoverageLauncher(
-                    directory,
-                    launcherFor(window, previous),
-                    previous.native_task_id,
-                    next.starts_at,
-                    claim,
-                );
-            } else if (claim) {
-                try {
-                    receipt = await scheduleCoverageLauncher(
-                        directory,
-                        await matchingLauncher(directory, launcher),
-                        {
-                            claim,
-                            acknowledge: (taskId) =>
-                                board.noteCoverageAcknowledgment(next.id, taskId),
-                        },
-                    );
-                } catch (error) {
-                    if (error instanceof NativeLauncherRejectedError)
-                        board.rejectCoverageEditArm(id, revision, actionId);
-                    throw error;
-                }
-            } else {
-                receipt = await readCoverageLauncher(
-                    directory,
-                    launcher,
-                    next.acknowledged ? next.acknowledged_task_id : undefined,
-                );
-            }
-            board.confirmCoverageEditLauncher(id, revision, actionId, receipt);
-        }
-    }
-    return publishReadyEdit(board, id, revision);
-}
-
-export function cancelCoverage(board: Board, id: string, expectedRevision: unknown) {
-    board.reserveCancellation(id, expectedRevision);
-    return coverageSnapshot(board.getCoverage(id));
-}
-
-export async function disableCoverageShift(
-    board: Board,
-    directory: string,
-    id: string,
-    occurrence: number,
-) {
-    const window = board.getCoverage(id);
-    if (board.cancellationAwaitingWindDown(id, window.revision))
-        throw new TaskBoardError(
-            'Cancellation is waiting for wind-down or the scheduled cutoff.',
-            409,
-        );
-    const shift = window.shifts.find((entry) => entry.occurrence === occurrence);
-    if (!shift) throw new TaskBoardError('Coverage shift not found.', 404);
-    const requested = window.cancellation_requested_at;
-    if (requested === null || shift.starts_at <= requested)
-        throw new TaskBoardError('This shift is outside the requested cancellation.', 409);
-    if (shift.attempted_at === null || shift.disabled_at !== null || shift.missed_at !== null)
-        return coverageSnapshot(window);
-
-    const launcher = launcherFor(window, shift);
-    let taskId = shift.native_task_id;
-    if (taskId === null) {
-        const receipt = await readCoverageLauncher(
-            directory,
-            launcher,
-            shift.acknowledged ? shift.acknowledged_task_id : undefined,
-        );
-        board.confirmCoverageLauncher(shift.id, receipt);
-        taskId = receipt.taskId;
-    }
-    const storedTaskId = taskId;
-    const result = await disableCoverageLauncher(
-        directory,
-        launcher,
-        storedTaskId,
-        shift.disable_attempted_at === null
-            ? () => {
-                  if (!board.claimDisable(shift.id, storedTaskId))
-                      throw new TaskBoardError(
-                          'The launcher is being disabled or is too close to its start.',
-                          409,
-                      );
-              }
-            : undefined,
-    );
-    board.confirmCancellation(id, window.revision, shift.id, storedTaskId, result);
-    return coverageSnapshot(board.getCoverage(id));
-}
-
-export async function endCoverageShift(
-    board: Board,
-    directory: string,
-    window: string,
-    shift: number,
-    revision: unknown,
-    cancelWindow = false,
-) {
-    const request = board.reserveWindDown(window, shift, revision, cancelWindow);
-    if (!request.send) return request.receipt;
-    const { requestedAt, ...target } = request.send;
-    const delivery = await sendWindDownPrompt(directory, target, () => {
-        board.assertWindDownActive(window, shift, requestedAt);
     });
-    return board.finishWindDown(window, shift, requestedAt, delivery);
+}
+
+export function endCoverageShift(
+    board: Board,
+    directory: string,
+    windowId: string,
+    shiftId: unknown,
+) {
+    return serialized(async () => {
+        const result = board.endActiveShift(windowId, shiftId);
+        if (result.changed && result.lead_session_id) {
+            await sendWindDownPrompt(directory, {
+                sessionId: result.lead_session_id,
+                projectId: result.project_id,
+            });
+            if (result.wind_down_task_id) {
+                await deleteCoverageLauncher(
+                    directory,
+                    result.project_id,
+                    result.wind_down_task_id,
+                ).catch(() => {});
+            }
+        }
+        return result.reservation;
+    });
+}
+
+export function cancelCoverageWindow(
+    board: Board,
+    directory: string,
+    id: string,
+    expectedRevision: unknown,
+) {
+    return serialized(async () => {
+        const revision = requirePositiveInt(expectedRevision, 'A coverage revision is required.');
+        const saved = board.getCoverage(id);
+        if (saved.cancelled_at !== null) return board.coverageReservation(id);
+        if (saved.revision !== revision)
+            throw new TaskBoardError('Coverage settings changed. Refresh and try again.', 409);
+
+        const now = Date.now();
+        const active = saved.shifts.find(
+            (shift) =>
+                shift.disabled_at === null &&
+                shift.ended_at === null &&
+                shift.starts_at <= now &&
+                now < shift.ends_at,
+        );
+        if (active) {
+            const ended = board.endActiveShift(id, active.id);
+            if (ended.changed && ended.lead_session_id) {
+                await sendWindDownPrompt(directory, {
+                    sessionId: ended.lead_session_id,
+                    projectId: saved.project_id,
+                });
+                if (ended.wind_down_task_id) {
+                    await deleteCoverageLauncher(
+                        directory,
+                        saved.project_id,
+                        ended.wind_down_task_id,
+                    ).catch(() => {});
+                }
+            }
+        }
+        const future = saved.shifts.filter(
+            (shift) => shift.disabled_at === null && shift.starts_at > now,
+        );
+        const disabledIds: number[] = [];
+        try {
+            for (const shift of future) {
+                if (shift.native_task_id) {
+                    await deleteCoverageLauncher(directory, saved.project_id, shift.native_task_id);
+                }
+                disabledIds.push(shift.id);
+            }
+        } catch (error) {
+            if (disabledIds.length > 0) board.markShiftsDisabled(id, disabledIds);
+            throw error;
+        }
+        return board.commitCoverageCancellation(id, revision, disabledIds);
+    });
 }
 
 export async function registerLead(
@@ -364,7 +294,6 @@ export async function registerLead(
     if (registeredAt === null) {
         const taskId = shift.native_task_id;
         if (!taskId) throw new TaskBoardError('The shift launcher is not confirmed.', 409);
-        // Desktop 2.11.2 can replace lastSessionId on a manual run without updating lastScheduledFor.
         if (!verifyLead)
             throw new TaskBoardError(
                 'Desktop cannot yet verify which chat belongs to this scheduled shift.',

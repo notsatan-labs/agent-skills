@@ -1,81 +1,97 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { planFutureLaunchers } from '../service/coverage-store.ts';
 import { openTaskBoard } from '../service/task-board.ts';
-import { defer, tempCockpit } from './helpers.ts';
+import { defer, seedConfirmedCoverage, tempCockpit } from './helpers.ts';
 
-test('restarting preserves the Start now reservation and single-write confirmation', (t) => {
+test('coverageDisplay selects an unexpired window, omits private launcher details, and survives reopen', (t) => {
     const { dbPath } = tempCockpit(t, 'cockpit-coverage-');
-    const id = 'c122ce18-a692-477c-a0d3-1bfe637aa6f5';
-    const window = {
-        mode: 'continuous',
-        date_range: true,
-        starts_now: true,
-        ends_on: '2026-11-02',
-        ends_at_time: '08:00',
-        timezone: 'America/New_York',
-    };
-    const target = {
-        projectId: 'openchamber:chats',
-        model: 'fixture/model',
-        promptDigest: 'a'.repeat(64),
-    };
-    const initial = openTaskBoard(dbPath, { now: () => new Date('2026-11-01T04:30:29Z') });
-    let shiftId: number;
+    let now = Date.parse('2027-01-01T08:00Z');
+    const id = '5f501cd3-a965-44f3-beb2-9653bb38df02';
+    const initial = openTaskBoard(dbPath, { now: () => new Date(now) });
     try {
-        const saved = initial.reserveCoverage(id, window, target);
-        shiftId = saved.shifts[0].id;
-        assert.equal(initial.claimCoverageLauncher(shiftId), true);
-        initial.noteCoverageAcknowledgment(shiftId, 'owned-task');
+        seedConfirmedCoverage(initial, id);
     } finally {
         initial.close();
     }
 
-    const reopened = openTaskBoard(dbPath, { now: () => new Date('2026-11-01T04:31:44Z') });
+    const reopened = openTaskBoard(dbPath, { now: () => new Date(now) });
     defer(t, () => reopened.close());
-    assert.equal(reopened.claimCoverageLauncher(shiftId), false);
-    assert.throws(
-        () => reopened.reserveCoverage(id, { ...window, ends_at_time: '08:01' }, target),
-        { status: 409 },
-    );
-    const receipt = { taskId: 'owned-task', nextRunAt: Date.parse('2026-11-01T04:32:00Z') };
-    assert.throws(
-        () => reopened.confirmCoverageLauncher(shiftId, { ...receipt, taskId: 'wrong-task' }),
-        { status: 409 },
-    );
-    assert.equal(reopened.confirmCoverageLauncher(shiftId, receipt), true);
-    assert.equal(reopened.confirmCoverageLauncher(shiftId, receipt), false);
-    assert.equal(reopened.getCoverage(id).shifts[0].native_task_id, 'owned-task');
+    const visible = reopened.coverageDisplay();
+    assert.equal(visible.window?.id, id);
+    assert.equal(visible.window?.shifts.length, 2);
+    assert.doesNotMatch(JSON.stringify(visible), /launcher-1|fixture\/model/);
+    assert.equal(reopened.coverageSetup().previous?.starts_on, '2027-01-01');
+
+    now = Date.parse('2027-01-02T17:00Z');
+    assert.equal(reopened.coverageDisplay().window, null);
 });
 
-test('coverageDisplay selects an unexpired confirmed window and omits private launcher details', (t) => {
-    let now = Date.parse('2027-01-01T08:00Z');
-    const board = openTaskBoard(':memory:', { now: () => new Date(now) });
-    t.after(() => board.close());
-    const id = '5f501cd3-a965-44f3-beb2-9653bb38df02';
-    const window = board.reserveCoverage(
-        id,
+test('planFutureLaunchers keeps exact starts, reuses moved tasks, and blocks active-shift overlap', () => {
+    const hour = 60 * 60_000;
+    const now = Date.parse('2027-01-01T08:00Z');
+    const first = now + hour;
+    const next = first + 24 * hour;
+    const base = {
+        window_id: 'w',
+        mode: 'business_hours' as const,
+        timezone: 'UTC',
+        launcher_name: 'l',
+        disabled_at: null,
+        lead_session_id: null,
+        lead_registered_at: null,
+        wind_down_task_id: null,
+        ended_at: null,
+        wind_down_requested_at: null,
+        wind_down_completed_at: null,
+        sessions_stopped_at: null,
+    };
+    const saved = [
         {
-            mode: 'business_hours',
-            date_range: true,
-            timezone: 'UTC',
-            starts_on: '2027-01-01',
-            starts_at_time: '09:00',
-            ends_on: '2027-01-02',
-            ends_at_time: '17:00',
+            ...base,
+            id: 1,
+            occurrence: 1,
+            starts_at: first,
+            ends_at: first + 8 * hour,
+            effective_ends_at: first + 8 * hour,
+            native_task_id: 'first',
         },
-        { projectId: 'openchamber:chats', model: 'fixture/model', promptDigest: 'a'.repeat(64) },
+        {
+            ...base,
+            id: 2,
+            occurrence: 2,
+            starts_at: next,
+            ends_at: next + 8 * hour,
+            effective_ends_at: next + 8 * hour,
+            native_task_id: 'second',
+        },
+    ];
+    const diff = planFutureLaunchers(
+        saved,
+        [
+            { starts_at: first + 30 * 60_000, ends_at: first + 8 * hour },
+            { starts_at: next, ends_at: next + 7 * hour },
+        ],
+        now,
     );
-    assert.equal(board.coverageDisplay().window, null);
-    const first = window.shifts[0];
-    board.claimCoverageLauncher(first.id);
-    board.confirmCoverageLauncher(first.id, {
-        taskId: 'confirmed-shift',
-        nextRunAt: first.starts_at,
-    });
-    const visible = board.coverageDisplay();
-    assert.equal(visible.window?.id, id);
-    assert.equal(visible.window?.shifts.length, 1);
-    assert.doesNotMatch(JSON.stringify(visible), /confirmed-shift|fixture\/model/);
-    now = window.ends_at;
-    assert.equal(board.coverageDisplay().window, null);
+    assert.equal(diff.move.length, 1);
+    assert.equal(diff.move[0].shift.native_task_id, 'first');
+    assert.equal(diff.keep.length, 1);
+    assert.equal(diff.keep[0].shift.native_task_id, 'second');
+
+    const active = {
+        ...saved[0],
+        starts_at: now - hour,
+        ends_at: now + hour,
+        effective_ends_at: now + hour,
+    };
+    assert.throws(
+        () =>
+            planFutureLaunchers(
+                [active],
+                [{ starts_at: now + hour / 2, ends_at: now + 2 * hour }],
+                now,
+            ),
+        { status: 409 },
+    );
 });

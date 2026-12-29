@@ -191,11 +191,11 @@ ON ticket_placements(on_call_bucket, sort_rank, ticket_id)
 WHERE board = 'on_call' AND archived_at IS NULL;
 
 CREATE TABLE coverage_windows (
-    id TEXT NOT NULL,
-    revision INTEGER NOT NULL CHECK (revision > 0),
-    request_fields TEXT NOT NULL,
+    id TEXT PRIMARY KEY CHECK (length(id) = 36),
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
     mode TEXT NOT NULL CHECK (mode IN ('continuous', 'business_hours')),
     timezone TEXT NOT NULL,
+    date_range INTEGER NOT NULL CHECK (date_range IN (0, 1)),
     starts_on TEXT NOT NULL,
     starts_at_time TEXT NOT NULL,
     ends_on TEXT NOT NULL,
@@ -206,133 +206,38 @@ CREATE TABLE coverage_windows (
     model TEXT NOT NULL,
     prompt_digest TEXT NOT NULL CHECK (length(prompt_digest) = 64),
     created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER)),
-    cancellation_requested_at INTEGER
-        CHECK (cancellation_requested_at IS NULL OR cancellation_requested_at >= 0),
-    cancelled_at INTEGER
-        CHECK (
-            cancelled_at IS NULL OR
-            (cancellation_requested_at IS NOT NULL AND cancelled_at >= cancellation_requested_at)
-        ),
-    staged_at INTEGER
-        CHECK (staged_at IS NULL OR staged_at >= 0),
-    superseded_at INTEGER
-        CHECK (superseded_at IS NULL OR (staged_at IS NULL AND superseded_at >= 0)),
-    wind_down_cancel_shift_id INTEGER REFERENCES coverage_shifts(id)
-        CHECK (wind_down_cancel_shift_id IS NULL OR cancellation_requested_at IS NOT NULL),
-    date_range INTEGER NOT NULL
-        CHECK (date_range IN (0, 1)),
-    PRIMARY KEY (id, revision)
+    cancelled_at INTEGER CHECK (cancelled_at IS NULL OR cancelled_at >= 0)
 ) STRICT;
 
 CREATE TABLE coverage_shifts (
     id INTEGER PRIMARY KEY,
-    window_id TEXT NOT NULL,
-    window_revision INTEGER NOT NULL,
+    window_id TEXT NOT NULL REFERENCES coverage_windows(id),
     occurrence INTEGER NOT NULL CHECK (occurrence > 0),
+    mode TEXT NOT NULL CHECK (mode IN ('continuous', 'business_hours')),
+    timezone TEXT NOT NULL,
     starts_at INTEGER NOT NULL,
     ends_at INTEGER NOT NULL CHECK (ends_at > starts_at),
-    attempted_at INTEGER,
-    rejected_at INTEGER,
-    acknowledged INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged IN (0, 1)),
-    acknowledged_task_id TEXT,
+    launcher_name TEXT NOT NULL CHECK (length(launcher_name) BETWEEN 1 AND 80),
     native_task_id TEXT,
-    next_run_at INTEGER,
-    last_scheduled_for INTEGER,
-    disable_attempted_at INTEGER
-        CHECK (disable_attempted_at IS NULL OR (native_task_id IS NOT NULL AND disable_attempted_at >= 0)),
-    disabled_at INTEGER
-        CHECK (
-            disabled_at IS NULL OR
-            (native_task_id IS NOT NULL AND disabled_at >= coalesce(disable_attempted_at, 0))
-        ),
-    missed_at INTEGER
-        CHECK (
-            missed_at IS NULL OR
-            (native_task_id IS NOT NULL AND disabled_at IS NULL AND missed_at >= starts_at)
-        ),
-    launcher_name TEXT NOT NULL
-        CHECK (length(launcher_name) BETWEEN 1 AND 80),
-    lead_session_id TEXT
-        CHECK (lead_session_id IS NULL OR length(lead_session_id) BETWEEN 5 AND 124),
-    lead_registered_at INTEGER
-        CHECK (
-            (lead_session_id IS NULL AND lead_registered_at IS NULL)
-            OR (lead_session_id IS NOT NULL AND lead_registered_at IS NOT NULL AND lead_registered_at >= starts_at)
-        ),
-    cards_reset_at INTEGER
-        CHECK (cards_reset_at IS NULL OR cards_reset_at >= starts_at),
-    wind_down_requested_at INTEGER
-        CHECK (wind_down_requested_at IS NULL OR (
-            lead_session_id IS NOT NULL AND wind_down_requested_at >= starts_at AND wind_down_requested_at < ends_at
-        )),
-    wind_down_delivery TEXT
-        CHECK (
-            (wind_down_requested_at IS NULL AND wind_down_delivery IS NULL)
-            OR (wind_down_requested_at IS NOT NULL AND wind_down_delivery IS NOT NULL
-                AND wind_down_delivery IN ('accepted', 'failed', 'unconfirmed'))
-        ),
-    effective_ends_at INTEGER GENERATED ALWAYS AS (
-        CASE WHEN wind_down_delivery = 'accepted' THEN wind_down_requested_at ELSE ends_at END
-    ) VIRTUAL,
-    UNIQUE (window_id, window_revision, occurrence),
-    FOREIGN KEY (window_id, window_revision) REFERENCES coverage_windows(id, revision),
-    CHECK ((native_task_id IS NULL) = (next_run_at IS NULL AND last_scheduled_for IS NULL)),
-    CHECK (acknowledged = 0 OR attempted_at IS NOT NULL),
-    CHECK (acknowledged_task_id IS NULL OR acknowledged = 1),
-    CHECK (native_task_id IS NULL OR attempted_at IS NOT NULL),
-    CHECK (next_run_at IS NULL OR (next_run_at = starts_at AND last_scheduled_for IS NULL)),
-    CHECK (last_scheduled_for IS NULL OR last_scheduled_for = starts_at)
-) STRICT;
-
-CREATE UNIQUE INDEX coverage_one_staged_revision
-    ON coverage_windows(id) WHERE staged_at IS NOT NULL;
-
-CREATE TABLE coverage_edit_actions (
-    id INTEGER PRIMARY KEY,
-    window_id TEXT NOT NULL,
-    window_revision INTEGER NOT NULL CHECK (window_revision > 1),
-    kind TEXT NOT NULL CHECK (kind IN ('move', 'disable', 'arm')),
-    previous_shift_id INTEGER REFERENCES coverage_shifts(id),
-    next_shift_id INTEGER REFERENCES coverage_shifts(id),
-    attempted_at INTEGER CHECK (attempted_at IS NULL OR attempted_at >= 0),
-    confirmed_at INTEGER CHECK (confirmed_at IS NULL OR confirmed_at >= coalesce(attempted_at, 0)),
-    disable_result TEXT CHECK (
-        disable_result IS NULL OR (kind = 'disable' AND disable_result IN ('disabled', 'missed') AND confirmed_at IS NOT NULL)
+    disabled_at INTEGER CHECK (disabled_at IS NULL OR disabled_at >= 0),
+    lead_session_id TEXT CHECK (lead_session_id IS NULL OR length(lead_session_id) BETWEEN 5 AND 124),
+    lead_registered_at INTEGER CHECK (
+        (lead_session_id IS NULL AND lead_registered_at IS NULL)
+        OR (lead_session_id IS NOT NULL AND lead_registered_at IS NOT NULL)
     ),
-    FOREIGN KEY (window_id, window_revision) REFERENCES coverage_windows(id, revision),
-    UNIQUE (window_id, window_revision, previous_shift_id),
-    UNIQUE (window_id, window_revision, next_shift_id),
-    CHECK (
-        (kind = 'move' AND previous_shift_id IS NOT NULL AND next_shift_id IS NOT NULL)
-        OR (kind = 'disable' AND previous_shift_id IS NOT NULL AND next_shift_id IS NULL)
-        OR (kind = 'arm' AND previous_shift_id IS NULL AND next_shift_id IS NOT NULL)
-    )
+    cards_reset_at INTEGER,
+    wind_down_task_id TEXT,
+    ended_at INTEGER CHECK (ended_at IS NULL OR (ended_at >= starts_at AND ended_at <= ends_at)),
+    wind_down_requested_at INTEGER,
+    wind_down_completed_at INTEGER,
+    sessions_stopped_at INTEGER,
+    effective_ends_at INTEGER GENERATED ALWAYS AS (coalesce(ended_at, ends_at)) VIRTUAL,
+    UNIQUE (window_id, occurrence)
 ) STRICT;
-
-CREATE TABLE coverage_retained_shifts (
-    window_id TEXT NOT NULL,
-    window_revision INTEGER NOT NULL,
-    shift_id INTEGER NOT NULL REFERENCES coverage_shifts(id),
-    PRIMARY KEY (window_id, window_revision, shift_id),
-    FOREIGN KEY (window_id, window_revision) REFERENCES coverage_windows(id, revision)
-) STRICT;
-
-CREATE VIEW coverage_revision_shifts AS
-    SELECT window_id, window_revision, id AS shift_id FROM coverage_shifts
-    UNION ALL
-    SELECT window_id, window_revision, shift_id FROM coverage_retained_shifts;
-
-CREATE VIEW coverage_effective_windows AS
-    SELECT window.*, max(window.ends_at, coalesce((
-        SELECT max(shift.ends_at) FROM coverage_revision_shifts AS membership
-        JOIN coverage_shifts AS shift ON shift.id = membership.shift_id
-        WHERE membership.window_id = window.id AND membership.window_revision = window.revision
-            AND shift.native_task_id IS NOT NULL AND shift.disabled_at IS NULL AND shift.missed_at IS NULL
-    ), window.ends_at)) AS effective_ends_at
-    FROM coverage_windows AS window;
 
 CREATE UNIQUE INDEX coverage_lead_session
     ON coverage_shifts(lead_session_id) WHERE lead_session_id IS NOT NULL;
+CREATE INDEX coverage_shifts_by_window ON coverage_shifts(window_id, starts_at);
 
 CREATE TABLE fleet_runs (
     id INTEGER PRIMARY KEY,

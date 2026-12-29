@@ -19,7 +19,6 @@
                     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v4h-4M20 11a8 8 0 1 0 0 3"/></svg>Refresh
                     <svg class="refresh-outline" aria-hidden="true"><path pathLength="1"></path></svg>
                 </button>
-                <button id="resume-coverage" type="button" aria-haspopup="dialog" hidden>Finish setup</button>
                 <button id="coverage-settings" type="button" aria-haspopup="dialog" aria-expanded="false" hidden>Coverage settings <span class="coverage-caret" aria-hidden="true">▾</span></button>
             </div>
         </nav>
@@ -54,7 +53,6 @@
                         <svg class="refresh-outline" aria-hidden="true"><path pathLength="1"></path></svg>
                     </button>
                     <button class="primary" type="button" id="set-coverage" aria-haspopup="dialog" hidden>+ Add On-Call</button>
-                    <div id="recover-cancellation" class="actions" hidden></div>
                 </div>
             </header>
             <p class="error" id="board-error" role="alert" hidden></p>
@@ -301,7 +299,6 @@
             <header>
                 <h2 id="coverage-form-heading">Add On-Call</h2>
                 <p id="coverage-form-hint" class="source-meta" hidden>Only future shifts change.</p>
-                <p id="coverage-form-availability" class="source-meta" role="status" hidden>Scheduling is unavailable until Desktop can keep these tasks on this machine.</p>
             </header>
             <div class="coverage-fields-scroll">
             <fieldset id="coverage-inputs" class="coverage-inputs">
@@ -352,7 +349,6 @@
                 </div>
             </fieldset>
             </div>
-            <p id="coverage-form-status" class="source-meta" role="status" hidden></p>
             <p id="coverage-form-error" class="error" role="alert" hidden></p>
             <footer class="actions coverage-form-actions">
                 <button type="button" id="close-coverage">Cancel</button>
@@ -390,8 +386,6 @@
     <dialog id="coverage-cancel-dialog" class="coverage-cancel-dialog" aria-labelledby="coverage-cancel-heading" closedby="any">
         <h2 id="coverage-cancel-heading">Cancel this coverage window?</h2>
         <p id="coverage-cancel-description"></p>
-        <p id="coverage-cancel-effects">Saved reports and chats are kept.</p>
-        <p id="coverage-cancel-progress" class="summary" role="status" hidden></p>
         <p id="coverage-cancel-error" class="error" role="alert" hidden></p>
         <footer class="actions">
             <button type="button" id="keep-coverage">Keep coverage</button>

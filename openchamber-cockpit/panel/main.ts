@@ -4,7 +4,6 @@ import {
     type BoardCard,
     type CoverageDisplay,
     type CoverageDisplayWindow,
-    type CoverageEditState,
     type CoverageReservation,
     type CoverageSetup,
     type CreatedTicket,
@@ -19,7 +18,6 @@ import {
     type TicketComments,
     type TicketLinkInput,
     type TicketSource,
-    type WindDownReceipt,
 } from '../contracts.ts';
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
@@ -121,58 +119,37 @@ const showReport = connectReportViewer(
     (key, input) => request<OnCallReport>('PATCH', reportPath(key), input),
     () => void onCallView.refreshReports(),
 );
-const readCoverageSetup = () => request<CoverageSetup>('GET', '/coverage/pending');
+const readCoverageSetup = () => request<CoverageSetup>('GET', '/coverage/setup');
 const readCoverageReservation = (id: string) =>
     request<CoverageReservation>('GET', `/coverage/${id}`).catch((error) => {
         if (error instanceof ResourceNotFoundError) return null;
         throw error;
     });
-const windDownPath = (window: string, shift: number) =>
-    `/coverage/${window}/shifts/${shift}/wind-down`;
 const { showCoverageControl, openCoverageEdit } = connectCoverageForm({
     readSetup: readCoverageSetup,
     readReservation: readCoverageReservation,
-    reserve: (id, draft) => request<CoverageReservation>('POST', '/coverage', { id, ...draft }),
-    arm: (id, occurrence) =>
-        request<CoverageReservation>('POST', `/coverage/${id}/shifts/${occurrence}`),
-    readEdit: (id) => request<CoverageEditState>('GET', `/coverage/${id}/edit`),
-    reserveEdit: (id, revision, draft) =>
-        request<CoverageEditState>('POST', `/coverage/${id}/edit`, {
+    create: (draft) => request<CoverageReservation>('POST', '/coverage', draft),
+    edit: (id, revision, draft) =>
+        request<CoverageReservation>('PATCH', `/coverage/${id}`, {
             ...draft,
             expected_revision: revision,
         }),
-    applyEdit: (id, revision, action) =>
-        request<CoverageEditState>('POST', `/coverage/${id}/edit/${revision}/actions/${action}`),
-    finalizeEdit: (id, revision) =>
-        request<CoverageEditState>('POST', `/coverage/${id}/edit/${revision}/finalize`),
-    discardEdit: (id, revision) =>
-        request<CoverageEditState>('POST', `/coverage/${id}/edit/${revision}/discard`),
     refreshCoverage: (showOnCall) => onCallView.refreshCoverage(showOnCall),
 });
 const coverageSettings = connectCoverageSettings({
     openEdit: openCoverageEdit,
     read: readCoverageReservation,
-    endShift: (id, shift, revision) =>
-        request<WindDownReceipt>('POST', windDownPath(id, shift), { expected_revision: revision }),
-    readWindDown: (id, shift) => request<WindDownReceipt>('GET', windDownPath(id, shift)),
-    cancel: (id, revision, activeShift) =>
+    endShift: (id, shiftId) =>
+        request<CoverageReservation>('POST', `/coverage/${id}/end-shift`, { shift_id: shiftId }),
+    cancel: (id, revision) =>
         request<CoverageReservation>('POST', `/coverage/${id}/cancel`, {
             expected_revision: revision,
-            active_shift_id: activeShift,
         }),
-    disable: (id, occurrence) =>
-        request<CoverageReservation>('POST', `/coverage/${id}/shifts/${occurrence}/disable`),
     refresh: () => onCallView.refreshCoverage(),
 });
-let coverageControlsRequest = 0;
 async function updateCoverageControls(coverage: CoverageDisplayWindow | null) {
-    const requested = ++coverageControlsRequest;
     coverageSettings.showWindow(coverage);
-    const setupState = await readCoverageSetup().catch(() => null);
-    if (requested !== coverageControlsRequest) return;
-    showCoverageControl(Boolean(coverage), setupState);
-    if (setupState)
-        coverageSettings.showRecoveries(setupState.cancellations, setupState.edits, coverage?.id);
+    showCoverageControl(Boolean(coverage));
 }
 const onCallView = connectOnCallView(
     () => request<CoverageDisplay>('GET', '/coverage/current'),

@@ -3,6 +3,7 @@ import { TaskBoardError } from './task-board-error.ts';
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
+export const MAX_COVERAGE_DAYS = 14;
 
 export interface CoveragePlan extends Omit<CoverageDraft, 'starts_now'> {
     date_range: boolean;
@@ -10,13 +11,13 @@ export interface CoveragePlan extends Omit<CoverageDraft, 'starts_now'> {
     ends_at: number;
 }
 
-interface CoverageShift {
+export interface CoverageShiftWindow {
     starts_at: number;
     ends_at: number;
 }
 
-export function coverageLauncherName(id: string, revision: number, occurrence: number) {
-    return `On-Call launcher · ${id}:${revision}:${occurrence}`;
+export function coverageLauncherName(id: string, occurrence: number) {
+    return `On-Call launcher · ${id}:${occurrence}`;
 }
 
 export function timezoneFormatter(
@@ -103,7 +104,7 @@ function minuteOnDay(clock: Intl.DateTimeFormat, day: unknown, time: unknown) {
     return { day: validDay, time, instant: matches[0] };
 }
 
-export function* coverageShifts(plan: CoveragePlan): Generator<CoverageShift> {
+export function* coverageShifts(plan: CoveragePlan): Generator<CoverageShiftWindow> {
     if (plan.mode === 'continuous') {
         yield { starts_at: plan.starts_at, ends_at: plan.ends_at };
         return;
@@ -122,7 +123,7 @@ export function* coverageShifts(plan: CoveragePlan): Generator<CoverageShift> {
 export function planCoverage(
     input: Record<string, unknown>,
     now: number,
-): CoveragePlan & { first_shift: CoverageShift } {
+): CoveragePlan & { first_shift: CoverageShiftWindow } {
     if (input.mode !== 'business_hours' && input.mode !== 'continuous') {
         throw new TaskBoardError('Choose 24/7 or 09:00–17:00 coverage.');
     }
@@ -143,6 +144,10 @@ export function planCoverage(
     }
     if (!input.date_range && start.day !== end.day) {
         throw new TaskBoardError('Choose Date range for coverage across multiple dates.');
+    }
+    const spanDays = (Date.parse(end.day) - Date.parse(start.day)) / DAY + 1;
+    if (spanDays > MAX_COVERAGE_DAYS) {
+        throw new TaskBoardError(`Coverage windows can span at most ${MAX_COVERAGE_DAYS} days.`);
     }
     const plan: CoveragePlan = {
         mode: input.mode,

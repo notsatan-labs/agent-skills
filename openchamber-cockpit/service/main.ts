@@ -4,20 +4,15 @@ import { isAbsolute, join } from 'node:path';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
 import { applyFleetAction } from './coverage-fleet-store.ts';
 import {
-    applyCoverageEditAction,
-    armCoverageShift,
-    cancelCoverage,
-    coverageEditSnapshot,
-    coverageSnapshot,
-    disableCoverageShift,
+    cancelCoverageWindow,
+    createCoverage,
+    editCoverage,
     endCoverageShift,
     registerLead,
-    reserveCoverage,
-    reserveCoverageEdit,
     type ScheduledLeadVerifier,
 } from './coverage-launch.ts';
 import { planCoverage } from './coverage-plan.ts';
-import { CHATS_DESTINATION, desktopSchedulerStatus } from './desktop-control.ts';
+import { desktopSchedulerStatus } from './desktop-control.ts';
 import { refreshPrompts, renderPrompts } from './prompt-rendering.ts';
 import {
     publishReportingAddress,
@@ -59,15 +54,6 @@ function permittedReportChanges(changes: unknown) {
         unknown
     >;
     return { title, body_md, bucket, report_status, priority_rank, sources };
-}
-
-function managedCoverage(board: ReturnType<typeof openTaskBoard>, id: string) {
-    const window = board.getCoverage(id);
-    return {
-        ...coverageSnapshot(window),
-        waiting_for_wind_down: board.cancellationAwaitingWindDown(id, window.revision),
-        wind_down: board.windDownControl(id),
-    };
 }
 
 async function readTicket(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -143,18 +129,8 @@ export function createBoardServer(
             const lane = /^\/lanes\/([^/]+)$/.exec(path);
             const sprint = /^\/sprints\/(\d+)$/.exec(path);
             const coverage = /^\/coverage\/([0-9a-f-]{36})$/.exec(path);
-            const coverageShift = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)$/.exec(path);
             const coverageCancel = /^\/coverage\/([0-9a-f-]{36})\/cancel$/.exec(path);
-            const windDown = /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/wind-down$/.exec(
-                path,
-            );
-            const coverageEdit = /^\/coverage\/([0-9a-f-]{36})\/edit$/.exec(path);
-            const coverageEditStep =
-                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/(discard|finalize)$/.exec(path);
-            const coverageEditAction =
-                /^\/coverage\/([0-9a-f-]{36})\/edit\/([1-9]\d*)\/actions\/([1-9]\d*)$/.exec(path);
-            const coverageDisable =
-                /^\/coverage\/([0-9a-f-]{36})\/shifts\/([1-9]\d*)\/disable$/.exec(path);
+            const coverageEndShift = /^\/coverage\/([0-9a-f-]{36})\/end-shift$/.exec(path);
             if (request.method === 'POST' && path === '/agent/coverage/register-lead') {
                 const caller = reportingSession(request);
                 requireDesktopDir();
@@ -227,109 +203,38 @@ export function createBoardServer(
                 respond(response, 200, await desktopSchedulerStatus(requireDesktopDir()));
             } else if (request.method === 'POST' && path === '/coverage/preview') {
                 respond(response, 200, planCoverage(await readTicket(request), Date.now()));
-            } else if (coverageEdit && request.method === 'GET') {
-                respond(response, 200, coverageEditSnapshot(board, coverageEdit[1]));
-            } else if (coverageEdit && request.method === 'POST') {
+            } else if (request.method === 'GET' && path === '/coverage/current') {
+                respond(response, 200, board.coverageDisplay());
+            } else if (request.method === 'GET' && path === '/coverage/setup') {
+                respond(response, 200, board.coverageSetup());
+            } else if (request.method === 'POST' && path === '/coverage') {
+                const dir = requireDesktopDir();
+                respond(response, 200, await createCoverage(board, dir, await readTicket(request)));
+            } else if (request.method === 'GET' && coverage) {
+                respond(response, 200, board.coverageReservation(coverage[1]));
+            } else if (request.method === 'PATCH' && coverage) {
+                const dir = requireDesktopDir();
                 respond(
                     response,
                     200,
-                    reserveCoverageEdit(board, coverageEdit[1], await readTicket(request)),
+                    await editCoverage(board, dir, coverage[1], await readTicket(request)),
                 );
-            } else if (coverageEditStep && request.method === 'POST') {
-                const [, id, rev, step] = coverageEditStep;
-                if (step === 'discard') board.discardCoverageEdit(id, Number(rev));
-                else board.publishCoverageEdit(id, Number(rev));
-                respond(response, 200, coverageEditSnapshot(board, id));
-            } else if (coverageEditAction && request.method === 'POST') {
+            } else if (request.method === 'POST' && coverageEndShift) {
+                const dir = requireDesktopDir();
+                const { shift_id } = await readTicket(request);
                 respond(
                     response,
                     200,
-                    await applyCoverageEditAction(
-                        board,
-                        requireDesktopDir(),
-                        coverageEditAction[1],
-                        Number(coverageEditAction[2]),
-                        Number(coverageEditAction[3]),
-                    ),
+                    await endCoverageShift(board, dir, coverageEndShift[1], shift_id),
                 );
-            } else if (request.method === 'GET' && windDown) {
-                respond(response, 200, board.readWindDown(windDown[1], Number(windDown[2])));
-            } else if (request.method === 'POST' && windDown) {
+            } else if (request.method === 'POST' && coverageCancel) {
                 const dir = requireDesktopDir();
                 const { expected_revision } = await readTicket(request);
                 respond(
                     response,
                     200,
-                    await endCoverageShift(
-                        board,
-                        dir,
-                        windDown[1],
-                        Number(windDown[2]),
-                        expected_revision,
-                    ),
+                    await cancelCoverageWindow(board, dir, coverageCancel[1], expected_revision),
                 );
-            } else if (request.method === 'POST' && coverageCancel) {
-                const { expected_revision, active_shift_id } = await readTicket(request);
-                const id = coverageCancel[1];
-                if (active_shift_id !== undefined) {
-                    if (typeof active_shift_id !== 'number')
-                        throw new TaskBoardError('A valid coverage shift ID is required.');
-                    const dir = requireDesktopDir();
-                    if (board.getCoverage(id).project_id !== CHATS_DESTINATION)
-                        throw new TaskBoardError('This coverage is not in Desktop Chats.', 409);
-                    await endCoverageShift(
-                        board,
-                        dir,
-                        id,
-                        active_shift_id,
-                        expected_revision,
-                        true,
-                    );
-                    const saved = board.getCoverage(id);
-                    if (!board.cancellationAwaitingWindDown(id, saved.revision))
-                        cancelCoverage(board, id, expected_revision);
-                } else {
-                    cancelCoverage(board, id, expected_revision);
-                }
-                respond(response, 200, managedCoverage(board, id));
-            } else if (request.method === 'POST' && coverageDisable) {
-                respond(
-                    response,
-                    200,
-                    await disableCoverageShift(
-                        board,
-                        requireDesktopDir(),
-                        coverageDisable[1],
-                        Number(coverageDisable[2]),
-                    ),
-                );
-            } else if (request.method === 'POST' && (path === '/coverage' || coverageShift)) {
-                const dir = requireDesktopDir();
-                respond(
-                    response,
-                    200,
-                    coverageShift
-                        ? await armCoverageShift(
-                              board,
-                              dir,
-                              coverageShift[1],
-                              Number(coverageShift[2]),
-                          )
-                        : await reserveCoverage(board, dir, await readTicket(request)),
-                );
-            } else if (request.method === 'GET' && path === '/coverage/current') {
-                respond(response, 200, board.coverageDisplay());
-            } else if (request.method === 'GET' && path === '/coverage/pending') {
-                const { window, previous, cancellations, edits } = board.pendingCoverage();
-                respond(response, 200, {
-                    window: window ? coverageSnapshot(window) : null,
-                    previous,
-                    cancellations,
-                    edits,
-                    can_schedule: true,
-                });
-            } else if (request.method === 'GET' && coverage) {
-                respond(response, 200, managedCoverage(board, coverage[1]));
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');
                 respond(

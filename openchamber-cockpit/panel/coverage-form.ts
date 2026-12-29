@@ -1,53 +1,28 @@
-import type {
-    CoverageDraft,
-    CoverageEditState,
-    CoverageReservation,
-    CoverageSetup,
-} from '../contracts.ts';
+import type { CoverageDraft, CoverageReservation, CoverageSetup } from '../contracts.ts';
 import { connectCoverageCalendar } from './coverage-calendar.ts';
 import { coverageDay, newCoverageDraft } from './coverage-defaults.ts';
 import { errorMessage, getElement, positionCoverageDialog, showError } from './dom.ts';
 
+const DAY = 86_400_000;
+const MAX_DAYS = 14;
+
 interface CoverageActions {
     readSetup: () => Promise<CoverageSetup>;
     readReservation: (id: string) => Promise<CoverageReservation | null>;
-    reserve: (id: string, draft: CoverageDraft) => Promise<CoverageReservation>;
-    arm: (id: string, occurrence: number) => Promise<CoverageReservation>;
-    readEdit: (id: string) => Promise<CoverageEditState>;
-    reserveEdit: (id: string, revision: number, draft: CoverageDraft) => Promise<CoverageEditState>;
-    applyEdit: (id: string, revision: number, action: number) => Promise<CoverageEditState>;
-    finalizeEdit: (id: string, revision: number) => Promise<CoverageEditState>;
-    discardEdit: (id: string, revision: number) => Promise<CoverageEditState>;
+    create: (draft: CoverageDraft) => Promise<CoverageReservation>;
+    edit: (id: string, revision: number, draft: CoverageDraft) => Promise<CoverageReservation>;
     refreshCoverage: (showOnCall: boolean) => Promise<void>;
-}
-
-interface EditSession {
-    id: string;
-    state: CoverageEditState | null;
-    reservation: { revision: number; draft: CoverageDraft } | null;
-    verifyActions: boolean;
-    finished: boolean;
-}
-
-function canArm(window: CoverageReservation, shift: CoverageReservation['shifts'][number]) {
-    return (
-        shift.native_task_id === null &&
-        (shift.attempted_at !== null || (window.can_schedule && shift.starts_at > Date.now()))
-    );
-}
-
-function hasPendingShifts(window: CoverageReservation) {
-    return window.shifts.some((shift) => canArm(window, shift));
 }
 
 function editableDates(saved: CoverageReservation): CoverageDraft {
     const now = Date.now();
     if (saved.starts_at > now) return { ...saved, starts_now: false };
-    const savedEnd = saved.effective_ends_at;
-    const next = saved.shifts.find(({ starts_at }) => starts_at > now);
+    const next = saved.shifts.find(
+        ({ disabled_at, starts_at }) => disabled_at === null && starts_at > now,
+    );
     const start =
-        next?.starts_at ?? Math.max(savedEnd, Math.ceil((now + 60_000) / 60_000) * 60_000);
-    const end = start < savedEnd ? savedEnd : start + 60 * 60_000;
+        next?.starts_at ?? Math.max(saved.ends_at, Math.ceil((now + 60_000) / 60_000) * 60_000);
+    const end = start < saved.ends_at ? saved.ends_at : start + 60 * 60_000;
     const clock = new Intl.DateTimeFormat('en-CA', {
         timeZone: saved.timezone,
         year: 'numeric',
@@ -79,16 +54,13 @@ function editableDates(saved: CoverageReservation): CoverageDraft {
 
 export function connectCoverageForm(actions: CoverageActions) {
     const setup = getElement('set-coverage', HTMLButtonElement);
-    const resume = getElement('resume-coverage', HTMLButtonElement);
     const dialog = getElement('coverage-dialog', HTMLDialogElement);
     const form = getElement('coverage-form', HTMLFormElement);
     const heading = getElement('coverage-form-heading', HTMLElement);
     const fields = getElement('coverage-inputs', HTMLFieldSetElement);
-    const status = getElement('coverage-form-status', HTMLElement);
     const error = getElement('coverage-form-error', HTMLElement);
     const hint = getElement('coverage-form-hint', HTMLElement);
     const timezone = getElement('coverage-timezone', HTMLSelectElement);
-    const availability = getElement('coverage-form-availability', HTMLElement);
     const range = getElement('coverage-range', HTMLInputElement);
     const single = getElement('coverage-single', HTMLInputElement);
     const continuous = getElement('coverage-continuous', HTMLInputElement);
@@ -106,16 +78,13 @@ export function connectCoverageForm(actions: CoverageActions) {
     for (const zone of [...zones].sort()) {
         timezone.add(new Option(zone.replaceAll('_', ' '), zone));
     }
+
     let launcher: HTMLButtonElement = setup;
     let reading = 0;
     let saving = false;
-    let pending: CoverageReservation | null = null;
-    let attempt: { id: string; draft: CoverageDraft } | undefined;
-    let reservationUnconfirmed = false;
-    let allowNewCoverage = false;
     let rangeStart: string | undefined;
     let explicitDates: { start: string; end: string } | undefined;
-    let editing: EditSession | null = null;
+    let editing: { id: string; revision: number } | null = null;
 
     const startsNow = () => startNow.getAttribute('aria-pressed') === 'true';
     function setStartNow(enabled: boolean) {
@@ -138,7 +107,7 @@ export function connectCoverageForm(actions: CoverageActions) {
 
     function updateDates(cursor?: string, focus = false) {
         timezone.title = timezone.selectedOptions[0]?.text ?? '';
-        const minimum = pending?.starts_on ?? coverageDay(Date.now(), timezone.value);
+        const minimum = coverageDay(Date.now(), timezone.value);
         const immediate = startsNow();
         if (immediate) startDay.value = minimum;
         if (single.checked) endDay.value = startDay.value;
@@ -147,6 +116,14 @@ export function connectCoverageForm(actions: CoverageActions) {
         startDay.disabled = immediate;
         startTime.disabled = immediate;
         endDay.disabled = single.checked;
+        if (startDay.value && endDay.value) {
+            const spanDays = (Date.parse(endDay.value) - Date.parse(startDay.value)) / DAY + 1;
+            endDay.setCustomValidity(
+                spanDays > MAX_DAYS ? `Coverage windows can span at most ${MAX_DAYS} days.` : '',
+            );
+        } else {
+            endDay.setCustomValidity('');
+        }
         drawCalendar({
             startsOn: startDay.value,
             endsOn: endDay.value,
@@ -157,138 +134,60 @@ export function connectCoverageForm(actions: CoverageActions) {
         });
     }
 
-    function canDiscardEdit() {
-        return (
-            !editing?.verifyActions &&
-            !editing?.reservation &&
-            editing?.state?.edit?.actions.every(
-                ({ attempted_at, confirmed_at }) => attempted_at === null && confirmed_at === null,
-            )
-        );
-    }
-
-    function syncDraftControls() {
-        const locked = editing
-            ? Boolean(
-                  editing.state?.edit ||
-                      editing.reservation ||
-                      editing.verifyActions ||
-                      editing.finished,
-              )
-            : Boolean(pending) || reservationUnconfirmed;
-        fields.disabled = locked;
-        save.textContent = editing
-            ? locked
-                ? 'Check edit'
-                : 'Save changes'
-            : locked
-              ? 'Retry scheduling'
-              : 'Save Schedule';
-        close.textContent = locked ? 'Close' : 'Cancel';
-        if (canDiscardEdit()) close.textContent = 'Discard edit';
-        save.hidden = Boolean(editing?.finished);
-    }
-
-    function showWindow(window: CoverageReservation | null, draft?: CoverageDraft) {
-        pending = window;
-        heading.textContent = editing
-            ? 'Edit coverage'
-            : window
-              ? 'Finish setting coverage'
-              : 'Add On-Call';
-        const values = window ?? draft;
-        if (!values) throw new Error('Coverage values are required.');
-        if (!zones.has(values.timezone)) {
-            zones.add(values.timezone);
-            timezone.add(new Option(values.timezone.replaceAll('_', ' '), values.timezone));
+    function populate(draft: CoverageDraft) {
+        heading.textContent = editing ? 'Edit coverage' : 'Add On-Call';
+        save.textContent = editing ? 'Save changes' : 'Save Schedule';
+        if (!zones.has(draft.timezone)) {
+            zones.add(draft.timezone);
+            timezone.add(new Option(draft.timezone.replaceAll('_', ' '), draft.timezone));
         }
-        timezone.value = values.timezone;
+        timezone.value = draft.timezone;
         hint.hidden = !editing;
-        availability.hidden = allowNewCoverage || Boolean(window) || reservationUnconfirmed;
-        startDay.value = values.starts_on;
-        endDay.value = values.ends_on;
-        startTime.value = values.starts_at_time;
-        endTime.value = values.ends_at_time;
-        setStartNow(draft?.starts_now ?? false);
+        startDay.value = draft.starts_on;
+        endDay.value = draft.ends_on;
+        startTime.value = draft.starts_at_time;
+        endTime.value = draft.ends_at_time;
+        setStartNow(draft.starts_now);
         startNowOption.hidden = Boolean(editing);
-        (values.date_range ? range : single).checked = true;
-        (values.mode === 'continuous' ? continuous : business).checked = true;
+        (draft.date_range ? range : single).checked = true;
+        (draft.mode === 'continuous' ? continuous : business).checked = true;
         rangeStart = undefined;
         explicitDates = undefined;
-        syncDraftControls();
         updateDates(startDay.value);
     }
 
     const positionDialog = () => positionCoverageDialog(dialog, launcher, 9);
 
-    function describeProgress(window: CoverageReservation) {
-        const confirmed = window.shifts.filter(({ native_task_id }) => native_task_id !== null);
-        status.textContent = `${confirmed.length} of ${window.shifts.length} shifts scheduled`;
-        status.hidden = false;
-        return confirmed.length === window.shifts.length;
-    }
-
     async function open(trigger: HTMLButtonElement, editId?: string) {
         if (dialog.open) return;
         const requested = ++reading;
         launcher = trigger;
-        const edit: EditSession | null = editId
-            ? { id: editId, state: null, reservation: null, verifyActions: false, finished: false }
-            : null;
-        editing = edit;
+        editing = null;
         showError(error);
-        status.hidden = true;
-        availability.hidden = true;
         positionDialog();
         dialog.showModal();
         launcher.setAttribute('aria-expanded', 'true');
         fields.disabled = true;
         save.disabled = true;
         try {
-            if (edit) {
-                const state = await actions.readEdit(edit.id);
+            if (editId) {
+                const saved = await actions.readReservation(editId);
                 if (!dialog.open || requested !== reading) return;
-                edit.state = state;
-                allowNewCoverage = state.window.can_schedule;
-                const values = state.edit
-                    ? { ...state.edit, starts_now: false }
-                    : editableDates(state.window);
-                showWindow(null, values);
-                if (state.edit) describeEditProgress(state);
-                save.disabled = !state.edit && !allowNewCoverage;
-                (save.disabled ? close : save).focus();
-                return;
+                if (!saved) throw new Error('Coverage window not found.');
+                editing = { id: saved.id, revision: saved.revision };
+                populate(editableDates(saved));
+            } else {
+                const { previous } = await actions.readSetup();
+                if (!dialog.open || requested !== reading) return;
+                populate(newCoverageDraft(Date.now(), machineZone(), previous));
             }
-            const setup =
-                reservationUnconfirmed && attempt
-                    ? {
-                          window: await actions.readReservation(attempt.id),
-                          previous: null,
-                          can_schedule: allowNewCoverage,
-                      }
-                    : await actions.readSetup();
-            if (!dialog.open || requested !== reading) return;
-            const { window, previous, can_schedule } = setup;
-            allowNewCoverage = can_schedule;
-            const draft = reservationUnconfirmed ? attempt?.draft : undefined;
-            reservationUnconfirmed = false;
-            showWindow(
-                window,
-                window
-                    ? undefined
-                    : (draft ?? newCoverageDraft(Date.now(), machineZone(), previous)),
-            );
-            save.disabled = window ? !hasPendingShifts(window) : !allowNewCoverage;
-            if (window) describeProgress(window);
-            (window ? (save.disabled ? close : save) : range.checked ? range : single).focus();
+            fields.disabled = false;
+            save.disabled = false;
+            (editing ? save : range.checked ? range : single).focus();
         } catch (failure) {
             if (!dialog.open || requested !== reading) return;
-            if (!edit && reservationUnconfirmed && attempt) {
-                showWindow(null, attempt.draft);
-                save.disabled = false;
-            }
-            showError(error, errorMessage(failure, 'Could not check for saved coverage.'));
-            (save.disabled ? close : save).focus();
+            showError(error, errorMessage(failure, 'Could not load coverage settings.'));
+            close.focus();
         }
     }
 
@@ -305,145 +204,6 @@ export function connectCoverageForm(actions: CoverageActions) {
         };
     }
 
-    async function reserveDraft() {
-        const draft = (reservationUnconfirmed ? attempt?.draft : undefined) ?? readDraft();
-        if (!attempt || JSON.stringify(draft) !== JSON.stringify(attempt.draft))
-            attempt = { id: crypto.randomUUID(), draft };
-        const { id } = attempt;
-        try {
-            const saved = await actions.reserve(id, draft);
-            reservationUnconfirmed = false;
-            return saved;
-        } catch (failure) {
-            reservationUnconfirmed = true;
-            const saved = await actions.readReservation(id);
-            reservationUnconfirmed = false;
-            if (saved) return saved;
-            throw failure;
-        }
-    }
-
-    function describeEditProgress(state: CoverageEditState) {
-        const actions = state.edit?.actions ?? [];
-        status.textContent = `${actions.filter(({ confirmed_at }) => confirmed_at !== null).length} of ${actions.length} edit actions resolved`;
-        status.hidden = false;
-    }
-
-    function reopenSavedEdit(edit: EditSession, state: CoverageEditState) {
-        edit.state = state;
-        allowNewCoverage = state.window.can_schedule;
-        status.hidden = true;
-        showWindow(
-            null,
-            state.edit ? { ...state.edit, starts_now: false } : editableDates(state.window),
-        );
-        if (state.edit) describeEditProgress(state);
-    }
-
-    async function checkEditReservation(edit: EditSession) {
-        const submitted = edit.reservation;
-        if (!submitted) throw new Error('No coverage edit is awaiting reservation.');
-        const state = await actions.readEdit(edit.id);
-        edit.reservation = null;
-        const values = state.edit ?? state.window;
-        const draft = submitted.draft;
-        const sameDraft =
-            values.mode === draft.mode &&
-            values.timezone === draft.timezone &&
-            values.date_range === draft.date_range &&
-            values.starts_on === draft.starts_on &&
-            values.starts_at_time === draft.starts_at_time &&
-            values.ends_on === draft.ends_on &&
-            values.ends_at_time === draft.ends_at_time;
-        const sameRevision = state.edit
-            ? state.window.revision === submitted.revision
-            : state.window.revision > submitted.revision;
-        if (sameDraft && sameRevision) return state;
-        if (state.edit || state.window.revision !== submitted.revision) {
-            reopenSavedEdit(edit, state);
-            throw new Error('Coverage settings changed. Review the saved edit.');
-        }
-        edit.state = state;
-        allowNewCoverage = state.window.can_schedule;
-        throw new Error('The edit was not saved. Review the draft, then save it again.');
-    }
-
-    function readEditRevision(state: CoverageEditState, revision: number) {
-        if (state.edit?.revision === revision) return state;
-        if (state.window.revision === revision) return { ...state, edit: null };
-    }
-
-    async function saveEdit() {
-        const edit = editing;
-        if (!edit?.state) return;
-        let state = edit.state;
-        if (edit.reservation) {
-            state = await checkEditReservation(edit);
-        } else if (edit.verifyActions && state.edit) {
-            const saved = await actions.readEdit(edit.id);
-            edit.verifyActions = false;
-            const matched = readEditRevision(saved, state.edit.revision);
-            if (!matched) {
-                reopenSavedEdit(edit, saved);
-                throw new Error('Coverage settings changed. Review the saved edit.');
-            }
-            state = matched;
-        } else if (!state.edit) {
-            const revision = state.window.revision;
-            const draft = readDraft();
-            try {
-                state = await actions.reserveEdit(edit.id, revision, draft);
-            } catch {
-                edit.reservation = { revision, draft };
-                state = await checkEditReservation(edit);
-            }
-        }
-        edit.state = state;
-        const revision = state.edit?.revision;
-        let failure: unknown;
-        if (state.edit && revision !== undefined) {
-            for (const action of state.edit.actions.filter(
-                ({ confirmed_at }) => confirmed_at === null,
-            )) {
-                try {
-                    edit.verifyActions = true;
-                    const reply = await actions.applyEdit(edit.id, revision, action.id);
-                    const matched = readEditRevision(reply, revision);
-                    if (!matched) throw new Error('Coverage settings changed. Reopen the editor.');
-                    edit.state = matched;
-                    edit.verifyActions = false;
-                    if (matched.edit) describeEditProgress(matched);
-                } catch (problem) {
-                    failure ??= problem;
-                }
-            }
-            const saved = await actions.readEdit(edit.id).catch(() => null);
-            if (saved) {
-                const matched = readEditRevision(saved, revision);
-                edit.verifyActions = false;
-                if (!matched) {
-                    reopenSavedEdit(edit, saved);
-                    throw new Error('Coverage settings changed. Review the saved edit.');
-                }
-                edit.state = matched;
-                if (matched.edit) describeEditProgress(matched);
-            }
-        }
-        const unfinished = edit.state?.edit;
-        if (
-            !edit.verifyActions &&
-            unfinished?.actions.every(({ confirmed_at }) => confirmed_at !== null)
-        )
-            edit.state = await actions.finalizeEdit(edit.id, unfinished.revision);
-        if (edit.state?.edit) {
-            await actions.refreshCoverage(false);
-            throw failure ?? new Error('Some edit actions still need confirmation.');
-        }
-        edit.finished = true;
-        dialog.close();
-        await actions.refreshCoverage(false);
-    }
-
     async function saveCoverage() {
         if (saving || save.disabled || !form.reportValidity()) return;
         saving = true;
@@ -452,46 +212,24 @@ export function connectCoverageForm(actions: CoverageActions) {
         fields.disabled = true;
         showError(error);
         try {
+            const draft = readDraft();
             if (editing) {
-                await saveEdit();
-                return;
-            }
-            if (!pending) showWindow(await reserveDraft());
-            const reservation = pending;
-            if (!reservation) return;
-            describeProgress(reservation);
-            let firstFailure: string | undefined;
-            for (const shift of reservation.shifts.filter((entry) => canArm(reservation, entry))) {
-                try {
-                    pending = await actions.arm(reservation.id, shift.occurrence);
-                    describeProgress(pending);
-                } catch (failure) {
-                    firstFailure ??= errorMessage(failure, 'Could not confirm a scheduled shift.');
-                }
-            }
-            const current = await actions.readReservation(reservation.id).catch(() => pending);
-            if (current) pending = current;
-            if (pending && describeProgress(pending)) {
-                attempt = undefined;
+                await actions.edit(editing.id, editing.revision, draft);
+                dialog.close();
+                await actions.refreshCoverage(false);
+            } else {
+                await actions.create(draft);
                 dialog.close();
                 await actions.refreshCoverage(true);
-            } else {
-                showError(error, firstFailure ?? 'Some shifts could not be scheduled.');
-                await actions.refreshCoverage(false);
             }
         } catch (failure) {
             showError(error, errorMessage(failure, 'Could not save the coverage window.'));
         } finally {
             saving = false;
             close.disabled = false;
-            syncDraftControls();
-            save.disabled = editing
-                ? editing.finished || (!editing.state?.edit && !allowNewCoverage)
-                : pending
-                  ? !hasPendingShifts(pending)
-                  : !allowNewCoverage;
-            if (dialog.open && (editing?.finished || !error.hidden))
-                (save.disabled ? close : save).focus();
+            fields.disabled = false;
+            save.disabled = false;
+            if (dialog.open && !error.hidden) save.focus();
         }
     }
 
@@ -519,28 +257,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         rangeStart = undefined;
         updateDates(startDay.value);
     });
-    close.addEventListener('click', async () => {
-        const edit = editing;
-        const revision = edit?.state?.edit?.revision;
-        if (!edit || revision === undefined || !canDiscardEdit()) {
-            dialog.close();
-            return;
-        }
-        saving = true;
-        close.disabled = true;
-        save.disabled = true;
-        try {
-            edit.state = await actions.discardEdit(edit.id, revision);
-            dialog.close();
-            await actions.refreshCoverage(false);
-        } catch (failure) {
-            showError(error, errorMessage(failure, 'Could not discard the pending edit.'));
-        } finally {
-            saving = false;
-            close.disabled = false;
-            save.disabled = false;
-        }
-    });
+    close.addEventListener('click', () => dialog.close());
     dialog.addEventListener('cancel', (event) => {
         if (saving) event.preventDefault();
     });
@@ -548,19 +265,16 @@ export function connectCoverageForm(actions: CoverageActions) {
         if (dialog.open) return;
         launcher.setAttribute('aria-expanded', 'false');
         if (launcher.isConnected && !launcher.closest('[hidden]')) launcher.focus();
-        else if (!resume.closest('[hidden]')) resume.focus();
         else getElement('task-heading', HTMLElement).focus();
     });
     window.addEventListener('resize', () => {
         if (dialog.open) positionDialog();
     });
     setup.addEventListener('click', () => void open(setup));
-    resume.addEventListener('click', () => void open(resume));
 
     return {
-        showCoverageControl(covered: boolean, state: CoverageSetup | null) {
+        showCoverageControl(covered: boolean) {
             setup.hidden = covered;
-            resume.hidden = !covered || !state?.window;
         },
         openCoverageEdit: (trigger: HTMLButtonElement, id: string) => open(trigger, id),
     };
