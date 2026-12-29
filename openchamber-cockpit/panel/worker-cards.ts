@@ -1,14 +1,10 @@
 import type { FleetSnapshot, WorkerAutomation, WorkerCard } from '../contracts.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, h, showError } from './dom.ts';
 
 const workerStatus = { running: 'Running', sleeping: 'Sleeping', finished: 'Finished' };
 
 function renderAutomation(automation: WorkerAutomation, clock: Intl.DateTimeFormat) {
-    const row = document.createElement('li');
-    const icon = document.createElement('span');
-    icon.className = 'automation-icon';
-    icon.setAttribute('aria-hidden', 'true');
-    icon.textContent =
+    const icon =
         automation.outcome === 'failed'
             ? '!'
             : automation.outcome === 'updated'
@@ -16,34 +12,31 @@ function renderAutomation(automation: WorkerAutomation, clock: Intl.DateTimeForm
               : automation.outcome === 'ok'
                 ? '✓'
                 : '·';
-    const content = document.createElement('div');
-    const name = document.createElement('strong');
-    name.textContent = automation.label;
-    const status = document.createElement('span');
-    if (automation.outcome) status.dataset.outcome = automation.outcome;
     const result =
         automation.outcome === 'failed'
             ? 'Failed'
             : automation.outcome === 'updated'
               ? 'Updates found'
               : 'Normal';
-    status.textContent =
+    const statusText =
         automation.last_run_at === null
             ? ' · Waiting for first run'
             : ` · ${result} ${clock.format(automation.last_run_at)}`;
-    content.append(name, status);
-    if (automation.detail) {
-        const detail = document.createElement('div');
-        detail.textContent = automation.detail;
-        content.append(detail);
-    }
-    if (automation.outcome === 'failed' && automation.last_success_at !== null) {
-        const lastSuccess = document.createElement('div');
-        lastSuccess.textContent = `Last success ${clock.format(automation.last_success_at)}`;
-        content.append(lastSuccess);
-    }
-    row.append(icon, content);
-    return row;
+    return h(
+        'li',
+        null,
+        h('span', { className: 'automation-icon', attrs: { 'aria-hidden': 'true' } }, icon),
+        h(
+            'div',
+            null,
+            h('strong', null, automation.label),
+            h('span', { dataset: { outcome: automation.outcome ?? undefined } }, statusText),
+            automation.detail ? h('div', null, automation.detail) : null,
+            automation.outcome === 'failed' && automation.last_success_at !== null
+                ? h('div', null, `Last success ${clock.format(automation.last_success_at)}`)
+                : null,
+        ),
+    );
 }
 
 function renderCard(
@@ -52,14 +45,39 @@ function renderCard(
     openChat: (id: string) => Promise<void>,
     error: HTMLElement,
 ) {
-    const card = document.createElement('li');
-    const heading = document.createElement('header');
-    const title = document.createElement('h3');
-    const open = document.createElement('button');
-    open.type = 'button';
-    open.className = 'text-control';
-    open.textContent = worker.title;
-    open.setAttribute('aria-label', `Open chat for ${worker.title}`);
+    const open = h(
+        'button',
+        {
+            className: 'text-control',
+            attrs: { type: 'button', 'aria-label': `Open chat for ${worker.title}` },
+        },
+        worker.title,
+    );
+    const card = h(
+        'li',
+        null,
+        h(
+            'header',
+            null,
+            h('h3', null, open),
+            h('strong', { dataset: { status: worker.status } }, workerStatus[worker.status]),
+        ),
+        worker.summary ? h('p', null, worker.summary) : null,
+        worker.reported_at !== null
+            ? h(
+                  'time',
+                  { attrs: { datetime: new Date(worker.reported_at).toISOString() } },
+                  `Updated ${clock.format(worker.reported_at)}`,
+              )
+            : null,
+        worker.automations.length > 0
+            ? h(
+                  'ul',
+                  { className: 'worker-automations' },
+                  ...worker.automations.map((automation) => renderAutomation(automation, clock)),
+              )
+            : null,
+    );
     open.addEventListener('click', async () => {
         open.disabled = true;
         showError(error);
@@ -72,31 +90,6 @@ function renderCard(
             open.disabled = false;
         }
     });
-    title.append(open);
-    const status = document.createElement('strong');
-    status.dataset.status = worker.status;
-    status.textContent = workerStatus[worker.status];
-    heading.append(title, status);
-    card.append(heading);
-    if (worker.summary) {
-        const summary = document.createElement('p');
-        summary.textContent = worker.summary;
-        card.append(summary);
-    }
-    if (worker.reported_at !== null) {
-        const timestamp = document.createElement('time');
-        timestamp.dateTime = new Date(worker.reported_at).toISOString();
-        timestamp.textContent = `Updated ${clock.format(worker.reported_at)}`;
-        card.append(timestamp);
-    }
-    if (worker.automations.length > 0) {
-        const automations = document.createElement('ul');
-        automations.className = 'worker-automations';
-        automations.append(
-            ...worker.automations.map((automation) => renderAutomation(automation, clock)),
-        );
-        card.append(automations);
-    }
     return card;
 }
 

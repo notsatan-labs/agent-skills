@@ -1,7 +1,13 @@
 import type { CoverageDraft, CoverageReservation, CoverageSetup } from '../contracts.ts';
 import { connectCoverageCalendar } from './coverage-calendar.ts';
 import { coverageDay, newCoverageDraft } from './coverage-defaults.ts';
-import { errorMessage, getElement, positionCoverageDialog, showError } from './dom.ts';
+import {
+    errorMessage,
+    getElement,
+    guardDialogBusy,
+    positionCoverageDialog,
+    showError,
+} from './dom.ts';
 
 const DAY = 86_400_000;
 const MAX_DAYS = 14;
@@ -258,9 +264,7 @@ export function connectCoverageForm(actions: CoverageActions) {
         updateDates(startDay.value);
     });
     close.addEventListener('click', () => dialog.close());
-    dialog.addEventListener('cancel', (event) => {
-        if (saving) event.preventDefault();
-    });
+    guardDialogBusy(dialog, () => saving);
     dialog.addEventListener('close', () => {
         if (dialog.open) return;
         launcher.setAttribute('aria-expanded', 'false');

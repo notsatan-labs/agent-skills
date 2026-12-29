@@ -4,7 +4,13 @@ import type {
     CoverageWindowSummary,
 } from '../contracts.ts';
 import { activeCoverageShift, coverageHours } from './coverage-clock.ts';
-import { errorMessage, getElement, positionCoverageDialog, showError } from './dom.ts';
+import {
+    errorMessage,
+    getElement,
+    guardDialogBusy,
+    positionCoverageDialog,
+    showError,
+} from './dom.ts';
 
 interface CoverageSettingsActions {
     openEdit: (trigger: HTMLButtonElement, id: string) => Promise<void>;
@@ -242,12 +248,8 @@ export function connectCoverageSettings(actions: CoverageSettingsActions) {
     confirmation.addEventListener('close', () => {
         if (!confirmation.open) restoreFocus();
     });
-    confirmation.addEventListener('cancel', (event) => {
-        if (busy) event.preventDefault();
-    });
-    menu.addEventListener('cancel', (event) => {
-        if (busy) event.preventDefault();
-    });
+    guardDialogBusy(confirmation, () => busy);
+    guardDialogBusy(menu, () => busy);
     window.addEventListener('resize', () => {
         if (menu.open) positionMenu();
     });

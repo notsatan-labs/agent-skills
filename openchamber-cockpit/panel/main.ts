@@ -1,4 +1,4 @@
-import { connectHost, HostRequestError } from '@openchamber/sdk';
+import { connectHost } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import {
     type BoardCard,
@@ -19,6 +19,7 @@ import {
     type TicketLinkInput,
     type TicketSource,
 } from '../contracts.ts';
+import { createServiceRequest, InvalidTicketDraftError, ResourceNotFoundError } from './api.ts';
 import { connectChatViewer } from './chat-viewer.ts';
 import { connectCommentEditor } from './comment-editor.ts';
 import { coverageDay } from './coverage-defaults.ts';
@@ -27,6 +28,8 @@ import { connectCoverageSettings } from './coverage-settings.ts';
 import {
     errorMessage,
     getElement,
+    guardDialogBusy,
+    h,
     originPill,
     populateSelect,
     showError,
@@ -40,6 +43,7 @@ import { connectSprintForm } from './sprint-form.ts';
 import { connectTagEditor } from './tag-editor.ts';
 
 const host = connectHost();
+const request = createServiceRequest(host);
 const board = getElement('board', HTMLElement);
 const summary = getElement('summary', HTMLElement);
 const sprintButton = getElement('configure-sprint', HTMLButtonElement);
@@ -50,7 +54,6 @@ const refreshButton = getElement('refresh', HTMLButtonElement);
 const coverageRefreshButton = getElement('refresh-on-call', HTMLButtonElement);
 const taskView = getElement('task-view', HTMLElement);
 const newButton = getElement('new-ticket', HTMLButtonElement);
-const discardButton = getElement('discard-draft', HTMLButtonElement);
 const findKey = getElement('find-key', HTMLInputElement);
 const findButton = getElement('find-ticket', HTMLButtonElement);
 const archive = getElement('ticket-archive', HTMLDetailsElement);
@@ -101,7 +104,6 @@ const saveButton = getElement('save-ticket', HTMLButtonElement);
 const cancelButton = getElement('cancel-ticket', HTMLButtonElement);
 const closeTicketButton = getElement('close-ticket', HTMLButtonElement);
 const saveActions = getElement('ticket-save-actions', HTMLElement);
-const checkButton = getElement('check-board', HTMLButtonElement);
 const reloadButton = getElement('reload-ticket', HTMLButtonElement);
 const tagEditor = connectTagEditor();
 const sourceEditor = connectSourceEditor((url) => {
@@ -199,103 +201,46 @@ let renamingLane = false;
 let detailRequest = 0;
 let editedTicket: TaskTicket | undefined;
 let originalDraft: string | undefined;
-let recoveredDraft: TicketDraft | undefined;
 let originalSprintValue = '';
 
-class UnconfirmedCreateError extends Error {
-    constructor() {
-        super('Could not confirm the save. Check the board before trying again.');
-    }
-}
-
-class ResourceNotFoundError extends Error {}
-class InvalidTicketDraftError extends Error {}
-
-async function request<T>(
-    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
-    path: string,
-    data?: object,
-    query?: Record<string, string>,
-): Promise<T> {
-    const creatingTicket = method === 'POST' && path === '/tickets';
-    let result: { status: number; body: string };
-    try {
-        result = await host.serviceRequest({
-            method,
-            path,
-            ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-            ...(query === undefined ? {} : { query }),
-        });
-    } catch (error) {
-        if (error instanceof HostRequestError && error.code === 'NO_SERVICE') {
-            throw new Error('Allow the service in Settings → Extensions, then refresh.');
-        }
-        if (creatingTicket) throw new UnconfirmedCreateError();
-        throw new Error('The service did not respond. Try Refresh.');
-    }
-    if (creatingTicket && result.status >= 500) throw new UnconfirmedCreateError();
-    let body: unknown;
-    try {
-        body = JSON.parse(result.body);
-    } catch {
-        if (creatingTicket && result.status < 400) throw new UnconfirmedCreateError();
-        throw new Error('The service returned an unreadable response.');
-    }
-    if (result.status >= 400) {
-        const message =
-            body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
-                ? body.error
-                : 'Could not complete the request.';
-        if (creatingTicket && (result.status === 400 || result.status === 404))
-            throw new InvalidTicketDraftError(message);
-        if (result.status === 409) throw new TicketChangedError(message);
-        if (result.status === 404) throw new ResourceNotFoundError(message);
-        throw new Error(message);
-    }
-    return body as T;
-}
-
 function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement {
-    const card = document.createElement('article');
-    card.className = 'ticket';
-    if (ticket.origin === 'agent' || ticket.origin === 'on_call')
-        card.dataset.origin = ticket.origin;
-    const button = document.createElement('button');
-    button.className = 'ticket-button';
-    button.dataset.ticketKey = ticket.key;
-    button.type = 'button';
-    const key = document.createElement('span');
-    key.className = 'ticket-key';
-    key.textContent = ticket.key;
-    const header = document.createElement('span');
-    header.className = 'ticket-card-header';
-    header.append(key);
-    const pill = originPill(ticket.origin);
-    if (pill) header.append(pill);
-    const label = document.createElement('span');
-    label.className = 'ticket-title';
-    label.textContent = ticket.title;
-    const title = document.createElement('span');
-    title.className = 'ticket-title-row';
-    title.append(label);
-    const arrow = document.createElement('span');
-    arrow.className = 'ticket-chevron';
-    arrow.setAttribute('aria-hidden', 'true');
-    arrow.textContent = '›';
-    title.append(arrow);
-    const metadata = document.createElement('span');
-    metadata.className = 'ticket-meta';
+    const card = h('article', {
+        className: 'ticket',
+        dataset: {
+            origin:
+                ticket.origin === 'agent' || ticket.origin === 'on_call'
+                    ? ticket.origin
+                    : undefined,
+        },
+    });
+    const button = h('button', {
+        className: 'ticket-button',
+        dataset: { ticketKey: ticket.key },
+        attrs: { type: 'button' },
+    });
+    const header = h(
+        'span',
+        { className: 'ticket-card-header' },
+        h('span', { className: 'ticket-key' }, ticket.key),
+        originPill(ticket.origin),
+    );
+    const title = h(
+        'span',
+        { className: 'ticket-title-row' },
+        h('span', { className: 'ticket-title' }, ticket.title),
+        h('span', { className: 'ticket-chevron', attrs: { 'aria-hidden': 'true' } }, '›'),
+    );
+    const metadata = h('span', { className: 'ticket-meta' });
     function appendMetadata(text: string, className = '') {
-        const item = document.createElement('span');
-        if (metadata.childElementCount) {
-            const separator = document.createElement('span');
-            separator.setAttribute('aria-hidden', 'true');
-            separator.textContent = '·';
-            item.append(separator);
-        }
-        item.append(text);
-        item.className = className;
-        metadata.append(item);
+        metadata.append(
+            h(
+                'span',
+                { className },
+                metadata.childElementCount > 0 &&
+                    h('span', { attrs: { 'aria-hidden': 'true' } }, '·'),
+                text,
+            ),
+        );
     }
     if (ticket.comment_count)
         appendMetadata(
@@ -488,19 +433,16 @@ function beginLaneRename(lane: TaskLane, button: HTMLButtonElement) {
 async function refreshBoard(focus?: BoardFocus) {
     const refresh = ++refreshNumber;
     const activeBefore = document.activeElement;
-    const checkingDraft = recoveredDraft !== undefined && newButton.disabled;
     refreshButton.disabled = true;
     showError(boardError);
     try {
-        const query =
-            !checkingDraft && sprintFilter.value ? { sprint_id: sprintFilter.value } : undefined;
+        const query = sprintFilter.value ? { sprint_id: sprintFilter.value } : undefined;
         const result = await request<TaskBoardSnapshot>('GET', '/task-board', undefined, query);
         if (refresh !== refreshNumber) return false;
         if (!snapshot || snapshotKey(result) !== snapshotKey(snapshot)) {
             snapshot = result;
             renderBoard(result);
         }
-        if (checkingDraft) sprintFilter.value = '';
         newButton.disabled = false;
         findButton.disabled = false;
         if (
@@ -521,12 +463,6 @@ async function refreshBoard(focus?: BoardFocus) {
     } finally {
         if (refresh === refreshNumber) refreshButton.disabled = false;
     }
-}
-
-function setRecoveredDraft(draft?: TicketDraft) {
-    recoveredDraft = draft;
-    newButton.textContent = draft ? 'Resume draft' : '+ New item';
-    discardButton.hidden = !draft;
 }
 
 function readDraft(): TicketDraft {
@@ -701,22 +637,21 @@ function showNewTicketDetails(open: boolean) {
     disclosureSprint.hidden = !disclosureSprint.textContent;
 }
 
-function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
-    const fields = ticket ?? draft;
+function populateEditor(ticket?: TaskTicket) {
     editedTicket = ticket;
     form.reset();
-    title.value = fields?.title ?? '';
-    notes.value = fields?.body_md ?? '';
+    title.value = ticket?.title ?? '';
+    notes.value = ticket?.body_md ?? '';
     notesSection.open = !ticket;
     showNotesPreview();
-    sourceEditor.set(ticket?.sources ?? draft?.sources ?? []);
+    sourceEditor.set(ticket?.sources ?? []);
     relationships.hidden = !ticket;
     relationshipEditor.set(ticket?.links ?? [], ticket?.key);
     relationshipFields.open = false;
     showChats(ticket?.sessions ?? []);
     commentEditor.set(ticket?.key, ticket);
-    priority.value = String(fields?.priority_rank ?? '');
-    tagEditor.set(ticket?.tags.map(({ name }) => name) ?? draft?.tags ?? [], Boolean(ticket));
+    priority.value = String(ticket?.priority_rank ?? '');
+    tagEditor.set(ticket?.tags.map(({ name }) => name) ?? [], Boolean(ticket));
     laneField.hidden = !ticket;
     resolved.value = ticket?.resolved ? 'resolved' : 'open';
     statusMenu.open = false;
@@ -735,9 +670,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
         : snapshot?.active_sprint_id;
     const currentSprintId = ticket
         ? (ticket.sprints.find(({ id }) => id === activeSprintId)?.id ?? null)
-        : draft
-          ? (draft.sprint_id ?? null)
-          : activeSprintId;
+        : activeSprintId;
     originalSprintValue = String(currentSprintId ?? '');
     sprintSelect.value = originalSprintValue;
     sprintField.hidden = available.length === 0;
@@ -762,15 +695,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     } else {
         ticketFields.append(linkedWork);
         tagFields.before(sprintMembership);
-        showNewTicketDetails(
-            Boolean(
-                draft &&
-                    (draft.body_md ||
-                        draft.priority_rank ||
-                        draft.tags.length ||
-                        draft.sources.length),
-            ),
-        );
+        showNewTicketDetails(false);
     }
     ticketDetailsHeading.hidden = !ticket;
     closeTicketButton.hidden = !ticket;
@@ -802,7 +727,6 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
         }),
     );
     showError(ticketError);
-    checkButton.hidden = true;
     reloadButton.hidden = true;
     saveButton.textContent = ticket ? 'Save changes' : 'Create ticket';
     saveButton.disabled = false;
@@ -958,12 +882,9 @@ for (const button of refreshControls) {
 newButton.addEventListener('click', async () => {
     if (!snapshot) return;
     const opening = ++detailRequest;
-    if (!recoveredDraft) {
-        newButton.disabled = true;
-        if (!(await refreshBoard()) || opening !== detailRequest || dialog.open) return;
-    }
-    populateEditor(undefined, recoveredDraft);
-    setRecoveredDraft();
+    newButton.disabled = true;
+    if (!(await refreshBoard()) || opening !== detailRequest || dialog.open) return;
+    populateEditor();
     dialog.showModal();
     title.focus();
 });
@@ -997,18 +918,6 @@ form.addEventListener(
 form.addEventListener('input', showSaveActions);
 form.addEventListener('change', showSaveActions);
 form.addEventListener('click', showSaveActions);
-checkButton.addEventListener('click', () => {
-    if (!sourceEditor.applyPending()) return;
-    setRecoveredDraft(readDraft());
-    newButton.disabled = true;
-    dialog.close();
-    void refreshBoard();
-});
-discardButton.addEventListener('click', () => {
-    setRecoveredDraft();
-    newButton.disabled = !snapshot;
-    newButton.focus();
-});
 let deleteConfirmTimer: number | undefined;
 function resetDeleteConfirm() {
     window.clearTimeout(deleteConfirmTimer);
@@ -1039,6 +948,7 @@ deleteTicketButton.addEventListener('click', async () => {
         showError(ticketError, errorMessage(error, 'Could not delete the ticket.'));
     } finally {
         setTicketBusy(false);
+        showSaveActions();
     }
 });
 dialog.addEventListener('close', resetDeleteConfirm);
@@ -1067,9 +977,7 @@ reloadButton.addEventListener('click', async () => {
         setTicketBusy(false);
     }
 });
-dialog.addEventListener('cancel', (event) => {
-    if (cancelButton.disabled) event.preventDefault();
-});
+guardDialogBusy(dialog, () => cancelButton.disabled);
 
 async function saveTicket() {
     if (saveButton.disabled) return;
@@ -1104,7 +1012,6 @@ async function saveTicket() {
         dialog.close();
         void refreshBoard(focus);
     } catch (error) {
-        checkButton.hidden = !(error instanceof UnconfirmedCreateError);
         reloadButton.hidden = !(error instanceof TicketChangedError);
         if (ticketFields.hidden && draft.title.trim() && error instanceof InvalidTicketDraftError)
             showNewTicketDetails(true);
@@ -1115,7 +1022,7 @@ async function saveTicket() {
                 : errorMessage(error, 'Could not save the ticket.'),
         );
     } finally {
-        saveButton.disabled = !checkButton.hidden || !reloadButton.hidden;
+        saveButton.disabled = !reloadButton.hidden;
         setTicketBusy(false);
         showSaveActions();
     }

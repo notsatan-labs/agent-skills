@@ -9,7 +9,7 @@ import {
     type ReportBucket,
 } from '../contracts.ts';
 import { activeCoverageShift, coverageClock, coverageHours } from './coverage-clock.ts';
-import { errorMessage, getElement, originPill, showError } from './dom.ts';
+import { errorMessage, getElement, h, originPill, showError } from './dom.ts';
 import { connectWorkerCards } from './worker-cards.ts';
 
 const BUCKETS = ['attention', 'backlog'] as const;
@@ -118,50 +118,39 @@ export function connectOnCallView(
     }
 
     function reportRow(ticket: OnCallCard) {
-        const row = document.createElement('li');
-        if (ticket.origin === 'agent' || ticket.origin === 'on_call')
-            row.dataset.origin = ticket.origin;
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.reportKey = ticket.key;
-        const key = document.createElement('span');
-        key.className = 'ticket-key';
-        key.textContent = ticket.key;
-        const title = document.createElement('strong');
-        title.textContent = ticket.title;
-        const chevron = document.createElement('span');
-        chevron.className = 'ticket-chevron';
-        chevron.setAttribute('aria-hidden', 'true');
-        chevron.textContent = '›';
-        const details = document.createElement('span');
-        details.className = 'report-row-details';
         const pill = originPill(ticket.origin);
-        if (pill) details.append(pill, ' ');
-        details.append(
-            [
-                ticket.report_status === 'fyi' ? 'FYI' : 'Action required',
-                dateTime.format(ticket.activity_at),
-                ticket.resolved ? 'Resolved' : '',
-            ]
-                .filter(Boolean)
-                .join(' · '),
+        const button = h(
+            'button',
+            { attrs: { type: 'button' }, dataset: { reportKey: ticket.key } },
+            h('span', { className: 'ticket-key' }, ticket.key),
+            h('strong', null, ticket.title),
+            h('span', { className: 'ticket-chevron', attrs: { 'aria-hidden': 'true' } }, '›'),
+            h(
+                'span',
+                { className: 'report-row-details' },
+                pill,
+                pill && ' ',
+                [
+                    ticket.report_status === 'fyi' ? 'FYI' : 'Action required',
+                    dateTime.format(ticket.activity_at),
+                    ticket.resolved ? 'Resolved' : '',
+                ]
+                    .filter(Boolean)
+                    .join(' · '),
+                ticket.approval_needed &&
+                    h('span', { className: 'ticket-approval' }, ' · Approval needed'),
+            ),
+            ticket.priority_rank !== null &&
+                h(
+                    'span',
+                    { className: 'report-row-details' },
+                    h(
+                        'span',
+                        { className: 'ticket-chip' },
+                        `${PRIORITY_LABELS[ticket.priority_rank]} priority`,
+                    ),
+                ),
         );
-        button.append(key, title, chevron, details);
-        if (ticket.approval_needed) {
-            const approval = document.createElement('span');
-            approval.className = 'ticket-approval';
-            approval.textContent = ' · Approval needed';
-            details.append(approval);
-        }
-        if (ticket.priority_rank !== null) {
-            const chips = document.createElement('span');
-            chips.className = 'report-row-details';
-            const chip = document.createElement('span');
-            chip.className = 'ticket-chip';
-            chip.textContent = `${PRIORITY_LABELS[ticket.priority_rank]} priority`;
-            chips.append(chip);
-            button.append(chips);
-        }
         button.addEventListener('click', async () => {
             const requested = ++detailRequest;
             try {
@@ -179,8 +168,18 @@ export function connectOnCallView(
                     showError(error, errorMessage(failure, 'Could not open the On-Call report.'));
             }
         });
-        row.append(button);
-        return row;
+        return h(
+            'li',
+            {
+                dataset: {
+                    origin:
+                        ticket.origin === 'agent' || ticket.origin === 'on_call'
+                            ? ticket.origin
+                            : undefined,
+                },
+            },
+            button,
+        );
     }
 
     function renderReports(snapshot: OnCallSnapshot, append: boolean) {

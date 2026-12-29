@@ -2844,7 +2844,8 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         WHERE ticket_id = ? AND board = 'task' AND deleted_at IS NULL
     `);
   const bumpLinkedPeers = database.prepare(`
-        UPDATE tickets SET row_version = row_version + 1
+        UPDATE tickets
+        SET row_version = row_version + 1, detail_revision = detail_revision + 1
         WHERE id IN (
             SELECT CASE WHEN from_ticket = ? THEN to_ticket ELSE from_ticket END
             FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?

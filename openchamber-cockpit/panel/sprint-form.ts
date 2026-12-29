@@ -1,6 +1,6 @@
 import type { Sprint, SprintDraft } from '../contracts.ts';
 import { moveCalendarDate } from './coverage-calendar.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, guardDialogBusy, showError } from './dom.ts';
 
 function today() {
     const date = new Date();
@@ -75,9 +75,7 @@ export function connectSprintForm(
     }
 
     cancel.addEventListener('click', () => dialog.close());
-    dialog.addEventListener('cancel', (event) => {
-        if (cancel.disabled) event.preventDefault();
-    });
+    guardDialogBusy(dialog, () => cancel.disabled);
     submit.addEventListener('click', () => void submitSprint());
     form.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && !event.isComposing && event.target === name) {

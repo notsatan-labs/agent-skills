@@ -9,6 +9,7 @@ import { connectCommentEditor } from './comment-editor.ts';
 import {
     errorMessage,
     getElement,
+    guardDialogBusy,
     originPill,
     populateSelect,
     showError,
@@ -276,9 +277,7 @@ export function connectReportViewer(
         }
         finishEdit();
     }
-    dialog.addEventListener('cancel', (event) => {
-        if (saving) event.preventDefault();
-    });
+    guardDialogBusy(dialog, () => saving);
     dialog.addEventListener('keydown', (event) => {
         if (event.key === 'Escape') handleEditEscape(event);
     });
