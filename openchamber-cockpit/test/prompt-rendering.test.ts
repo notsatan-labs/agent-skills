@@ -97,8 +97,6 @@ test('the built service bundle starts cleanly and only the active registered Lea
     const { port } = await startBoardHttp(t, board, {
         directory,
         reportingToken: token,
-        verifyLead: async ({ taskId, sessionId }) =>
-            taskId === 'launcher-1' && sessionId === 'ses_fixture-lead',
     });
     const file = reportingFile(directory);
     publishReportingAddress(file, port, token);
@@ -118,5 +116,5 @@ test('the built service bundle starts cleanly and only the active registered Lea
     const rendered = JSON.parse((await call('cpk_render_prompts', 'ses_fixture-lead')).content);
     assert.deepEqual(rendered.files, ['prompt-lead.md']);
     now = new Date(shift.ends_at);
-    await assert.rejects(call('cpk_render_prompts', 'ses_fixture-lead'), /active shift/);
+    await assert.rejects(call('cpk_render_prompts', 'ses_fixture-lead'), /SHIFT_ENDED/);
 });

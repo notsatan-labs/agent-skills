@@ -53,10 +53,17 @@ test('an incoming Lead resets its stack once and late reports cannot change the 
     assert.equal(board.resetFleetCards('ses_lead-two'), second.id);
     const incoming = board.registerFleetWorker('ses_lead-two', 'ses_worker-two', 'Current worker');
     const snapshot = board.fleetSnapshot();
-    board.updateFleetWorker('ses_worker-one', previous, { summary: 'Done', status: 'finished' });
     assert.throws(
-        () => board.updateFleetWorker('ses_worker-one', previous, { status: 'running' }),
-        { status: 409 },
+        () =>
+            board.updateFleetWorker('ses_worker-one', previous, {
+                summary: 'Done',
+                status: 'finished',
+            }),
+        /SHIFT_ENDED/,
+    );
+    assert.throws(
+        () => board.reportFleetAutomation('ses_worker-one', previous, 'poll', 'succeeded'),
+        /SHIFT_ENDED/,
     );
     assert.deepEqual(board.fleetSnapshot(), snapshot);
     assert.equal(snapshot.workers[0].id, incoming);

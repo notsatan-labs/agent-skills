@@ -19,6 +19,9 @@ interface FleetState {
 const fleetId = (value: unknown) =>
     requirePositiveInt(value, 'A valid shift or worker ID is required.');
 
+const SHIFT_ENDED_ERROR =
+    'SHIFT_ENDED: This On-Call shift has ended. Shut down your workers and jobs and stop calling Cockpit.';
+
 function workerText(value: unknown, minimum: number, maximum: number) {
     const text = typeof value === 'string' ? value.trim() : '';
     if (
@@ -97,6 +100,9 @@ export function prepareCoverageFleet(
     const insertAutomation = db.prepare(
         'INSERT INTO worker_automations (worker_id, automation_id, label) VALUES (?, ?, ?)',
     );
+    const readShiftWorkers = db.prepare(
+        'SELECT worker_session_id FROM fleet_runs WHERE shift_id = ? ORDER BY id',
+    );
     const updateAutomation = db.prepare(`
         UPDATE worker_automations SET outcome = $outcome, detail = $detail,
             last_run_at = max(coalesce(last_run_at, $stamp), $stamp),
@@ -107,6 +113,10 @@ export function prepareCoverageFleet(
 
     function activeShift(stamp: number) {
         return active.get({ now: stamp })?.id as number | undefined;
+    }
+
+    function requireActiveShift(id: number, stamp = now()) {
+        if (id !== activeShift(stamp)) throw new TaskBoardError(SHIFT_ENDED_ERROR, 409);
     }
 
     function requireLead(id: number, caller: string) {
@@ -129,12 +139,15 @@ export function prepareCoverageFleet(
         const worker = readWorker(id);
         if (worker.worker_session_id !== caller)
             throw new TaskBoardError('Only the worker can report its automation.', 403);
+        requireActiveShift(worker.shift_id);
         if (worker.hidden_at !== null)
             throw new TaskBoardError('This worker card was removed.', 409);
         return worker;
     }
 
     return {
+        workerSessionsForShift: (shiftId: number): string[] =>
+            readShiftWorkers.all(shiftId).map((row) => row.worker_session_id as string),
         fleetSnapshot(): FleetSnapshot {
             const state = stack.get() as unknown as FleetState;
             const id = state.cards_shift_id;
@@ -170,18 +183,11 @@ export function prepareCoverageFleet(
                 const stamp = now();
                 const activeId = activeShift(stamp);
                 if (shiftId === undefined && activeId === undefined)
-                    throw new TaskBoardError(
-                        'Only the active shift can reset the worker cards.',
-                        409,
-                    );
+                    throw new TaskBoardError(SHIFT_ENDED_ERROR, 409);
                 const id = fleetId(shiftId === undefined ? activeId : shiftId);
                 const found = requireLead(id, caller);
+                requireActiveShift(id, stamp);
                 if (found.cards_reset_at !== null) return id;
-                if (id !== activeId)
-                    throw new TaskBoardError(
-                        'Only the active shift can reset the worker cards.',
-                        409,
-                    );
                 markReset.run(stamp, id);
                 selectStack.run(id);
                 return id;
@@ -191,6 +197,7 @@ export function prepareCoverageFleet(
             if (!isSessionId(session)) throw new TaskBoardError('A known worker chat is required.');
             const title = workerText(name, 1, 120);
             return write(() => {
+                const stamp = now();
                 const displayed = stack.get()?.cards_shift_id;
                 if (shiftId === undefined && displayed === null)
                     throw new TaskBoardError(
@@ -199,13 +206,14 @@ export function prepareCoverageFleet(
                     );
                 const id = fleetId(shiftId === undefined ? displayed : shiftId);
                 requireLead(id, caller);
+                requireActiveShift(id, stamp);
                 const existing = findWorker.get(id, session);
                 if (existing) {
                     if (existing.hidden_at !== null)
                         throw new TaskBoardError('This worker card was removed.', 409);
                     return existing.id as number;
                 }
-                if (id !== displayed || id !== activeShift(now()))
+                if (id !== displayed)
                     throw new TaskBoardError(
                         'Display the active shift before registering a worker.',
                         409,
@@ -227,6 +235,7 @@ export function prepareCoverageFleet(
                 const saved = readWorker(id);
                 if (saved.worker_session_id !== caller && saved.lead_session_id !== caller)
                     throw new TaskBoardError('This chat cannot update that worker card.', 403);
+                requireActiveShift(saved.shift_id);
                 const title =
                     changes.title === undefined ? saved.title : workerText(changes.title, 1, 120);
                 const summary =
@@ -253,6 +262,7 @@ export function prepareCoverageFleet(
             return write(() => {
                 const saved = readWorker(id);
                 requireLead(saved.shift_id, caller);
+                requireActiveShift(saved.shift_id);
                 if (saved.hidden_at === null) {
                     hide.run(now(), id);
                     bump.run(saved.shift_id);

@@ -248,3 +248,69 @@ export async function deleteCoverageLauncher(
         await desktopControl(directory, 'schedule.toggle', { projectId, taskId, disabled: true });
     }
 }
+
+export async function createWindDownTask(
+    directory: string,
+    {
+        projectId,
+        targetSessionId,
+        name,
+        endsAt,
+    }: { projectId: string; targetSessionId: string; name: string; endsAt: number },
+): Promise<string | null> {
+    if (!Number.isSafeInteger(endsAt) || endsAt <= Date.now() + LAUNCHER_LEAD_TIME_MS) return null;
+    try {
+        const created = await desktopControl(directory, 'schedule.create', {
+            projectId,
+            targetSessionId,
+            name,
+            prompt: WIND_DOWN_PROMPT,
+            ...oneTimeFields(endsAt),
+        });
+        const id = record(created.task)?.id;
+        return typeof id === 'string' && id ? id : null;
+    } catch {
+        return null;
+    }
+}
+
+export async function readLauncherSessionId(
+    directory: string,
+    projectId: string,
+    taskId: string,
+): Promise<string | null> {
+    try {
+        const listing = await desktopControl(directory, 'schedule.list', { projectId });
+        if (!Array.isArray(listing.tasks)) return null;
+        const task = listing.tasks.map(record).find((entry) => entry?.id === taskId);
+        const sessionId = record(task?.state)?.lastSessionId;
+        return typeof sessionId === 'string' && sessionId ? sessionId : null;
+    } catch {
+        return null;
+    }
+}
+
+export async function disableSessionSchedules(
+    directory: string,
+    projectId: string,
+    sessionIds: ReadonlySet<string>,
+): Promise<void> {
+    if (sessionIds.size === 0) return;
+    try {
+        const listing = await desktopControl(directory, 'schedule.list', { projectId });
+        if (!Array.isArray(listing.tasks)) return;
+        for (const entry of listing.tasks.map(record)) {
+            if (
+                entry &&
+                entry.enabled === true &&
+                typeof entry.id === 'string' &&
+                typeof entry.targetSessionId === 'string' &&
+                sessionIds.has(entry.targetSessionId)
+            ) {
+                await deleteCoverageLauncher(directory, projectId, entry.id).catch(() => {});
+            }
+        }
+    } catch {
+        // Best-effort cleanup of targetSessionId schedules.
+    }
+}

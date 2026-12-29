@@ -62,19 +62,15 @@ export function startBoardHttp(
         token = 'dashboard-fixture',
         directory,
         reportingToken = 'reporting-fixture',
-        verifyLead,
+        sessionControl,
     }: {
         token?: string;
         directory?: string;
         reportingToken?: string;
-        verifyLead?: Parameters<typeof createBoardServer>[4] extends infer O
-            ? O extends { verifyLead?: infer V }
-                ? V
-                : never
-            : never;
+        sessionControl?: { stop: (sessionId: string) => Promise<unknown> };
     } = {},
 ) {
-    const server = createBoardServer(board, token, directory, reportingToken, { verifyLead });
+    const server = createBoardServer(board, token, directory, reportingToken, { sessionControl });
     return listenServer(t, server);
 }
 

@@ -215,6 +215,11 @@ export function prepareCoverageStore(
         SET ended_at = ?, wind_down_requested_at = coalesce(wind_down_requested_at, ?)
         WHERE id = ? AND window_id = ? AND ended_at IS NULL AND starts_at <= ? AND ? < ends_at
     `);
+    const handoffStaleShift = db.prepare(`
+        UPDATE coverage_shifts
+        SET ended_at = coalesce(ended_at, min(?, ends_at)), wind_down_requested_at = ?
+        WHERE id = ? AND wind_down_requested_at IS NULL AND wind_down_completed_at IS NULL
+    `);
     const cancelWindowRow = db.prepare(`
         UPDATE coverage_windows SET cancelled_at = ?
         WHERE id = ? AND revision = ? AND cancelled_at IS NULL
@@ -230,12 +235,84 @@ export function prepareCoverageStore(
         JOIN coverage_windows AS window ON window.id = shift.window_id
         WHERE shift.id = $id
     `);
-    const otherLeadShift = db.prepare(
-        'SELECT 1 FROM coverage_shifts WHERE lead_session_id = ? LIMIT 1',
-    );
+    const readActiveLeadTarget = db.prepare(`
+        SELECT shift.id AS shift_id, shift.window_id, shift.lead_session_id,
+            shift.lead_registered_at AS registered_at, shift.native_task_id,
+            shift.starts_at, shift.ends_at, shift.launcher_name,
+            window.project_id, window.model, window.prompt_digest,
+            1 AS active
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE window.cancelled_at IS NULL AND shift.disabled_at IS NULL
+            AND shift.native_task_id IS NOT NULL
+            AND shift.starts_at <= $now AND $now < shift.effective_ends_at
+        ORDER BY shift.starts_at DESC LIMIT 1
+    `);
+    const readStaleLeads = db.prepare(`
+        SELECT shift.id AS shift_id, shift.window_id, shift.lead_session_id,
+            shift.wind_down_task_id, window.project_id
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE shift.id <> ? AND shift.starts_at < ?
+            AND shift.lead_session_id IS NOT NULL
+            AND shift.ended_at IS NULL AND shift.wind_down_completed_at IS NULL
+    `);
+    const otherLeadShift = db.prepare(`
+        SELECT 1 FROM coverage_shifts WHERE lead_session_id = ?
+        UNION ALL
+        SELECT 1 FROM fleet_runs WHERE worker_session_id = ?
+        LIMIT 1
+    `);
     const saveLead = db.prepare(
         'UPDATE coverage_shifts SET lead_session_id = ?, lead_registered_at = ? WHERE id = ?',
     );
+    const saveWindDownTask = db.prepare(`
+        UPDATE coverage_shifts SET wind_down_task_id = ?
+        WHERE id = ? AND ended_at IS NULL AND wind_down_task_id IS NULL
+    `);
+    const readLeadBySession = db.prepare(`
+        SELECT shift.id AS shift_id, shift.window_id, shift.starts_at, shift.ends_at,
+            shift.ended_at, shift.wind_down_task_id, shift.wind_down_completed_at,
+            window.project_id, window.cancelled_at
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE shift.lead_session_id = ?
+    `);
+    const markWindDownComplete = db.prepare(`
+        UPDATE coverage_shifts
+        SET wind_down_completed_at = ?,
+            ended_at = coalesce(ended_at, min(?, ends_at))
+        WHERE id = ? AND wind_down_completed_at IS NULL
+    `);
+    const readPendingForceStops = db.prepare(`
+        SELECT shift.id AS shift_id, shift.lead_session_id, shift.ends_at,
+            shift.wind_down_requested_at, shift.wind_down_completed_at,
+            window.project_id
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE shift.lead_session_id IS NOT NULL AND shift.sessions_stopped_at IS NULL
+    `);
+    const markStopped = db.prepare(`
+        UPDATE coverage_shifts
+        SET sessions_stopped_at = ?,
+            wind_down_completed_at = coalesce(wind_down_completed_at, ?),
+            ended_at = coalesce(ended_at, min(?, ends_at))
+        WHERE id = ? AND sessions_stopped_at IS NULL
+    `);
+    const callerCompletedShift = db.prepare(`
+        SELECT EXISTS (
+            SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NOT NULL
+            UNION ALL
+            SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
+            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NOT NULL
+        ) AS has_completed,
+        EXISTS (
+            SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NULL
+            UNION ALL
+            SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
+            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NULL
+        ) AS has_open
+    `);
 
     function getCoverage(id: string): SavedCoverageWindow {
         const row = readWindow.get(id);
@@ -304,14 +381,26 @@ export function prepareCoverageStore(
     }
 
     function leadCandidate(shiftId: unknown, caller: string, stamp = now()) {
-        const id = requirePositiveInt(shiftId, 'A valid coverage shift ID is required.');
-        const row = readLeadTarget.get({ now: stamp, id }) as unknown as LeadTarget | undefined;
-        if (!row) throw new TaskBoardError('Coverage shift not found.', 404);
+        const row =
+            shiftId === undefined
+                ? (readActiveLeadTarget.get({ now: stamp }) as unknown as LeadTarget | undefined)
+                : (readLeadTarget.get({
+                      now: stamp,
+                      id: requirePositiveInt(shiftId, 'A valid coverage shift ID is required.'),
+                  }) as unknown as LeadTarget | undefined);
+        if (!row) {
+            throw new TaskBoardError(
+                shiftId === undefined
+                    ? 'No active coverage shift found.'
+                    : 'Coverage shift not found.',
+                shiftId === undefined ? 409 : 404,
+            );
+        }
         if (row.lead_session_id !== null && row.lead_session_id !== caller)
             throw new TaskBoardError('This shift already has a registered Lead.', 409);
-        if (row.lead_session_id === null && (!row.active || !row.native_task_id))
+        if (!row.active || !row.native_task_id)
             throw new TaskBoardError(
-                'Only an active shift with a confirmed launcher can register a Lead.',
+                'SHIFT_ENDED: This On-Call shift is not active. Stop calling Cockpit.',
                 409,
             );
         return row;
@@ -552,20 +641,106 @@ export function prepareCoverageStore(
             });
         },
         leadCandidate,
+        staleActiveLeads(excludeShiftId: number, currentStart: number) {
+            return readStaleLeads.all(excludeShiftId, currentStart) as unknown as {
+                shift_id: number;
+                window_id: string;
+                lead_session_id: string;
+                wind_down_task_id: string | null;
+                project_id: string;
+            }[];
+        },
+        markStaleShiftWindDown(shiftId: number): boolean {
+            return write(() => {
+                const stamp = now();
+                const changed = handoffStaleShift.run(stamp, stamp, shiftId).changes === 1;
+                if (changed) bumpRevision.run();
+                return changed;
+            });
+        },
         registerCoverageLead(shiftId: number, taskId: string, sessionId: string) {
             return write(() => {
                 const stamp = now();
                 const current = leadCandidate(shiftId, sessionId, stamp);
                 if (current.lead_session_id === sessionId) return current.registered_at;
-                if (current.native_task_id !== taskId || otherLeadShift.get(sessionId))
+                if (current.native_task_id !== taskId || otherLeadShift.get(sessionId, sessionId))
                     throw new TaskBoardError(
-                        'This chat does not match the shift’s verified Lead.',
+                        'This chat cannot be registered as Lead for this shift.',
                         409,
                     );
                 saveLead.run(sessionId, stamp, shiftId);
                 bumpRevision.run();
                 return stamp;
             });
+        },
+        saveWindDownTaskId(shiftId: number, taskId: string): boolean {
+            return write(() => saveWindDownTask.run(taskId, shiftId).changes === 1);
+        },
+        completeWindDown(caller: string) {
+            return write(() => {
+                const row = readLeadBySession.get(caller) as
+                    | {
+                          shift_id: number;
+                          window_id: string;
+                          starts_at: number;
+                          ends_at: number;
+                          ended_at: number | null;
+                          wind_down_task_id: string | null;
+                          wind_down_completed_at: number | null;
+                          project_id: string;
+                          cancelled_at: number | null;
+                      }
+                    | undefined;
+                if (!row)
+                    throw new TaskBoardError('Only a registered Lead can complete wind-down.', 403);
+                if (row.wind_down_completed_at !== null) {
+                    throw new TaskBoardError(
+                        'SHIFT_ENDED: Wind-down was already completed for this shift. Stop calling Cockpit.',
+                        409,
+                    );
+                }
+                const stamp = now();
+                if (row.ended_at === null && row.cancelled_at === null && stamp < row.ends_at) {
+                    throw new TaskBoardError('This shift has not entered wind-down yet.', 409);
+                }
+                markWindDownComplete.run(stamp, stamp, row.shift_id);
+                bumpRevision.run();
+                return {
+                    shift_id: row.shift_id,
+                    completed_at: stamp,
+                    project_id: row.project_id,
+                    wind_down_task_id: row.wind_down_task_id,
+                };
+            });
+        },
+        pendingForceStops(graceMs: number, settleMs: number) {
+            const rows = readPendingForceStops.all() as unknown as {
+                shift_id: number;
+                lead_session_id: string;
+                ends_at: number;
+                wind_down_requested_at: number | null;
+                wind_down_completed_at: number | null;
+                project_id: string;
+            }[];
+            return rows.map((row) => ({
+                ...row,
+                due_at:
+                    row.wind_down_completed_at !== null
+                        ? row.wind_down_completed_at + settleMs
+                        : (row.wind_down_requested_at ?? row.ends_at) + graceMs,
+            }));
+        },
+        markSessionsStopped(shiftId: number) {
+            return write(() => {
+                const stamp = now();
+                const changed = markStopped.run(stamp, stamp, stamp, shiftId).changes === 1;
+                if (changed) bumpRevision.run();
+                return changed;
+            });
+        },
+        isCallerWindDownCompleted(caller: string): boolean {
+            const row = callerCompletedShift.get({ caller });
+            return row?.has_completed === 1 && row?.has_open === 0;
         },
     };
 }

@@ -96,7 +96,7 @@ async function reportRequest(
                 ...(body === undefined ? {} : { 'content-type': 'application/json' }),
             },
             body,
-            signal: AbortSignal.any([context.signal, AbortSignal.timeout(5000)]),
+            signal: AbortSignal.any([context.signal, AbortSignal.timeout(15_000)]),
         });
         status = response.status;
         data = await readBoundedJson(response);
@@ -107,7 +107,7 @@ async function reportRequest(
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(UNAVAILABLE);
     if (status === 200 || status === 201) return data as Record<string, unknown>;
     if (
-        [400, 403, 404, 409].includes(status) &&
+        [400, 403, 404, 409, 503].includes(status) &&
         'error' in data &&
         typeof data.error === 'string'
     ) {
@@ -232,19 +232,27 @@ export function reportTools(endpoint: string): ReportingTool[] {
         ),
         post(
             'cpk_register_lead',
-            'Register this scheduled chat as the Lead for its coverage shift.',
+            'Register this chat as the Lead for the active coverage shift.',
             '/agent/coverage/register-lead',
             { shift_id: ID },
-            ['shift_id'],
-            ({ shift_id }) => ({ shift_id }),
+            [],
+            ({ shift_id }) => (shift_id === undefined ? {} : { shift_id }),
+        ),
+        post(
+            'cpk_complete_wind_down',
+            'Report that this Lead finished winding down its shift and workers.',
+            '/agent/coverage/complete-wind-down',
+            {},
+            [],
+            () => ({}),
         ),
         post(
             'cpk_render_prompts',
             'Rebuild the local prompt files and return their directory for your active shift.',
             '/agent/coverage/render-prompts',
             { shift_id: ID },
-            ['shift_id'],
-            ({ shift_id }) => ({ shift_id }),
+            [],
+            ({ shift_id }) => (shift_id === undefined ? {} : { shift_id }),
         ),
         post(
             'cpk_create_ticket',

@@ -112,7 +112,7 @@ async function reportRequest(endpoint, context, method, path, input) {
         ...body === void 0 ? {} : { "content-type": "application/json" }
       },
       body,
-      signal: AbortSignal.any([context.signal, AbortSignal.timeout(5e3)])
+      signal: AbortSignal.any([context.signal, AbortSignal.timeout(15e3)])
     });
     status = response.status;
     data = await readBoundedJson(response);
@@ -122,7 +122,7 @@ async function reportRequest(endpoint, context, method, path, input) {
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(UNAVAILABLE);
   if (status === 200 || status === 201) return data;
-  if ([400, 403, 404, 409].includes(status) && "error" in data && typeof data.error === "string") {
+  if ([400, 403, 404, 409, 503].includes(status) && "error" in data && typeof data.error === "string") {
     throw new Error(data.error);
   }
   throw new Error(UNAVAILABLE);
@@ -225,19 +225,27 @@ function reportTools(endpoint) {
     ),
     post(
       "cpk_register_lead",
-      "Register this scheduled chat as the Lead for its coverage shift.",
+      "Register this chat as the Lead for the active coverage shift.",
       "/agent/coverage/register-lead",
       { shift_id: ID },
-      ["shift_id"],
-      ({ shift_id }) => ({ shift_id })
+      [],
+      ({ shift_id }) => shift_id === void 0 ? {} : { shift_id }
+    ),
+    post(
+      "cpk_complete_wind_down",
+      "Report that this Lead finished winding down its shift and workers.",
+      "/agent/coverage/complete-wind-down",
+      {},
+      [],
+      () => ({})
     ),
     post(
       "cpk_render_prompts",
       "Rebuild the local prompt files and return their directory for your active shift.",
       "/agent/coverage/render-prompts",
       { shift_id: ID },
-      ["shift_id"],
-      ({ shift_id }) => ({ shift_id })
+      [],
+      ({ shift_id }) => shift_id === void 0 ? {} : { shift_id }
     ),
     post(
       "cpk_create_ticket",

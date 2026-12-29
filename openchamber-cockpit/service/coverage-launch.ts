@@ -6,9 +6,12 @@ import { planFutureLaunchers, requirePositiveInt } from './coverage-store.ts';
 import {
     coverageLauncherTarget,
     createCoverageLauncher,
+    createWindDownTask,
     deleteCoverageLauncher,
+    disableSessionSchedules,
     launcherPromptDigest,
     moveCoverageLauncher,
+    readLauncherSessionId,
     sendWindDownPrompt,
     validateLauncherStart,
 } from './desktop-control.ts';
@@ -18,15 +21,12 @@ import { TaskBoardError } from './task-board-error.ts';
 
 type Board = ReturnType<typeof openTaskBoard>;
 
-export type ScheduledLeadVerifier = (candidate: {
-    taskId: string;
-    sessionId: string;
-    projectId: string;
-    model: string;
-    promptDigest: string;
-    name: string;
-    startsAt: number;
-}) => Promise<boolean>;
+export const WIND_DOWN_GRACE_MS = 5 * 60_000;
+export const COMPLETE_SETTLE_MS = 10_000;
+
+export interface SessionControl {
+    stop: (sessionId: string) => Promise<unknown>;
+}
 
 let coverageQueue: Promise<unknown> = Promise.resolve();
 
@@ -285,35 +285,96 @@ export function cancelCoverageWindow(
 
 export async function registerLead(
     board: Board,
+    directory: string,
     shiftId: unknown,
     caller: string,
-    verifyLead?: ScheduledLeadVerifier,
+    sessionControl?: SessionControl,
 ) {
     const shift = board.leadCandidate(shiftId, caller);
     let registeredAt = shift.registered_at;
     if (registeredAt === null) {
         const taskId = shift.native_task_id;
         if (!taskId) throw new TaskBoardError('The shift launcher is not confirmed.', 409);
-        if (!verifyLead)
-            throw new TaskBoardError(
-                'Desktop cannot yet verify which chat belongs to this scheduled shift.',
-                503,
-            );
-        const verified = await verifyLead({
-            taskId,
-            sessionId: caller,
-            projectId: shift.project_id,
-            model: shift.model,
-            promptDigest: shift.prompt_digest,
-            name: shift.launcher_name,
-            startsAt: shift.starts_at,
-        });
-        if (!verified)
-            throw new TaskBoardError(
-                'Desktop has not confirmed this chat as the scheduled Lead.',
-                409,
-            );
+
         registeredAt = board.registerCoverageLead(shift.shift_id, taskId, caller);
+
+        // Next-shift handoff: if an earlier shift's Lead was never wound down, wind it down now.
+        for (const stale of board.staleActiveLeads(shift.shift_id, shift.starts_at)) {
+            if (board.markStaleShiftWindDown(stale.shift_id)) {
+                await sendWindDownPrompt(directory, {
+                    sessionId: stale.lead_session_id,
+                    projectId: stale.project_id,
+                });
+                if (stale.wind_down_task_id) {
+                    await deleteCoverageLauncher(
+                        directory,
+                        stale.project_id,
+                        stale.wind_down_task_id,
+                    ).catch(() => {});
+                }
+            }
+        }
+
+        // Stop the one-off Spawner chat if it is distinct from the registering Lead.
+        const spawnerId = await readLauncherSessionId(directory, shift.project_id, taskId);
+        if (spawnerId && spawnerId !== caller) {
+            await sessionControl?.stop(spawnerId).catch(() => {});
+        }
+
+        // Schedule end-of-shift wind-down targeting this Lead's chat.
+        const windDownTaskId = await createWindDownTask(directory, {
+            projectId: shift.project_id,
+            targetSessionId: caller,
+            name: `On-Call wind-down · ${shift.shift_id}`,
+            endsAt: shift.ends_at,
+        });
+        if (windDownTaskId && !board.saveWindDownTaskId(shift.shift_id, windDownTaskId)) {
+            await deleteCoverageLauncher(directory, shift.project_id, windDownTaskId).catch(
+                () => {},
+            );
+        }
     }
     return { shift_id: shift.shift_id, lead_session_id: caller, registered_at: registeredAt };
+}
+
+export async function completeLeadWindDown(board: Board, directory: string, caller: string) {
+    const completed = board.completeWindDown(caller);
+    if (completed.wind_down_task_id) {
+        await deleteCoverageLauncher(
+            directory,
+            completed.project_id,
+            completed.wind_down_task_id,
+        ).catch(() => {});
+    }
+    return {
+        shift_id: completed.shift_id,
+        completed_at: completed.completed_at,
+        message: 'Wind-down recorded. End your turn now.',
+    };
+}
+
+export async function sweepDueForceStops(
+    board: Board,
+    directory: string,
+    sessionControl?: SessionControl,
+    now = Date.now(),
+    graceMs = WIND_DOWN_GRACE_MS,
+    settleMs = COMPLETE_SETTLE_MS,
+) {
+    const pending = board.pendingForceStops(graceMs, settleMs);
+    const stopped: number[] = [];
+    for (const shift of pending) {
+        if (shift.due_at > now) continue;
+        const sessions = new Set<string>([
+            shift.lead_session_id,
+            ...board.workerSessionsForShift(shift.shift_id),
+        ]);
+        await disableSessionSchedules(directory, shift.project_id, sessions);
+        for (const id of sessions) {
+            await sessionControl?.stop(id).catch(() => {});
+        }
+        board.markSessionsStopped(shift.shift_id);
+        stopped.push(shift.shift_id);
+    }
+    return stopped;
 }

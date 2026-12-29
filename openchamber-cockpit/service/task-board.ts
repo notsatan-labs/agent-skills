@@ -367,6 +367,12 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             );
             const observation = parseReportObservation(input.observation);
             return write(() => {
+                if (actor !== 'human' && coverage.isCallerWindDownCompleted(actor)) {
+                    throw new TaskBoardError(
+                        'SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.',
+                        409,
+                    );
+                }
                 const { id } = requiredRow(
                     insertReportTicket.get(
                         actor === 'human' ? 'manual' : 'agent',
@@ -389,9 +395,15 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             const id = ticketId(key);
             return read(() => reportDetail(id));
         },
-        updateReport(key: string, changes: Record<string, unknown>): OnCallReport {
+        updateReport(key: string, changes: Record<string, unknown>, actor = 'human'): OnCallReport {
             const id = ticketId(key);
             return write(() => {
+                if (actor !== 'human' && coverage.isCallerWindDownCompleted(actor)) {
+                    throw new TaskBoardError(
+                        'SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.',
+                        409,
+                    );
+                }
                 const prior = reports.require(id);
                 if (!Number.isSafeInteger(changes.expected_detail_revision)) {
                     throw new TaskBoardError('A report revision is required.');
@@ -556,6 +568,12 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 const isTask = !!readTicket.get(id);
                 if (!isTask) reports.require(id);
                 if (!isSessionId(ref)) throw new TaskBoardError('Invalid chat reference.');
+                if (coverage.isCallerWindDownCompleted(ref)) {
+                    throw new TaskBoardError(
+                        'SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.',
+                        409,
+                    );
+                }
                 const attached = attachSession.run(id, ref).changes > 0;
                 if (attached) {
                     bumpDetail.run(id);
@@ -585,6 +603,12 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         ) {
             const id = ticketId(key);
             return write(() => {
+                if (coverage.isCallerWindDownCompleted(author)) {
+                    throw new TaskBoardError(
+                        'SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.',
+                        409,
+                    );
+                }
                 const prior = commentTicket(id, board);
                 const result = comments.draft(id, author, input);
                 if (result.changed) noteCommentChange(id, prior, board);

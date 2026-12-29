@@ -1,15 +1,20 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
+import { createServiceHost } from '@openchamber/sdk';
 import type { OnCallReport, TaskTicket } from '../contracts.ts';
 import { applyFleetAction } from './coverage-fleet-store.ts';
 import {
+    COMPLETE_SETTLE_MS,
     cancelCoverageWindow,
+    completeLeadWindDown,
     createCoverage,
     editCoverage,
     endCoverageShift,
     registerLead,
-    type ScheduledLeadVerifier,
+    type SessionControl,
+    sweepDueForceStops,
+    WIND_DOWN_GRACE_MS,
 } from './coverage-launch.ts';
 import { planCoverage } from './coverage-plan.ts';
 import { desktopSchedulerStatus } from './desktop-control.ts';
@@ -84,7 +89,10 @@ export function createBoardServer(
     token: string,
     directory?: string,
     reportingToken?: string,
-    { verifyLead }: { verifyLead?: ScheduledLeadVerifier } = {},
+    {
+        sessionControl,
+        onScheduleChanged,
+    }: { sessionControl?: SessionControl; onScheduleChanged?: () => void } = {},
 ) {
     if (!token) {
         throw new Error('A service bearer token is required.');
@@ -133,9 +141,17 @@ export function createBoardServer(
             const coverageEndShift = /^\/coverage\/([0-9a-f-]{36})\/end-shift$/.exec(path);
             if (request.method === 'POST' && path === '/agent/coverage/register-lead') {
                 const caller = reportingSession(request);
-                requireDesktopDir();
+                const dir = requireDesktopDir();
                 const { shift_id } = await readTicket(request);
-                respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
+                const registered = await registerLead(board, dir, shift_id, caller, sessionControl);
+                onScheduleChanged?.();
+                respond(response, 200, registered);
+            } else if (request.method === 'POST' && path === '/agent/coverage/complete-wind-down') {
+                const caller = reportingSession(request);
+                const dir = requireDesktopDir();
+                const completed = await completeLeadWindDown(board, dir, caller);
+                onScheduleChanged?.();
+                respond(response, 200, completed);
             } else if (request.method === 'POST' && path === '/agent/coverage/render-prompts') {
                 const caller = reportingSession(request);
                 const dir = requireDesktopDir('On-Call prompts are available in Desktop.');
@@ -144,7 +160,10 @@ export function createBoardServer(
                 if (shift.lead_session_id !== caller)
                     throw new TaskBoardError('Only the registered Lead can render prompts.', 403);
                 if (!shift.active)
-                    throw new TaskBoardError('Only the active shift can render prompts.', 409);
+                    throw new TaskBoardError(
+                        'SHIFT_ENDED: Only the active shift can render prompts.',
+                        409,
+                    );
                 const prepared = renderPrompts(dir);
                 if (!prepared)
                     throw new TaskBoardError('No On-Call prompt templates are configured.', 503);
@@ -188,12 +207,16 @@ export function createBoardServer(
                     pending: comment.pending_token !== null,
                 });
             } else if (request.method === 'PATCH' && agentReport) {
-                reportingSession(request);
+                const caller = reportingSession(request);
                 const { expected_detail_revision, changes } = await readTicket(request);
-                const updated = board.updateReport(decodeURIComponent(agentReport[1]), {
-                    ...permittedReportChanges(changes),
-                    expected_detail_revision,
-                });
+                const updated = board.updateReport(
+                    decodeURIComponent(agentReport[1]),
+                    {
+                        ...permittedReportChanges(changes),
+                        expected_detail_revision,
+                    },
+                    caller,
+                );
                 respond(response, 200, publishedTicket(updated));
             } else if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true, instance_id: instanceId });
@@ -214,27 +237,31 @@ export function createBoardServer(
                 respond(response, 200, board.coverageReservation(coverage[1]));
             } else if (request.method === 'PATCH' && coverage) {
                 const dir = requireDesktopDir();
-                respond(
-                    response,
-                    200,
-                    await editCoverage(board, dir, coverage[1], await readTicket(request)),
+                const updated = await editCoverage(
+                    board,
+                    dir,
+                    coverage[1],
+                    await readTicket(request),
                 );
+                onScheduleChanged?.();
+                respond(response, 200, updated);
             } else if (request.method === 'POST' && coverageEndShift) {
                 const dir = requireDesktopDir();
                 const { shift_id } = await readTicket(request);
-                respond(
-                    response,
-                    200,
-                    await endCoverageShift(board, dir, coverageEndShift[1], shift_id),
-                );
+                const updated = await endCoverageShift(board, dir, coverageEndShift[1], shift_id);
+                onScheduleChanged?.();
+                respond(response, 200, updated);
             } else if (request.method === 'POST' && coverageCancel) {
                 const dir = requireDesktopDir();
                 const { expected_revision } = await readTicket(request);
-                respond(
-                    response,
-                    200,
-                    await cancelCoverageWindow(board, dir, coverageCancel[1], expected_revision),
+                const updated = await cancelCoverageWindow(
+                    board,
+                    dir,
+                    coverageCancel[1],
+                    expected_revision,
                 );
+                onScheduleChanged?.();
+                respond(response, 200, updated);
             } else if (request.method === 'GET' && path === '/on-call-board') {
                 const limit = url.searchParams.get('limit');
                 respond(
@@ -327,9 +354,50 @@ export function startBoardService(directory: string, port: number, token: string
     refreshPrompts(directory);
     const reportingToken = randomBytes(32).toString('hex');
     const file = reportingFile(directory);
-    const server = createBoardServer(board, token, directory, reportingToken);
-    server.once('close', () => board.close());
+    const serviceHost = createServiceHost({ env: process.env });
+    const sessionControl: SessionControl = { stop: (id) => serviceHost.sessions.stop(id) };
+    let stopTimer: ReturnType<typeof setTimeout> | undefined;
+    let sweeping = false;
+    let closed = false;
+
+    function armForceStopTimer() {
+        if (stopTimer) clearTimeout(stopTimer);
+        stopTimer = undefined;
+        if (closed || sweeping) return;
+        try {
+            const pending = board.pendingForceStops(WIND_DOWN_GRACE_MS, COMPLETE_SETTLE_MS);
+            if (pending.length === 0) return;
+            const nextDue = Math.min(...pending.map((entry) => entry.due_at));
+            const delay = Math.min(Math.max(0, nextDue - Date.now()), 0x7fffffff);
+            stopTimer = setTimeout(() => {
+                stopTimer = undefined;
+                if (closed || sweeping) return;
+                sweeping = true;
+                void sweepDueForceStops(board, directory, sessionControl)
+                    .catch(() => {})
+                    .finally(() => {
+                        sweeping = false;
+                        armForceStopTimer();
+                    });
+            }, delay);
+            stopTimer.unref();
+        } catch {
+            // Board may already be closing during shutdown.
+        }
+    }
+
+    const server = createBoardServer(board, token, directory, reportingToken, {
+        sessionControl,
+        onScheduleChanged: armForceStopTimer,
+    });
+    server.once('close', () => {
+        closed = true;
+        if (stopTimer) clearTimeout(stopTimer);
+        stopTimer = undefined;
+        board.close();
+    });
     server.listen(port, '127.0.0.1', () => {
+        armForceStopTimer();
         const address = server.address();
         if (!address || typeof address === 'string') return;
         try {

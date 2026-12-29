@@ -3,6 +3,217 @@ import { randomBytes, randomUUID as randomUUID4, timingSafeEqual } from "node:cr
 import { createServer } from "node:http";
 import { isAbsolute, join as join5 } from "node:path";
 
+// node_modules/@openchamber/sdk/dist/scrollbar-style.js
+var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
+var GUEST_SCROLLBAR_CSS = `
+:root {
+  /* Quiet at rest like the app's own thumbs; hover gives a clear grab target. */
+  --oc-scrollbar-thumb: color-mix(in srgb, var(--oc-muted, currentColor) 18%, transparent);
+  --oc-scrollbar-thumb-hover: color-mix(in srgb, var(--oc-muted, currentColor) 36%, transparent);
+  scrollbar-gutter: stable;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:hover, [${GUEST_SCROLLING_ATTRIBUTE}] {
+  scrollbar-color: var(--oc-scrollbar-thumb) transparent;
+}
+/* Chromium's standard scrollbar properties otherwise override its pseudo-elements. */
+@supports selector(::-webkit-scrollbar) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-width: auto; scrollbar-color: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; background: transparent; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+  :hover::-webkit-scrollbar-thumb, [${GUEST_SCROLLING_ATTRIBUTE}]::-webkit-scrollbar-thumb { background: var(--oc-scrollbar-thumb); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--oc-scrollbar-thumb-hover); }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+}
+@media (forced-colors: active) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-color: auto; }
+  ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-thumb:hover { background: CanvasText; }
+}
+`;
+function installGuestScrollbarActivity(doc) {
+  const root = doc.documentElement;
+  if (root.hasAttribute("data-oc-scrollbar-activity"))
+    return;
+  root.setAttribute("data-oc-scrollbar-activity", "");
+  const timers = /* @__PURE__ */ new WeakMap();
+  doc.addEventListener("scroll", (event) => {
+    const target = event.target === doc ? root : event.target;
+    if (!(target instanceof Element))
+      return;
+    if (!target.hasAttribute("data-oc-scrolling"))
+      target.setAttribute("data-oc-scrolling", "");
+    const pending = timers.get(target);
+    if (pending !== void 0)
+      clearTimeout(pending);
+    timers.set(target, setTimeout(() => {
+      timers.delete(target);
+      target.removeAttribute("data-oc-scrolling");
+    }, 1e3));
+  }, { capture: true, passive: true });
+}
+var GUEST_SCROLLBAR_SCRIPT = `(${installGuestScrollbarActivity.toString()})(document);`;
+
+// node_modules/@openchamber/sdk/dist/manifest.js
+var GUEST_PROVIDER_LOGO_BYTES_MAX = 1024 * 1024;
+var TRACKER_URL_TOKENS = ["{id}", "{segment}", "{segments+}"];
+var TRACKER_URL_TOKEN_SET = new Set(TRACKER_URL_TOKENS);
+
+// node_modules/@openchamber/sdk/dist/session-events.js
+var GUEST_SESSION_EVENT_TYPES = [
+  "turn-finished",
+  "turn-failed",
+  "permission-asked",
+  "question-asked",
+  "turn-started",
+  "session-created",
+  "session-archived",
+  "session-deleted"
+];
+var SESSION_EVENTS_IDLE_MS = 10 * 6e4;
+var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
+
+// node_modules/@openchamber/sdk/dist/service-host.js
+var SERVICE_HOST_PATH = "/service/call";
+var OPENCHAMBER_HOST_CALLBACK_URL_ENV = "OPENCHAMBER_HOST_CALLBACK_URL";
+var SERVICE_HOST_TIMEOUT_MS = 3e4;
+var SERVICE_SCHEDULE_IDLE_MS = 10 * 6e4;
+var MENTIONS_IDLE_MS = 10 * 6e4;
+var ServiceHostError = class extends Error {
+  code;
+  status;
+  constructor(message, code, status) {
+    super(message);
+    this.name = "ServiceHostError";
+    this.code = code;
+    this.status = status;
+  }
+};
+var createServiceHost = ({ env }) => {
+  const call = async (method, input) => {
+    const base = env[OPENCHAMBER_HOST_CALLBACK_URL_ENV];
+    const token = env.OPENCHAMBER_SERVICE_TOKEN;
+    if (!base || !token)
+      throw new ServiceHostError("This service was not started by OpenChamber.", "HOST_UNAVAILABLE", 0);
+    let response;
+    try {
+      response = await fetch(`${base.replace(/\/+$/, "")}${SERVICE_HOST_PATH}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ method, input }),
+        signal: AbortSignal.timeout(SERVICE_HOST_TIMEOUT_MS)
+      });
+    } catch {
+      throw new ServiceHostError("OpenChamber did not answer.", "HOST_UNAVAILABLE", 0);
+    }
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.result !== void 0)
+      return body.result;
+    throw new ServiceHostError(body?.error?.message ?? `OpenChamber answered HTTP ${response.status}.`, body?.error?.code ?? "HOST_UNAVAILABLE", response.status);
+  };
+  return {
+    sessions: {
+      start: (input) => call("sessions.start", input),
+      send: (sessionId, prompt) => call("sessions.send", { sessionId, prompt }),
+      retry: (sessionId) => call("sessions.retry", { sessionId }),
+      status: (sessionId) => call("sessions.status", { sessionId }),
+      lastReply: (sessionId) => call("sessions.lastReply", { sessionId }),
+      stop: (sessionId) => call("sessions.stop", { sessionId }),
+      answerPermission: (sessionId, requestId, answer) => call("sessions.answerPermission", { sessionId, requestId, ...answer }),
+      answerForm: (sessionId, formId, values, message) => call("sessions.answerForm", { sessionId, formId, values, ...message === void 0 ? {} : { message } })
+    },
+    setInstructions: (directory, text) => call("instructions.set", { directory, text }),
+    emit: (topic, data) => call("panels.emit", { topic, data }),
+    readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
+    readLocale: () => call("locale.read", {}).then(({ locale }) => locale),
+    opencodePlugin: {
+      getOptions: () => call("opencodePlugin.getOptions", {}),
+      setOptions: (options, update) => {
+        const input = { options };
+        if (update?.unset !== void 0)
+          input.unset = update.unset;
+        if (update?.replace !== void 0)
+          input.replace = update.replace;
+        return call("opencodePlugin.setOptions", input);
+      }
+    },
+    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
+    setMark: (target, mark) => call("marks.set", { target, mark }),
+    notify: (input) => call("notifications.send", input),
+    providerAccounts: {
+      list: () => call("providerAccounts.list", {}).then(({ providers }) => providers),
+      activate: (input) => call("providerAccounts.activate", input)
+    }
+  };
+};
+
+// node_modules/@openchamber/sdk/dist/contract.js
+var GUEST_FILE_STAT_KINDS = ["file", "directory", "other", "missing"];
+var GUEST_GENERATE_LATE_KEEP_MS = 60 * 6e4;
+var HOST_REQUEST_ERROR_CODES = [
+  "HOST_UNAVAILABLE",
+  "HOST_TIMEOUT",
+  "HOST_REJECTED",
+  "DISCONNECTED",
+  "DISABLED",
+  "BAD_PATH",
+  "NO_INTEGRATION",
+  "NO_SERVICE",
+  "SERVICE_FAILED",
+  "REQUEST_FAILED",
+  "RESPONSE_TOO_LARGE",
+  "NO_SESSION",
+  "SESSION_BUSY",
+  "NOT_GRANTED",
+  "NO_DIRECTORY",
+  "NOT_FOUND",
+  "FILE_TOO_LARGE",
+  "DENIED",
+  "NO_MODEL",
+  "MODEL_FAILED",
+  "TOO_MANY_NOTIFICATIONS",
+  "UNSUPPORTED"
+];
+var SERVICE_STATUS_VALUES = ["stopped", "starting", "ready", "failed"];
+var hostRequestErrorCodeSet = new Set(HOST_REQUEST_ERROR_CODES);
+var serviceStatusSet = new Set(SERVICE_STATUS_VALUES);
+var fileStatKindSet = new Set(GUEST_FILE_STAT_KINDS);
+
+// node_modules/@openchamber/sdk/dist/service-providers.js
+var BROWSER_CONTROL_ACTIONS = [
+  "browser.open",
+  "browser.snapshot",
+  "browser.click",
+  "browser.type",
+  "browser.select",
+  "browser.scroll",
+  "browser.back",
+  "browser.forward",
+  "browser.inspect",
+  "browser.capture",
+  "browser.resize",
+  "browser.close"
+];
+var BROWSER_PROVIDER_IDLE_MS = 10 * 6e4;
+var CONTROL_ACTIONS = new Set(BROWSER_CONTROL_ACTIONS);
+var SOURCE_CONTROL_PROVIDER_IDLE_MS = 10 * 6e4;
+var NOTIFICATIONS_PROVIDER_IDLE_MS = 10 * 6e4;
+var TRACKER_PROVIDER_IDLE_MS = 10 * 6e4;
+var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
+
+// node_modules/@openchamber/sdk/dist/service-surface.js
+var SURFACE_CONTROLLERS = ["none", "agent", "user"];
+var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+
 // service/desktop-control.ts
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -192,6 +403,52 @@ async function deleteCoverageLauncher(directory, projectId, taskId) {
     await desktopControl(directory, "schedule.toggle", { projectId, taskId, disabled: true });
   }
 }
+async function createWindDownTask(directory, {
+  projectId,
+  targetSessionId,
+  name,
+  endsAt
+}) {
+  if (!Number.isSafeInteger(endsAt) || endsAt <= Date.now() + LAUNCHER_LEAD_TIME_MS) return null;
+  try {
+    const created = await desktopControl(directory, "schedule.create", {
+      projectId,
+      targetSessionId,
+      name,
+      prompt: WIND_DOWN_PROMPT,
+      ...oneTimeFields(endsAt)
+    });
+    const id = record(created.task)?.id;
+    return typeof id === "string" && id ? id : null;
+  } catch {
+    return null;
+  }
+}
+async function readLauncherSessionId(directory, projectId, taskId) {
+  try {
+    const listing = await desktopControl(directory, "schedule.list", { projectId });
+    if (!Array.isArray(listing.tasks)) return null;
+    const task = listing.tasks.map(record).find((entry) => entry?.id === taskId);
+    const sessionId = record(task?.state)?.lastSessionId;
+    return typeof sessionId === "string" && sessionId ? sessionId : null;
+  } catch {
+    return null;
+  }
+}
+async function disableSessionSchedules(directory, projectId, sessionIds) {
+  if (sessionIds.size === 0) return;
+  try {
+    const listing = await desktopControl(directory, "schedule.list", { projectId });
+    if (!Array.isArray(listing.tasks)) return;
+    for (const entry of listing.tasks.map(record)) {
+      if (entry && entry.enabled === true && typeof entry.id === "string" && typeof entry.targetSessionId === "string" && sessionIds.has(entry.targetSessionId)) {
+        await deleteCoverageLauncher(directory, projectId, entry.id).catch(() => {
+        });
+      }
+    }
+  } catch {
+  }
+}
 
 // service/coverage-store.ts
 function requirePositiveInt(value, message) {
@@ -325,6 +582,11 @@ function prepareCoverageStore(db, write, now) {
         SET ended_at = ?, wind_down_requested_at = coalesce(wind_down_requested_at, ?)
         WHERE id = ? AND window_id = ? AND ended_at IS NULL AND starts_at <= ? AND ? < ends_at
     `);
+  const handoffStaleShift = db.prepare(`
+        UPDATE coverage_shifts
+        SET ended_at = coalesce(ended_at, min(?, ends_at)), wind_down_requested_at = ?
+        WHERE id = ? AND wind_down_requested_at IS NULL AND wind_down_completed_at IS NULL
+    `);
   const cancelWindowRow = db.prepare(`
         UPDATE coverage_windows SET cancelled_at = ?
         WHERE id = ? AND revision = ? AND cancelled_at IS NULL
@@ -340,41 +602,113 @@ function prepareCoverageStore(db, write, now) {
         JOIN coverage_windows AS window ON window.id = shift.window_id
         WHERE shift.id = $id
     `);
-  const otherLeadShift = db.prepare(
-    "SELECT 1 FROM coverage_shifts WHERE lead_session_id = ? LIMIT 1"
-  );
+  const readActiveLeadTarget = db.prepare(`
+        SELECT shift.id AS shift_id, shift.window_id, shift.lead_session_id,
+            shift.lead_registered_at AS registered_at, shift.native_task_id,
+            shift.starts_at, shift.ends_at, shift.launcher_name,
+            window.project_id, window.model, window.prompt_digest,
+            1 AS active
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE window.cancelled_at IS NULL AND shift.disabled_at IS NULL
+            AND shift.native_task_id IS NOT NULL
+            AND shift.starts_at <= $now AND $now < shift.effective_ends_at
+        ORDER BY shift.starts_at DESC LIMIT 1
+    `);
+  const readStaleLeads = db.prepare(`
+        SELECT shift.id AS shift_id, shift.window_id, shift.lead_session_id,
+            shift.wind_down_task_id, window.project_id
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE shift.id <> ? AND shift.starts_at < ?
+            AND shift.lead_session_id IS NOT NULL
+            AND shift.ended_at IS NULL AND shift.wind_down_completed_at IS NULL
+    `);
+  const otherLeadShift = db.prepare(`
+        SELECT 1 FROM coverage_shifts WHERE lead_session_id = ?
+        UNION ALL
+        SELECT 1 FROM fleet_runs WHERE worker_session_id = ?
+        LIMIT 1
+    `);
   const saveLead = db.prepare(
     "UPDATE coverage_shifts SET lead_session_id = ?, lead_registered_at = ? WHERE id = ?"
   );
+  const saveWindDownTask = db.prepare(`
+        UPDATE coverage_shifts SET wind_down_task_id = ?
+        WHERE id = ? AND ended_at IS NULL AND wind_down_task_id IS NULL
+    `);
+  const readLeadBySession = db.prepare(`
+        SELECT shift.id AS shift_id, shift.window_id, shift.starts_at, shift.ends_at,
+            shift.ended_at, shift.wind_down_task_id, shift.wind_down_completed_at,
+            window.project_id, window.cancelled_at
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE shift.lead_session_id = ?
+    `);
+  const markWindDownComplete = db.prepare(`
+        UPDATE coverage_shifts
+        SET wind_down_completed_at = ?,
+            ended_at = coalesce(ended_at, min(?, ends_at))
+        WHERE id = ? AND wind_down_completed_at IS NULL
+    `);
+  const readPendingForceStops = db.prepare(`
+        SELECT shift.id AS shift_id, shift.lead_session_id, shift.ends_at,
+            shift.wind_down_requested_at, shift.wind_down_completed_at,
+            window.project_id
+        FROM coverage_shifts AS shift
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE shift.lead_session_id IS NOT NULL AND shift.sessions_stopped_at IS NULL
+    `);
+  const markStopped = db.prepare(`
+        UPDATE coverage_shifts
+        SET sessions_stopped_at = ?,
+            wind_down_completed_at = coalesce(wind_down_completed_at, ?),
+            ended_at = coalesce(ended_at, min(?, ends_at))
+        WHERE id = ? AND sessions_stopped_at IS NULL
+    `);
+  const callerCompletedShift = db.prepare(`
+        SELECT EXISTS (
+            SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NOT NULL
+            UNION ALL
+            SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
+            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NOT NULL
+        ) AS has_completed,
+        EXISTS (
+            SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NULL
+            UNION ALL
+            SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
+            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NULL
+        ) AS has_open
+    `);
   function getCoverage(id) {
     const row = readWindow.get(id);
     if (!row) throw new TaskBoardError("Coverage window not found.", 404);
-    const { date_range, ...window } = row;
+    const { date_range, ...window2 } = row;
     const shifts = readShifts.all(id);
     return {
-      ...window,
+      ...window2,
       date_range: Boolean(date_range),
       shifts
     };
   }
-  function toReservation(window) {
+  function toReservation(window2) {
     const stamp = now();
-    const active = window.shifts.find(
-      (shift) => window.cancelled_at === null && shift.disabled_at === null && shift.native_task_id !== null && shift.starts_at <= stamp && stamp < shift.effective_ends_at
+    const active = window2.shifts.find(
+      (shift) => window2.cancelled_at === null && shift.disabled_at === null && shift.native_task_id !== null && shift.starts_at <= stamp && stamp < shift.effective_ends_at
     );
     return {
-      id: window.id,
-      revision: window.revision,
-      mode: window.mode,
-      timezone: window.timezone,
-      date_range: window.date_range,
-      starts_on: window.starts_on,
-      starts_at_time: window.starts_at_time,
-      ends_on: window.ends_on,
-      ends_at_time: window.ends_at_time,
-      starts_at: window.starts_at,
-      ends_at: window.ends_at,
-      cancelled_at: window.cancelled_at,
+      id: window2.id,
+      revision: window2.revision,
+      mode: window2.mode,
+      timezone: window2.timezone,
+      date_range: window2.date_range,
+      starts_on: window2.starts_on,
+      starts_at_time: window2.starts_at_time,
+      ends_on: window2.ends_on,
+      ends_at_time: window2.ends_at_time,
+      starts_at: window2.starts_at,
+      ends_at: window2.ends_at,
+      cancelled_at: window2.cancelled_at,
       active_shift: active ? {
         shift_id: active.id,
         starts_at: active.starts_at,
@@ -382,7 +716,7 @@ function prepareCoverageStore(db, write, now) {
         has_lead: active.lead_session_id !== null,
         ended_at: active.ended_at
       } : null,
-      shifts: window.shifts.map(
+      shifts: window2.shifts.map(
         ({
           id,
           occurrence,
@@ -404,14 +738,21 @@ function prepareCoverageStore(db, write, now) {
     };
   }
   function leadCandidate(shiftId, caller, stamp = now()) {
-    const id = requirePositiveInt(shiftId, "A valid coverage shift ID is required.");
-    const row = readLeadTarget.get({ now: stamp, id });
-    if (!row) throw new TaskBoardError("Coverage shift not found.", 404);
+    const row = shiftId === void 0 ? readActiveLeadTarget.get({ now: stamp }) : readLeadTarget.get({
+      now: stamp,
+      id: requirePositiveInt(shiftId, "A valid coverage shift ID is required.")
+    });
+    if (!row) {
+      throw new TaskBoardError(
+        shiftId === void 0 ? "No active coverage shift found." : "Coverage shift not found.",
+        shiftId === void 0 ? 409 : 404
+      );
+    }
     if (row.lead_session_id !== null && row.lead_session_id !== caller)
       throw new TaskBoardError("This shift already has a registered Lead.", 409);
-    if (row.lead_session_id === null && (!row.active || !row.native_task_id))
+    if (!row.active || !row.native_task_id)
       throw new TaskBoardError(
-        "Only an active shift with a confirmed launcher can register a Lead.",
+        "SHIFT_ENDED: This On-Call shift is not active. Stop calling Cockpit.",
         409
       );
     return row;
@@ -565,17 +906,17 @@ function prepareCoverageStore(db, write, now) {
     endActiveShift(windowId, shiftId) {
       const id = requirePositiveInt(shiftId, "A valid coverage shift ID is required.");
       return write(() => {
-        const window = getCoverage(windowId);
-        if (window.cancelled_at !== null)
+        const window2 = getCoverage(windowId);
+        if (window2.cancelled_at !== null)
           throw new TaskBoardError("This coverage window is already cancelled.", 409);
-        const shift = window.shifts.find((s) => s.id === id);
+        const shift = window2.shifts.find((s) => s.id === id);
         if (!shift) throw new TaskBoardError("Coverage shift not found.", 404);
         const stamp = now();
         const changed = endShiftRow.run(stamp, stamp, id, windowId, stamp, stamp).changes === 1;
         if (changed) bumpRevision.run();
         return {
           changed,
-          project_id: window.project_id,
+          project_id: window2.project_id,
           lead_session_id: shift.lead_session_id,
           wind_down_task_id: shift.wind_down_task_id,
           reservation: toReservation(getCoverage(windowId))
@@ -584,16 +925,16 @@ function prepareCoverageStore(db, write, now) {
     },
     commitCoverageCancellation(windowId, expectedRevision, disabledIds) {
       return write(() => {
-        const window = getCoverage(windowId);
-        if (window.cancelled_at !== null) return toReservation(window);
-        if (window.revision !== expectedRevision)
+        const window2 = getCoverage(windowId);
+        if (window2.cancelled_at !== null) return toReservation(window2);
+        if (window2.revision !== expectedRevision)
           throw new TaskBoardError(
             "Coverage settings changed. Refresh and try again.",
             409
           );
         const stamp = now();
         for (const shiftId of disabledIds) disableShiftRow.run(stamp, shiftId, windowId);
-        for (const shift of window.shifts) {
+        for (const shift of window2.shifts) {
           if (shift.disabled_at === null && shift.ended_at === null && shift.starts_at <= stamp && stamp < shift.ends_at) {
             endShiftRow.run(stamp, stamp, shift.id, windowId, stamp, stamp);
           }
@@ -604,26 +945,85 @@ function prepareCoverageStore(db, write, now) {
       });
     },
     leadCandidate,
+    staleActiveLeads(excludeShiftId, currentStart) {
+      return readStaleLeads.all(excludeShiftId, currentStart);
+    },
+    markStaleShiftWindDown(shiftId) {
+      return write(() => {
+        const stamp = now();
+        const changed = handoffStaleShift.run(stamp, stamp, shiftId).changes === 1;
+        if (changed) bumpRevision.run();
+        return changed;
+      });
+    },
     registerCoverageLead(shiftId, taskId, sessionId) {
       return write(() => {
         const stamp = now();
         const current = leadCandidate(shiftId, sessionId, stamp);
         if (current.lead_session_id === sessionId) return current.registered_at;
-        if (current.native_task_id !== taskId || otherLeadShift.get(sessionId))
+        if (current.native_task_id !== taskId || otherLeadShift.get(sessionId, sessionId))
           throw new TaskBoardError(
-            "This chat does not match the shift\u2019s verified Lead.",
+            "This chat cannot be registered as Lead for this shift.",
             409
           );
         saveLead.run(sessionId, stamp, shiftId);
         bumpRevision.run();
         return stamp;
       });
+    },
+    saveWindDownTaskId(shiftId, taskId) {
+      return write(() => saveWindDownTask.run(taskId, shiftId).changes === 1);
+    },
+    completeWindDown(caller) {
+      return write(() => {
+        const row = readLeadBySession.get(caller);
+        if (!row)
+          throw new TaskBoardError("Only a registered Lead can complete wind-down.", 403);
+        if (row.wind_down_completed_at !== null) {
+          throw new TaskBoardError(
+            "SHIFT_ENDED: Wind-down was already completed for this shift. Stop calling Cockpit.",
+            409
+          );
+        }
+        const stamp = now();
+        if (row.ended_at === null && row.cancelled_at === null && stamp < row.ends_at) {
+          throw new TaskBoardError("This shift has not entered wind-down yet.", 409);
+        }
+        markWindDownComplete.run(stamp, stamp, row.shift_id);
+        bumpRevision.run();
+        return {
+          shift_id: row.shift_id,
+          completed_at: stamp,
+          project_id: row.project_id,
+          wind_down_task_id: row.wind_down_task_id
+        };
+      });
+    },
+    pendingForceStops(graceMs, settleMs) {
+      const rows = readPendingForceStops.all();
+      return rows.map((row) => ({
+        ...row,
+        due_at: row.wind_down_completed_at !== null ? row.wind_down_completed_at + settleMs : (row.wind_down_requested_at ?? row.ends_at) + graceMs
+      }));
+    },
+    markSessionsStopped(shiftId) {
+      return write(() => {
+        const stamp = now();
+        const changed = markStopped.run(stamp, stamp, stamp, shiftId).changes === 1;
+        if (changed) bumpRevision.run();
+        return changed;
+      });
+    },
+    isCallerWindDownCompleted(caller) {
+      const row = callerCompletedShift.get({ caller });
+      return row?.has_completed === 1 && row?.has_open === 0;
     }
   };
 }
 
 // service/coverage-fleet-store.ts
 var fleetId = (value) => requirePositiveInt(value, "A valid shift or worker ID is required.");
+var SHIFT_ENDED_ERROR = "SHIFT_ENDED: This On-Call shift has ended. Shut down your workers and jobs and stop calling Cockpit.";
 function workerText(value, minimum, maximum) {
   const text = typeof value === "string" ? value.trim() : "";
   if (typeof value !== "string" || text.length < minimum || text.length > maximum || text.includes("\0"))
@@ -691,6 +1091,9 @@ function prepareCoverageFleet(db, write, now) {
   const insertAutomation = db.prepare(
     "INSERT INTO worker_automations (worker_id, automation_id, label) VALUES (?, ?, ?)"
   );
+  const readShiftWorkers = db.prepare(
+    "SELECT worker_session_id FROM fleet_runs WHERE shift_id = ? ORDER BY id"
+  );
   const updateAutomation = db.prepare(`
         UPDATE worker_automations SET outcome = $outcome, detail = $detail,
             last_run_at = max(coalesce(last_run_at, $stamp), $stamp),
@@ -700,6 +1103,9 @@ function prepareCoverageFleet(db, write, now) {
     `);
   function activeShift(stamp) {
     return active.get({ now: stamp })?.id;
+  }
+  function requireActiveShift(id, stamp = now()) {
+    if (id !== activeShift(stamp)) throw new TaskBoardError(SHIFT_ENDED_ERROR, 409);
   }
   function requireLead(id, caller) {
     const found = shift.get(id);
@@ -719,11 +1125,13 @@ function prepareCoverageFleet(db, write, now) {
     const worker = readWorker(id);
     if (worker.worker_session_id !== caller)
       throw new TaskBoardError("Only the worker can report its automation.", 403);
+    requireActiveShift(worker.shift_id);
     if (worker.hidden_at !== null)
       throw new TaskBoardError("This worker card was removed.", 409);
     return worker;
   }
   return {
+    workerSessionsForShift: (shiftId) => readShiftWorkers.all(shiftId).map((row) => row.worker_session_id),
     fleetSnapshot() {
       const state = stack.get();
       const id = state.cards_shift_id;
@@ -754,18 +1162,11 @@ function prepareCoverageFleet(db, write, now) {
         const stamp = now();
         const activeId = activeShift(stamp);
         if (shiftId === void 0 && activeId === void 0)
-          throw new TaskBoardError(
-            "Only the active shift can reset the worker cards.",
-            409
-          );
+          throw new TaskBoardError(SHIFT_ENDED_ERROR, 409);
         const id = fleetId(shiftId === void 0 ? activeId : shiftId);
         const found = requireLead(id, caller);
+        requireActiveShift(id, stamp);
         if (found.cards_reset_at !== null) return id;
-        if (id !== activeId)
-          throw new TaskBoardError(
-            "Only the active shift can reset the worker cards.",
-            409
-          );
         markReset.run(stamp, id);
         selectStack.run(id);
         return id;
@@ -775,6 +1176,7 @@ function prepareCoverageFleet(db, write, now) {
       if (!isSessionId(session)) throw new TaskBoardError("A known worker chat is required.");
       const title = workerText(name, 1, 120);
       return write(() => {
+        const stamp = now();
         const displayed = stack.get()?.cards_shift_id;
         if (shiftId === void 0 && displayed === null)
           throw new TaskBoardError(
@@ -783,13 +1185,14 @@ function prepareCoverageFleet(db, write, now) {
           );
         const id = fleetId(shiftId === void 0 ? displayed : shiftId);
         requireLead(id, caller);
+        requireActiveShift(id, stamp);
         const existing = findWorker.get(id, session);
         if (existing) {
           if (existing.hidden_at !== null)
             throw new TaskBoardError("This worker card was removed.", 409);
           return existing.id;
         }
-        if (id !== displayed || id !== activeShift(now()))
+        if (id !== displayed)
           throw new TaskBoardError(
             "Display the active shift before registering a worker.",
             409
@@ -807,6 +1210,7 @@ function prepareCoverageFleet(db, write, now) {
         const saved = readWorker(id);
         if (saved.worker_session_id !== caller && saved.lead_session_id !== caller)
           throw new TaskBoardError("This chat cannot update that worker card.", 403);
+        requireActiveShift(saved.shift_id);
         const title = changes.title === void 0 ? saved.title : workerText(changes.title, 1, 120);
         const summary = changes.summary === void 0 ? saved.summary : workerText(changes.summary, 0, 600);
         const status = changes.status === void 0 ? saved.status : changes.status;
@@ -826,6 +1230,7 @@ function prepareCoverageFleet(db, write, now) {
       return write(() => {
         const saved = readWorker(id);
         requireLead(saved.shift_id, caller);
+        requireActiveShift(saved.shift_id);
         if (saved.hidden_at === null) {
           hide.run(now(), id);
           bump.run(saved.shift_id);
@@ -1178,6 +1583,8 @@ function refreshPrompts(directory) {
 }
 
 // service/coverage-launch.ts
+var WIND_DOWN_GRACE_MS = 5 * 6e4;
+var COMPLETE_SETTLE_MS = 1e4;
 var coverageQueue = Promise.resolve();
 function serialized(operation) {
   const run = coverageQueue.then(operation, operation);
@@ -1392,34 +1799,83 @@ function cancelCoverageWindow(board, directory, id, expectedRevision) {
     return board.commitCoverageCancellation(id, revision, disabledIds);
   });
 }
-async function registerLead(board, shiftId, caller, verifyLead) {
+async function registerLead(board, directory, shiftId, caller, sessionControl) {
   const shift = board.leadCandidate(shiftId, caller);
   let registeredAt = shift.registered_at;
   if (registeredAt === null) {
     const taskId = shift.native_task_id;
     if (!taskId) throw new TaskBoardError("The shift launcher is not confirmed.", 409);
-    if (!verifyLead)
-      throw new TaskBoardError(
-        "Desktop cannot yet verify which chat belongs to this scheduled shift.",
-        503
-      );
-    const verified = await verifyLead({
-      taskId,
-      sessionId: caller,
-      projectId: shift.project_id,
-      model: shift.model,
-      promptDigest: shift.prompt_digest,
-      name: shift.launcher_name,
-      startsAt: shift.starts_at
-    });
-    if (!verified)
-      throw new TaskBoardError(
-        "Desktop has not confirmed this chat as the scheduled Lead.",
-        409
-      );
     registeredAt = board.registerCoverageLead(shift.shift_id, taskId, caller);
+    for (const stale of board.staleActiveLeads(shift.shift_id, shift.starts_at)) {
+      if (board.markStaleShiftWindDown(stale.shift_id)) {
+        await sendWindDownPrompt(directory, {
+          sessionId: stale.lead_session_id,
+          projectId: stale.project_id
+        });
+        if (stale.wind_down_task_id) {
+          await deleteCoverageLauncher(
+            directory,
+            stale.project_id,
+            stale.wind_down_task_id
+          ).catch(() => {
+          });
+        }
+      }
+    }
+    const spawnerId = await readLauncherSessionId(directory, shift.project_id, taskId);
+    if (spawnerId && spawnerId !== caller) {
+      await sessionControl?.stop(spawnerId).catch(() => {
+      });
+    }
+    const windDownTaskId = await createWindDownTask(directory, {
+      projectId: shift.project_id,
+      targetSessionId: caller,
+      name: `On-Call wind-down \xB7 ${shift.shift_id}`,
+      endsAt: shift.ends_at
+    });
+    if (windDownTaskId && !board.saveWindDownTaskId(shift.shift_id, windDownTaskId)) {
+      await deleteCoverageLauncher(directory, shift.project_id, windDownTaskId).catch(
+        () => {
+        }
+      );
+    }
   }
   return { shift_id: shift.shift_id, lead_session_id: caller, registered_at: registeredAt };
+}
+async function completeLeadWindDown(board, directory, caller) {
+  const completed = board.completeWindDown(caller);
+  if (completed.wind_down_task_id) {
+    await deleteCoverageLauncher(
+      directory,
+      completed.project_id,
+      completed.wind_down_task_id
+    ).catch(() => {
+    });
+  }
+  return {
+    shift_id: completed.shift_id,
+    completed_at: completed.completed_at,
+    message: "Wind-down recorded. End your turn now."
+  };
+}
+async function sweepDueForceStops(board, directory, sessionControl, now = Date.now(), graceMs = WIND_DOWN_GRACE_MS, settleMs = COMPLETE_SETTLE_MS) {
+  const pending = board.pendingForceStops(graceMs, settleMs);
+  const stopped = [];
+  for (const shift of pending) {
+    if (shift.due_at > now) continue;
+    const sessions = /* @__PURE__ */ new Set([
+      shift.lead_session_id,
+      ...board.workerSessionsForShift(shift.shift_id)
+    ]);
+    await disableSessionSchedules(directory, shift.project_id, sessions);
+    for (const id of sessions) {
+      await sessionControl?.stop(id).catch(() => {
+      });
+    }
+    board.markSessionsStopped(shift.shift_id);
+    stopped.push(shift.shift_id);
+  }
+  return stopped;
 }
 
 // service/reporting-address.ts
@@ -2454,6 +2910,12 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       );
       const observation = parseReportObservation(input.observation);
       return write(() => {
+        if (actor !== "human" && coverage.isCallerWindDownCompleted(actor)) {
+          throw new TaskBoardError(
+            "SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.",
+            409
+          );
+        }
         const { id } = requiredRow(
           insertReportTicket.get(
             actor === "human" ? "manual" : "agent",
@@ -2476,9 +2938,15 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       const id = ticketId(key);
       return read(() => reportDetail(id));
     },
-    updateReport(key, changes) {
+    updateReport(key, changes, actor = "human") {
       const id = ticketId(key);
       return write(() => {
+        if (actor !== "human" && coverage.isCallerWindDownCompleted(actor)) {
+          throw new TaskBoardError(
+            "SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.",
+            409
+          );
+        }
         const prior = reports.require(id);
         if (!Number.isSafeInteger(changes.expected_detail_revision)) {
           throw new TaskBoardError("A report revision is required.");
@@ -2612,6 +3080,12 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         const isTask = !!readTicket2.get(id);
         if (!isTask) reports.require(id);
         if (!isSessionId(ref)) throw new TaskBoardError("Invalid chat reference.");
+        if (coverage.isCallerWindDownCompleted(ref)) {
+          throw new TaskBoardError(
+            "SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.",
+            409
+          );
+        }
         const attached = attachSession.run(id, ref).changes > 0;
         if (attached) {
           bumpDetail.run(id);
@@ -2632,6 +3106,12 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     draftComment(key, author, input, board = "task") {
       const id = ticketId(key);
       return write(() => {
+        if (coverage.isCallerWindDownCompleted(author)) {
+          throw new TaskBoardError(
+            "SHIFT_ENDED: Wind-down is complete for this shift. Stop calling Cockpit.",
+            409
+          );
+        }
         const prior = commentTicket(id, board);
         const result = comments.draft(id, author, input);
         if (result.changed) noteCommentChange(id, prior, board);
@@ -2769,7 +3249,10 @@ async function readTicket(request) {
   }
   return data;
 }
-function createBoardServer(board, token, directory, reportingToken, { verifyLead } = {}) {
+function createBoardServer(board, token, directory, reportingToken, {
+  sessionControl,
+  onScheduleChanged
+} = {}) {
   if (!token) {
     throw new Error("A service bearer token is required.");
   }
@@ -2814,9 +3297,17 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
       const coverageEndShift = /^\/coverage\/([0-9a-f-]{36})\/end-shift$/.exec(path);
       if (request.method === "POST" && path === "/agent/coverage/register-lead") {
         const caller = reportingSession(request);
-        requireDesktopDir();
+        const dir = requireDesktopDir();
         const { shift_id } = await readTicket(request);
-        respond(response, 200, await registerLead(board, shift_id, caller, verifyLead));
+        const registered = await registerLead(board, dir, shift_id, caller, sessionControl);
+        onScheduleChanged?.();
+        respond(response, 200, registered);
+      } else if (request.method === "POST" && path === "/agent/coverage/complete-wind-down") {
+        const caller = reportingSession(request);
+        const dir = requireDesktopDir();
+        const completed = await completeLeadWindDown(board, dir, caller);
+        onScheduleChanged?.();
+        respond(response, 200, completed);
       } else if (request.method === "POST" && path === "/agent/coverage/render-prompts") {
         const caller = reportingSession(request);
         const dir = requireDesktopDir("On-Call prompts are available in Desktop.");
@@ -2825,7 +3316,10 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
         if (shift.lead_session_id !== caller)
           throw new TaskBoardError("Only the registered Lead can render prompts.", 403);
         if (!shift.active)
-          throw new TaskBoardError("Only the active shift can render prompts.", 409);
+          throw new TaskBoardError(
+            "SHIFT_ENDED: Only the active shift can render prompts.",
+            409
+          );
         const prepared = renderPrompts(dir);
         if (!prepared)
           throw new TaskBoardError("No On-Call prompt templates are configured.", 503);
@@ -2869,12 +3363,16 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
           pending: comment.pending_token !== null
         });
       } else if (request.method === "PATCH" && agentReport) {
-        reportingSession(request);
+        const caller = reportingSession(request);
         const { expected_detail_revision, changes } = await readTicket(request);
-        const updated = board.updateReport(decodeURIComponent(agentReport[1]), {
-          ...permittedReportChanges(changes),
-          expected_detail_revision
-        });
+        const updated = board.updateReport(
+          decodeURIComponent(agentReport[1]),
+          {
+            ...permittedReportChanges(changes),
+            expected_detail_revision
+          },
+          caller
+        );
         respond(response, 200, publishedTicket(updated));
       } else if (request.method === "GET" && path === "/health") {
         respond(response, 200, { ok: true, instance_id: instanceId });
@@ -2895,27 +3393,31 @@ function createBoardServer(board, token, directory, reportingToken, { verifyLead
         respond(response, 200, board.coverageReservation(coverage[1]));
       } else if (request.method === "PATCH" && coverage) {
         const dir = requireDesktopDir();
-        respond(
-          response,
-          200,
-          await editCoverage(board, dir, coverage[1], await readTicket(request))
+        const updated = await editCoverage(
+          board,
+          dir,
+          coverage[1],
+          await readTicket(request)
         );
+        onScheduleChanged?.();
+        respond(response, 200, updated);
       } else if (request.method === "POST" && coverageEndShift) {
         const dir = requireDesktopDir();
         const { shift_id } = await readTicket(request);
-        respond(
-          response,
-          200,
-          await endCoverageShift(board, dir, coverageEndShift[1], shift_id)
-        );
+        const updated = await endCoverageShift(board, dir, coverageEndShift[1], shift_id);
+        onScheduleChanged?.();
+        respond(response, 200, updated);
       } else if (request.method === "POST" && coverageCancel) {
         const dir = requireDesktopDir();
         const { expected_revision } = await readTicket(request);
-        respond(
-          response,
-          200,
-          await cancelCoverageWindow(board, dir, coverageCancel[1], expected_revision)
+        const updated = await cancelCoverageWindow(
+          board,
+          dir,
+          coverageCancel[1],
+          expected_revision
         );
+        onScheduleChanged?.();
+        respond(response, 200, updated);
       } else if (request.method === "GET" && path === "/on-call-board") {
         const limit = url.searchParams.get("limit");
         respond(
@@ -3007,9 +3509,46 @@ function startBoardService(directory, port, token) {
   refreshPrompts(directory);
   const reportingToken = randomBytes(32).toString("hex");
   const file = reportingFile(directory);
-  const server = createBoardServer(board, token, directory, reportingToken);
-  server.once("close", () => board.close());
+  const serviceHost = createServiceHost({ env: process.env });
+  const sessionControl = { stop: (id) => serviceHost.sessions.stop(id) };
+  let stopTimer;
+  let sweeping = false;
+  let closed = false;
+  function armForceStopTimer() {
+    if (stopTimer) clearTimeout(stopTimer);
+    stopTimer = void 0;
+    if (closed || sweeping) return;
+    try {
+      const pending = board.pendingForceStops(WIND_DOWN_GRACE_MS, COMPLETE_SETTLE_MS);
+      if (pending.length === 0) return;
+      const nextDue = Math.min(...pending.map((entry) => entry.due_at));
+      const delay = Math.min(Math.max(0, nextDue - Date.now()), 2147483647);
+      stopTimer = setTimeout(() => {
+        stopTimer = void 0;
+        if (closed || sweeping) return;
+        sweeping = true;
+        void sweepDueForceStops(board, directory, sessionControl).catch(() => {
+        }).finally(() => {
+          sweeping = false;
+          armForceStopTimer();
+        });
+      }, delay);
+      stopTimer.unref();
+    } catch {
+    }
+  }
+  const server = createBoardServer(board, token, directory, reportingToken, {
+    sessionControl,
+    onScheduleChanged: armForceStopTimer
+  });
+  server.once("close", () => {
+    closed = true;
+    if (stopTimer) clearTimeout(stopTimer);
+    stopTimer = void 0;
+    board.close();
+  });
   server.listen(port, "127.0.0.1", () => {
+    armForceStopTimer();
     const address = server.address();
     if (!address || typeof address === "string") return;
     try {

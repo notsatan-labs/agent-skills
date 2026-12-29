@@ -29,7 +29,8 @@
         "entry": "service/main.js",
         "keepRunning": true,
         "runtime": "host"
-      }
+      },
+      "sessionControl": {}
     },
     "engines": {
       "openchamber": ">=2.11.2"
