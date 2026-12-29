@@ -40,4 +40,19 @@ export function reportFieldError(
     return input.reportValidity();
 }
 
+export function originPill(origin: string): HTMLSpanElement | null {
+    if (origin !== 'agent' && origin !== 'on_call') return null;
+    const pill = document.createElement('span');
+    pill.className = origin === 'on_call' ? 'origin-pill oncall' : 'origin-pill agent';
+    if (origin === 'on_call') {
+        const dot = document.createElement('span');
+        dot.className = 'origin-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        pill.append(dot, 'On-Call');
+    } else {
+        pill.textContent = 'Agent';
+    }
+    return pill;
+}
+
 export class TicketChangedError extends Error {}

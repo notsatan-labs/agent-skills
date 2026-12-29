@@ -1020,6 +1020,9 @@ function prepareCoverageStore(db, write, now) {
     isCallerWindDownCompleted(caller) {
       const row = callerCompletedShift.get({ caller });
       return row?.has_completed === 1 && row?.has_open === 0;
+    },
+    isKnownOnCallSession(sessionId) {
+      return Boolean(otherLeadShift.get(sessionId, sessionId));
     }
   };
 }
@@ -2025,6 +2028,7 @@ function reportCard(row) {
   return {
     key: `CPK:${row.id}`,
     title: row.title,
+    origin: row.origin,
     bucket: row.bucket,
     report_status: row.report_status,
     priority_rank: row.priority_rank,
@@ -2052,7 +2056,7 @@ function prepareOnCallReports(database) {
     "UPDATE app_state SET on_call_revision = on_call_revision + 1 WHERE id = 1"
   );
   const columns = `
-        tickets.id, tickets.title, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
+        tickets.id, tickets.title, tickets.origin, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
         place.sort_rank, tickets.resolved_at IS NOT NULL AS resolved,
         coalesce(tickets.observed_at, tickets.created_at) AS activity_at,
         EXISTS (SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL) AS approval_needed
@@ -2062,12 +2066,12 @@ function prepareOnCallReports(database) {
             tickets.creator, tickets.created_at, tickets.observed_at, tickets.trigger_id, tickets.finding_key,
             place.archived_at IS NOT NULL AS archived
         FROM ticket_placements AS place JOIN tickets ON tickets.id = place.ticket_id
-        WHERE place.board = 'on_call' AND place.ticket_id = ?
+        WHERE place.board = 'on_call' AND place.deleted_at IS NULL AND place.ticket_id = ?
     `);
   const page = database.prepare(`
         SELECT ${columns}
         FROM ticket_placements AS place JOIN tickets ON tickets.id = place.ticket_id
-        WHERE place.board = 'on_call' AND place.on_call_bucket = ? AND place.archived_at IS NULL
+        WHERE place.board = 'on_call' AND place.on_call_bucket = ? AND place.archived_at IS NULL AND place.deleted_at IS NULL
             AND (place.sort_rank, place.ticket_id) > (?, ?)
         ORDER BY place.sort_rank, place.ticket_id LIMIT ?
     `);
@@ -2077,7 +2081,7 @@ function prepareOnCallReports(database) {
     `);
   const count = database.prepare(`
         SELECT count(*) AS total FROM ticket_placements
-        WHERE board = 'on_call' AND on_call_bucket = ? AND archived_at IS NULL
+        WHERE board = 'on_call' AND on_call_bucket = ? AND archived_at IS NULL AND deleted_at IS NULL
     `);
   const insert = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, sort_rank, priority_rank, on_call_bucket, report_status)
@@ -2287,7 +2291,7 @@ function prepareTagStore(database) {
         FROM ticket_tags AS link
         JOIN tags ON tags.id = link.tag_id
         JOIN ticket_placements AS placement ON placement.ticket_id = link.ticket_id
-        WHERE placement.board = 'task'
+        WHERE placement.board = 'task' AND placement.deleted_at IS NULL
         ORDER BY tags.normalized_name, tags.id
     `);
   const readLabel = database.prepare("SELECT id FROM tags WHERE normalized_name = ?");
@@ -2491,12 +2495,18 @@ function prepareTicketLinks(database) {
         FROM ticket_links AS link
         JOIN tickets AS peer ON peer.id = CASE
             WHEN link.from_ticket = ? THEN link.to_ticket ELSE link.from_ticket END
-        WHERE link.from_ticket = ? OR link.to_ticket = ?
+        JOIN ticket_placements AS peer_place ON peer_place.ticket_id = peer.id
+        WHERE (link.from_ticket = ? OR link.to_ticket = ?) AND peer_place.deleted_at IS NULL
         ORDER BY peer.id, link.kind, link.from_ticket
     `);
-  const findTicket = database.prepare("SELECT id FROM tickets WHERE id = ?");
+  const findTicket = database.prepare(`
+        SELECT ticket_id AS id FROM ticket_placements WHERE ticket_id = ? AND deleted_at IS NULL
+    `);
   const countLinks = database.prepare(`
-        SELECT count(*) AS total FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
+        SELECT count(*) AS total FROM ticket_links AS link
+        JOIN ticket_placements AS peer ON peer.ticket_id = CASE
+            WHEN link.from_ticket = ? THEN link.to_ticket ELSE link.from_ticket END
+        WHERE (link.from_ticket = ? OR link.to_ticket = ?) AND peer.deleted_at IS NULL
     `);
   const insert = database.prepare(`
         INSERT INTO ticket_links(from_ticket, to_ticket, kind) VALUES (?, ?, ?)
@@ -2561,7 +2571,7 @@ function prepareTicketLinks(database) {
       for (const link of next.values()) {
         insert.run(link.from_ticket, link.to_ticket, link.kind);
         const other = otherEnd(link, id);
-        if (countLinks.get(other, other)?.total > MAX_TICKET_LINKS) {
+        if (countLinks.get(other, other, other)?.total > MAX_TICKET_LINKS) {
           throw new TaskBoardError(
             `CPK:${other} already has ${MAX_TICKET_LINKS} relationships.`
           );
@@ -2766,8 +2776,10 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         CASE WHEN EXISTS (SELECT 1 FROM ticket_sessions WHERE ticket_id = tickets.id)
             THEN 'available' END AS chat_availability,
         (
-            SELECT 'CPK:' || from_ticket FROM ticket_links
-            WHERE to_ticket = tickets.id AND kind = 'blocks' ORDER BY from_ticket LIMIT 1
+            SELECT 'CPK:' || link.from_ticket FROM ticket_links AS link
+            JOIN ticket_placements AS blocker ON blocker.ticket_id = link.from_ticket
+            WHERE link.to_ticket = tickets.id AND link.kind = 'blocks' AND blocker.deleted_at IS NULL
+            ORDER BY link.from_ticket LIMIT 1
         ) AS blocked_by
     `;
   const readRevision = database.prepare(
@@ -2778,24 +2790,24 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         SELECT ${cardColumns}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
-        WHERE placement.board = 'task' AND placement.archived_at IS NULL
+        WHERE placement.board = 'task' AND placement.archived_at IS NULL AND placement.deleted_at IS NULL
         ORDER BY placement.lane_id, placement.sort_rank, placement.ticket_id
     `);
   const readArchived = database.prepare(`
         SELECT ${cardColumns}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
-        WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
+        WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL AND placement.deleted_at IS NULL
         ORDER BY placement.archived_at DESC, placement.ticket_id DESC
     `);
   const readTicket2 = database.prepare(`
-        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank, placement.priority_rank,
+        SELECT 'CPK:' || tickets.id AS key, tickets.title, tickets.origin, placement.lane_id, placement.sort_rank, placement.priority_rank,
             tickets.body_md, tickets.row_version, tickets.detail_revision,
             tickets.resolved_at IS NOT NULL AS resolved,
             placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}, ${publishedComments2}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
-        WHERE placement.board = 'task' AND placement.ticket_id = ?
+        WHERE placement.board = 'task' AND placement.deleted_at IS NULL AND placement.ticket_id = ?
     `);
   const readActivity = database.prepare(`
         SELECT id, kind, created_at, changed_fields FROM ticket_events
@@ -2816,7 +2828,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     `);
   const insertTicket = database.prepare(`
         INSERT INTO tickets (origin, creator, title, body_md)
-        VALUES ('manual', 'human', ?, ?) RETURNING id, row_version
+        VALUES (?, ?, ?, ?) RETURNING id, row_version
     `);
   const insertReportTicket = database.prepare(`
         INSERT INTO tickets (origin, creator, title, body_md, observed_at, trigger_id, finding_key)
@@ -2825,6 +2837,18 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
   const insertPlacement = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank, priority_rank)
         VALUES (?, 'task', ?, ?, ?)
+    `);
+  const softDeletePlacement = database.prepare(`
+        UPDATE ticket_placements
+        SET deleted_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE ticket_id = ? AND board = 'task' AND deleted_at IS NULL
+    `);
+  const bumpLinkedPeers = database.prepare(`
+        UPDATE tickets SET row_version = row_version + 1
+        WHERE id IN (
+            SELECT CASE WHEN from_ticket = ? THEN to_ticket ELSE from_ticket END
+            FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
+        )
     `);
   const writeEvent = database.prepare(`
         INSERT INTO ticket_events (ticket_id, kind, changed_fields) VALUES (?, ?, ?)
@@ -2933,6 +2957,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
     return {
       ...taskCard(ticket, tags.forTicket(id)),
       ...sharedDetail(id, ticket),
+      origin: ticket.origin,
       sprints: sprints.forTicket(id)
     };
   }
@@ -2966,7 +2991,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         }
         const { id } = requiredRow(
           insertReportTicket.get(
-            actor === "human" ? "manual" : "agent",
+            actor === "human" ? "manual" : "on_call",
             actor,
             title,
             notes,
@@ -3092,6 +3117,35 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         };
       });
     },
+    createAgentTicket(input, caller) {
+      const origin = input.origin;
+      if (origin !== "agent" && origin !== "on_call") {
+        throw new TaskBoardError('Specify ticket origin as "agent" or "on_call".');
+      }
+      if (origin === "agent" && coverage.isKnownOnCallSession(caller)) {
+        throw new TaskBoardError(
+          'On-Call sessions cannot create regular Task Board tickets. Use origin "on_call".',
+          403
+        );
+      }
+      if (origin === "on_call") return this.createReport(input, caller);
+      const { title, body_md = "", priority_rank = null } = input;
+      const name = ticketTitle(title);
+      const notes = ticketNotes(body_md);
+      const priority = priorityRank(priority_rank);
+      return write(() => {
+        const laneId = "backlog";
+        const rank = requiredRow(nextLaneRank.get(laneId)).rank;
+        const row = requiredRow(insertTicket.get("agent", caller, name, notes));
+        const id = row.id;
+        insertPlacement.run(id, laneId, rank, priority);
+        if (input.tags !== void 0) tags.replace(id, input.tags);
+        if (input.sources !== void 0) sources.replace(id, input.sources);
+        insertEvent(id, "created", []);
+        bumpRevision.run();
+        return detail(id);
+      });
+    },
     createTicket(input) {
       const { title, body_md = "", sprint_id, priority_rank = null } = input;
       const name = ticketTitle(title);
@@ -3100,7 +3154,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
       return write(() => {
         const laneId = "backlog";
         const rank = requiredRow(nextLaneRank.get(laneId)).rank;
-        const row = requiredRow(insertTicket.get(name, notes));
+        const row = requiredRow(insertTicket.get("manual", "human", name, notes));
         const id = row.id;
         insertPlacement.run(id, laneId, rank, priority);
         if (sprint_id !== void 0 && sprint_id !== null) sprints.assign(id, sprint_id);
@@ -3109,6 +3163,26 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         insertEvent(id, "created", []);
         bumpRevision.run();
         return { key: `CPK:${id}`, row_version: row.row_version };
+      });
+    },
+    deleteTicket(key, expectedRowVersion) {
+      const id = ticketId(key);
+      return write(() => {
+        const previous = requireTask(id);
+        if (!Number.isSafeInteger(expectedRowVersion)) {
+          throw new TaskBoardError("A ticket revision is required.");
+        }
+        if (expectedRowVersion !== previous.row_version) {
+          throw new TaskBoardError(
+            "This ticket changed since it was opened. Check the latest version.",
+            409
+          );
+        }
+        softDeletePlacement.run(id);
+        bumpLinkedPeers.run(id, id, id);
+        insertEvent(id, "edited", ["deleted"]);
+        bumpRevision.run();
+        return { key: `CPK:${id}`, deleted: true };
       });
     },
     getTicket(key) {
@@ -3151,7 +3225,7 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
         return commentSnapshot(id, changed ? noteCommentChange(id, prior, board) : prior);
       });
     },
-    draftComment(key, author, input, board = "task") {
+    draftComment(key, author, input, board) {
       const id = ticketId(key);
       return write(() => {
         if (coverage.isCallerWindDownCompleted(author)) {
@@ -3160,9 +3234,10 @@ function openTaskBoard(path, { now = () => /* @__PURE__ */ new Date() } = {}) {
             409
           );
         }
-        const prior = commentTicket(id, board);
+        const targetBoard = board ?? (readTicket2.get(id) ? "task" : "on_call");
+        const prior = commentTicket(id, targetBoard);
         const result = comments.draft(id, author, input);
-        if (result.changed) noteCommentChange(id, prior, board);
+        if (result.changed) noteCommentChange(id, prior, targetBoard);
         return result.comment;
       });
     },
@@ -3410,6 +3485,13 @@ function createBoardServer(board, token, directory, reportingToken, {
             directory ? reportingFile(directory) : void 0
           )
         );
+      } else if (request.method === "POST" && path === "/agent/tickets") {
+        const caller = reportingSession(request);
+        respond(
+          response,
+          201,
+          publishedTicket(board.createAgentTicket(await readTicket(request), caller))
+        );
       } else if (request.method === "POST" && path === "/agent/reports") {
         const caller = reportingSession(request);
         respond(
@@ -3429,8 +3511,7 @@ function createBoardServer(board, token, directory, reportingToken, {
         const comment = board.draftComment(
           decodeURIComponent(agentComments[1]),
           caller,
-          await readTicket(request),
-          "on_call"
+          await readTicket(request)
         );
         respond(response, 200, {
           comment_id: comment.id,
@@ -3551,6 +3632,13 @@ function createBoardServer(board, token, directory, reportingToken, {
           response,
           200,
           board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request))
+        );
+      } else if (request.method === "DELETE" && ticket) {
+        const { expected_row_version } = await readTicket(request);
+        respond(
+          response,
+          200,
+          board.deleteTicket(decodeURIComponent(ticket[1]), expected_row_version)
         );
       } else if (request.method === "PATCH" && lane) {
         const { name } = await readTicket(request);

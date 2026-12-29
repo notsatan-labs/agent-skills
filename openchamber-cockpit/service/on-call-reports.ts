@@ -57,6 +57,7 @@ export function reportCard(row: Record<string, SQLOutputValue>): OnCallCard {
     return {
         key: `CPK:${row.id}`,
         title: row.title as string,
+        origin: row.origin as string,
         bucket: row.bucket as ReportBucket,
         report_status: row.report_status as ReportStatus,
         priority_rank: row.priority_rank as PriorityRank | null,
@@ -87,7 +88,7 @@ export function prepareOnCallReports(database: DatabaseSync) {
         'UPDATE app_state SET on_call_revision = on_call_revision + 1 WHERE id = 1',
     );
     const columns = `
-        tickets.id, tickets.title, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
+        tickets.id, tickets.title, tickets.origin, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
         place.sort_rank, tickets.resolved_at IS NOT NULL AS resolved,
         coalesce(tickets.observed_at, tickets.created_at) AS activity_at,
         EXISTS (SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL) AS approval_needed
@@ -97,12 +98,12 @@ export function prepareOnCallReports(database: DatabaseSync) {
             tickets.creator, tickets.created_at, tickets.observed_at, tickets.trigger_id, tickets.finding_key,
             place.archived_at IS NOT NULL AS archived
         FROM ticket_placements AS place JOIN tickets ON tickets.id = place.ticket_id
-        WHERE place.board = 'on_call' AND place.ticket_id = ?
+        WHERE place.board = 'on_call' AND place.deleted_at IS NULL AND place.ticket_id = ?
     `);
     const page = database.prepare(`
         SELECT ${columns}
         FROM ticket_placements AS place JOIN tickets ON tickets.id = place.ticket_id
-        WHERE place.board = 'on_call' AND place.on_call_bucket = ? AND place.archived_at IS NULL
+        WHERE place.board = 'on_call' AND place.on_call_bucket = ? AND place.archived_at IS NULL AND place.deleted_at IS NULL
             AND (place.sort_rank, place.ticket_id) > (?, ?)
         ORDER BY place.sort_rank, place.ticket_id LIMIT ?
     `);
@@ -112,7 +113,7 @@ export function prepareOnCallReports(database: DatabaseSync) {
     `);
     const count = database.prepare(`
         SELECT count(*) AS total FROM ticket_placements
-        WHERE board = 'on_call' AND on_call_bucket = ? AND archived_at IS NULL
+        WHERE board = 'on_call' AND on_call_bucket = ? AND archived_at IS NULL AND deleted_at IS NULL
     `);
     const insert = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, sort_rank, priority_rank, on_call_bucket, report_status)

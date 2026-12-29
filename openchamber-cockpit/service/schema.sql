@@ -36,6 +36,7 @@ CREATE TABLE ticket_placements (
     lane_id TEXT REFERENCES task_board_lanes(id),
     sort_rank INTEGER NOT NULL,
     archived_at INTEGER,
+    deleted_at INTEGER,
     priority_rank INTEGER
         CHECK (priority_rank IN (1, 2, 3)),
     on_call_bucket TEXT
@@ -49,7 +50,7 @@ CREATE TABLE ticket_placements (
 ) STRICT;
 
 CREATE INDEX task_active_placement ON ticket_placements(lane_id, sort_rank, ticket_id)
-    WHERE board = 'task' AND archived_at IS NULL;
+    WHERE board = 'task' AND archived_at IS NULL AND deleted_at IS NULL;
 
 CREATE TABLE ticket_events (
     id INTEGER PRIMARY KEY,
@@ -188,7 +189,7 @@ END;
 
 CREATE INDEX on_call_active_placement
 ON ticket_placements(on_call_bucket, sort_rank, ticket_id)
-WHERE board = 'on_call' AND archived_at IS NULL;
+WHERE board = 'on_call' AND archived_at IS NULL AND deleted_at IS NULL;
 
 CREATE TABLE coverage_windows (
     id TEXT PRIMARY KEY CHECK (length(id) = 36),

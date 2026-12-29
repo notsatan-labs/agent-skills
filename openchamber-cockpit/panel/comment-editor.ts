@@ -164,7 +164,7 @@ export function connectCommentEditor(
                 controls.className = 'actions';
                 const target = { comment_id: comment.id, pending_token: comment.pending_token };
                 const approve = button(
-                    'Approve & post',
+                    'Approve',
                     () => void submit({ ...target, action: 'approve' }),
                 );
                 approve.className = 'primary';

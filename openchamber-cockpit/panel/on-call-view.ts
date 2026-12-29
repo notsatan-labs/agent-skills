@@ -9,7 +9,7 @@ import {
     type ReportBucket,
 } from '../contracts.ts';
 import { activeCoverageShift, coverageClock, coverageHours } from './coverage-clock.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, originPill, showError } from './dom.ts';
 import { connectWorkerCards } from './worker-cards.ts';
 
 const BUCKETS = ['attention', 'backlog'] as const;
@@ -119,6 +119,8 @@ export function connectOnCallView(
 
     function reportRow(ticket: OnCallCard) {
         const row = document.createElement('li');
+        if (ticket.origin === 'agent' || ticket.origin === 'on_call')
+            row.dataset.origin = ticket.origin;
         const button = document.createElement('button');
         button.type = 'button';
         button.dataset.reportKey = ticket.key;
@@ -133,13 +135,17 @@ export function connectOnCallView(
         chevron.textContent = '›';
         const details = document.createElement('span');
         details.className = 'report-row-details';
-        details.textContent = [
-            ticket.report_status === 'fyi' ? 'FYI' : 'Action required',
-            dateTime.format(ticket.activity_at),
-            ticket.resolved ? 'Resolved' : '',
-        ]
-            .filter(Boolean)
-            .join(' · ');
+        const pill = originPill(ticket.origin);
+        if (pill) details.append(pill, ' ');
+        details.append(
+            [
+                ticket.report_status === 'fyi' ? 'FYI' : 'Action required',
+                dateTime.format(ticket.activity_at),
+                ticket.resolved ? 'Resolved' : '',
+            ]
+                .filter(Boolean)
+                .join(' · '),
+        );
         button.append(key, title, chevron, details);
         if (ticket.approval_needed) {
             const approval = document.createElement('span');

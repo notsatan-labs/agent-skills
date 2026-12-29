@@ -6,7 +6,14 @@ import {
     type TicketComments,
 } from '../contracts.ts';
 import { connectCommentEditor } from './comment-editor.ts';
-import { errorMessage, getElement, populateSelect, showError, TicketChangedError } from './dom.ts';
+import {
+    errorMessage,
+    getElement,
+    originPill,
+    populateSelect,
+    showError,
+    TicketChangedError,
+} from './dom.ts';
 
 type ReportFields = Pick<
     OnCallReport,
@@ -61,7 +68,8 @@ export function connectReportViewer(
         current = report;
         openOriginal.hidden = !/^ses_[a-z0-9_-]{1,120}$/i.test(report.creator);
         heading.textContent = `${report.key} · ${report.title}`;
-        summary.textContent = [
+        const pill = originPill(report.origin);
+        const summaryText = [
             report.archived
                 ? 'Archived'
                 : report.bucket === 'attention'
@@ -73,6 +81,7 @@ export function connectReportViewer(
         ]
             .filter(Boolean)
             .join(' · ');
+        summary.replaceChildren(...(pill ? [pill, ' ', summaryText] : [summaryText]));
         notes.textContent = report.body_md;
         notes.hidden = !form.hidden || !report.body_md;
         sources.hidden = report.sources.length === 0;

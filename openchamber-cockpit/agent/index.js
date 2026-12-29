@@ -249,12 +249,21 @@ function reportTools(endpoint) {
     ),
     post(
       "cpk_create_ticket",
-      "Create an On-Call report in Reports Backlog and return its CPK.",
-      "/agent/reports",
+      'Create a ticket in Cockpit. Identify whether you are a regular agent ("agent") or spawned for On-Call ("on_call").',
+      "/agent/tickets",
       {
+        origin: {
+          type: "string",
+          enum: ["agent", "on_call"],
+          description: 'Required: "agent" for normal Task Board tickets, "on_call" for On-Call reports.'
+        },
         title: TITLE,
         body_md: NOTES,
-        report_status: STATUS,
+        report_status: {
+          ...STATUS,
+          description: 'Required when origin is "on_call".'
+        },
+        priority_rank: { type: ["integer", "null"], enum: [null, 1, 2, 3] },
         sources: SOURCES,
         observation: {
           type: "object",
@@ -270,7 +279,7 @@ function reportTools(endpoint) {
           additionalProperties: false
         }
       },
-      ["title", "body_md", "report_status"]
+      ["origin", "title", "body_md"]
     ),
     tool(
       "cpk_get_ticket",
@@ -322,7 +331,7 @@ function reportTools(endpoint) {
     ),
     tool(
       "cpk_draft_ticket_comment",
-      "Draft a comment or an edit to your own comment on an On-Call report for human approval.",
+      "Draft a comment or an edit to your own comment on a ticket for human approval.",
       { cpk: TICKET_KEY, body_md: { ...NOTES, minLength: 1 }, comment_id: ID },
       ["cpk", "body_md"],
       async ({ cpk, body_md, comment_id }, context) => ({

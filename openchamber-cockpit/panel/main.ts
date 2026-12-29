@@ -24,7 +24,14 @@ import { connectCommentEditor } from './comment-editor.ts';
 import { coverageDay } from './coverage-defaults.ts';
 import { connectCoverageForm } from './coverage-form.ts';
 import { connectCoverageSettings } from './coverage-settings.ts';
-import { errorMessage, getElement, populateSelect, showError, TicketChangedError } from './dom.ts';
+import {
+    errorMessage,
+    getElement,
+    originPill,
+    populateSelect,
+    showError,
+    TicketChangedError,
+} from './dom.ts';
 import { connectOnCallView } from './on-call-view.ts';
 import { connectRelationshipEditor } from './relationship-editor.ts';
 import { connectReportViewer } from './report-viewer.ts';
@@ -57,6 +64,7 @@ const toggleDetails = getElement('toggle-ticket-details', HTMLButtonElement);
 const disclosureLabel = getElement('ticket-disclosure-label', HTMLElement);
 const disclosureSprint = getElement('ticket-disclosure-sprint', HTMLElement);
 const ticketHeading = getElement('ticket-heading', HTMLElement);
+const ticketOriginBadge = getElement('ticket-origin-badge', HTMLElement);
 const title = getElement('ticket-title', HTMLInputElement);
 const notes = getElement('ticket-notes', HTMLTextAreaElement);
 const notesSection = getElement('ticket-notes-section', HTMLDetailsElement);
@@ -85,6 +93,7 @@ const priority = getElement('ticket-priority', HTMLSelectElement);
 const archived = getElement('ticket-archived', HTMLInputElement);
 const archiveField = getElement('ticket-archive-field', HTMLLabelElement);
 const archiveLabel = getElement('ticket-archive-label', HTMLElement);
+const deleteTicketButton = getElement('delete-ticket', HTMLButtonElement);
 const activity = getElement('ticket-activity', HTMLDetailsElement);
 const events = getElement('ticket-events', HTMLOListElement);
 const ticketError = getElement('ticket-error', HTMLElement);
@@ -203,7 +212,7 @@ class ResourceNotFoundError extends Error {}
 class InvalidTicketDraftError extends Error {}
 
 async function request<T>(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     data?: object,
     query?: Record<string, string>,
@@ -249,6 +258,8 @@ async function request<T>(
 function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement {
     const card = document.createElement('article');
     card.className = 'ticket';
+    if (ticket.origin === 'agent' || ticket.origin === 'on_call')
+        card.dataset.origin = ticket.origin;
     const button = document.createElement('button');
     button.className = 'ticket-button';
     button.dataset.ticketKey = ticket.key;
@@ -259,13 +270,8 @@ function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement 
     const header = document.createElement('span');
     header.className = 'ticket-card-header';
     header.append(key);
-    const provenance =
-        ticket.origin === 'manual' ? 'Created by you' : ticket.origin === 'chat' ? 'From chat' : '';
-    if (provenance) {
-        const origin = document.createElement('span');
-        origin.textContent = provenance;
-        header.append(origin);
-    }
+    const pill = originPill(ticket.origin);
+    if (pill) header.append(pill);
     const label = document.createElement('span');
     label.className = 'ticket-title';
     label.textContent = ticket.title;
@@ -742,6 +748,11 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     clearSprint.disabled = !sprintSelect.value;
     renderSprintMembership();
     ticketHeading.textContent = ticket?.key ?? 'New ticket';
+    const badge = ticket ? originPill(ticket.origin) : null;
+    ticketOriginBadge.replaceChildren(...(badge ? [badge] : []));
+    ticketOriginBadge.hidden = !badge;
+    resetDeleteConfirm();
+    deleteTicketButton.hidden = !ticket;
     dialog.dataset.editing = String(Boolean(ticket));
     toggleDetails.hidden = Boolean(ticket);
     if (ticket) {
@@ -767,7 +778,7 @@ function populateEditor(ticket?: TaskTicket, draft?: TicketDraft) {
     archived.checked = ticket?.archived ?? false;
     archiveLabel.textContent = archived.checked ? 'Restore item' : 'Archive item';
     activity.hidden = !ticket;
-    activity.open = false;
+    activity.open = Boolean(ticket);
     events.replaceChildren(
         ...(ticket?.activity ?? []).map((event) => {
             const entry = document.createElement('li');
@@ -998,6 +1009,40 @@ discardButton.addEventListener('click', () => {
     newButton.disabled = !snapshot;
     newButton.focus();
 });
+let deleteConfirmTimer: number | undefined;
+function resetDeleteConfirm() {
+    window.clearTimeout(deleteConfirmTimer);
+    deleteConfirmTimer = undefined;
+    deleteTicketButton.dataset.confirm = '';
+    deleteTicketButton.textContent = 'Delete item';
+}
+
+deleteTicketButton.addEventListener('click', async () => {
+    if (!editedTicket || cancelButton.disabled) return;
+    if (deleteTicketButton.dataset.confirm !== 'true') {
+        deleteTicketButton.dataset.confirm = 'true';
+        deleteTicketButton.textContent = 'Confirm delete?';
+        deleteConfirmTimer = window.setTimeout(resetDeleteConfirm, 4000);
+        return;
+    }
+    resetDeleteConfirm();
+    showError(ticketError);
+    setTicketBusy(true);
+    try {
+        await request<{ key: string; deleted: boolean }>('DELETE', ticketPath(editedTicket.key), {
+            expected_row_version: editedTicket.row_version,
+        });
+        dialog.close();
+        void refreshBoard();
+    } catch (error) {
+        reloadButton.hidden = !(error instanceof TicketChangedError);
+        showError(ticketError, errorMessage(error, 'Could not delete the ticket.'));
+    } finally {
+        setTicketBusy(false);
+    }
+});
+dialog.addEventListener('close', resetDeleteConfirm);
+
 function setTicketBusy(busy: boolean) {
     cancelButton.disabled = busy;
     inputs.disabled = busy;

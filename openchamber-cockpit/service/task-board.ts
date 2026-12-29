@@ -154,8 +154,10 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         CASE WHEN EXISTS (SELECT 1 FROM ticket_sessions WHERE ticket_id = tickets.id)
             THEN 'available' END AS chat_availability,
         (
-            SELECT 'CPK:' || from_ticket FROM ticket_links
-            WHERE to_ticket = tickets.id AND kind = 'blocks' ORDER BY from_ticket LIMIT 1
+            SELECT 'CPK:' || link.from_ticket FROM ticket_links AS link
+            JOIN ticket_placements AS blocker ON blocker.ticket_id = link.from_ticket
+            WHERE link.to_ticket = tickets.id AND link.kind = 'blocks' AND blocker.deleted_at IS NULL
+            ORDER BY link.from_ticket LIMIT 1
         ) AS blocked_by
     `;
     const readRevision = database.prepare(
@@ -166,24 +168,24 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         SELECT ${cardColumns}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
-        WHERE placement.board = 'task' AND placement.archived_at IS NULL
+        WHERE placement.board = 'task' AND placement.archived_at IS NULL AND placement.deleted_at IS NULL
         ORDER BY placement.lane_id, placement.sort_rank, placement.ticket_id
     `);
     const readArchived = database.prepare(`
         SELECT ${cardColumns}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
-        WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL
+        WHERE placement.board = 'task' AND placement.archived_at IS NOT NULL AND placement.deleted_at IS NULL
         ORDER BY placement.archived_at DESC, placement.ticket_id DESC
     `);
     const readTicket = database.prepare(`
-        SELECT 'CPK:' || tickets.id AS key, tickets.title, placement.lane_id, placement.sort_rank, placement.priority_rank,
+        SELECT 'CPK:' || tickets.id AS key, tickets.title, tickets.origin, placement.lane_id, placement.sort_rank, placement.priority_rank,
             tickets.body_md, tickets.row_version, tickets.detail_revision,
             tickets.resolved_at IS NOT NULL AS resolved,
             placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}, ${publishedComments}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
-        WHERE placement.board = 'task' AND placement.ticket_id = ?
+        WHERE placement.board = 'task' AND placement.deleted_at IS NULL AND placement.ticket_id = ?
     `);
     const readActivity = database.prepare(`
         SELECT id, kind, created_at, changed_fields FROM ticket_events
@@ -204,7 +206,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     `);
     const insertTicket = database.prepare(`
         INSERT INTO tickets (origin, creator, title, body_md)
-        VALUES ('manual', 'human', ?, ?) RETURNING id, row_version
+        VALUES (?, ?, ?, ?) RETURNING id, row_version
     `);
     const insertReportTicket = database.prepare(`
         INSERT INTO tickets (origin, creator, title, body_md, observed_at, trigger_id, finding_key)
@@ -213,6 +215,18 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const insertPlacement = database.prepare(`
         INSERT INTO ticket_placements (ticket_id, board, lane_id, sort_rank, priority_rank)
         VALUES (?, 'task', ?, ?, ?)
+    `);
+    const softDeletePlacement = database.prepare(`
+        UPDATE ticket_placements
+        SET deleted_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+        WHERE ticket_id = ? AND board = 'task' AND deleted_at IS NULL
+    `);
+    const bumpLinkedPeers = database.prepare(`
+        UPDATE tickets SET row_version = row_version + 1
+        WHERE id IN (
+            SELECT CASE WHEN from_ticket = ? THEN to_ticket ELSE from_ticket END
+            FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
+        )
     `);
     const writeEvent = database.prepare(`
         INSERT INTO ticket_events (ticket_id, kind, changed_fields) VALUES (?, ?, ?)
@@ -339,6 +353,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         return {
             ...taskCard(ticket, tags.forTicket(id)),
             ...sharedDetail(id, ticket),
+            origin: ticket.origin as string,
             sprints: sprints.forTicket(id),
         };
     }
@@ -375,7 +390,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 }
                 const { id } = requiredRow(
                     insertReportTicket.get(
-                        actor === 'human' ? 'manual' : 'agent',
+                        actor === 'human' ? 'manual' : 'on_call',
                         actor,
                         title,
                         notes,
@@ -532,6 +547,38 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 };
             });
         },
+        createAgentTicket(
+            input: Record<string, unknown>,
+            caller: string,
+        ): TaskTicket | OnCallReport {
+            const origin = input.origin;
+            if (origin !== 'agent' && origin !== 'on_call') {
+                throw new TaskBoardError('Specify ticket origin as "agent" or "on_call".');
+            }
+            if (origin === 'agent' && coverage.isKnownOnCallSession(caller)) {
+                throw new TaskBoardError(
+                    'On-Call sessions cannot create regular Task Board tickets. Use origin "on_call".',
+                    403,
+                );
+            }
+            if (origin === 'on_call') return this.createReport(input, caller);
+            const { title, body_md = '', priority_rank = null } = input;
+            const name = ticketTitle(title);
+            const notes = ticketNotes(body_md);
+            const priority = priorityRank(priority_rank);
+            return write(() => {
+                const laneId = 'backlog';
+                const rank = requiredRow(nextLaneRank.get(laneId)).rank as number;
+                const row = requiredRow(insertTicket.get('agent', caller, name, notes));
+                const id = row.id as number;
+                insertPlacement.run(id, laneId, rank, priority);
+                if (input.tags !== undefined) tags.replace(id, input.tags);
+                if (input.sources !== undefined) sources.replace(id, input.sources);
+                insertEvent(id, 'created', []);
+                bumpRevision.run();
+                return detail(id);
+            });
+        },
         createTicket(input: Record<string, unknown>): CreatedTicket {
             const { title, body_md = '', sprint_id, priority_rank = null } = input;
             const name = ticketTitle(title);
@@ -540,7 +587,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             return write(() => {
                 const laneId = 'backlog';
                 const rank = requiredRow(nextLaneRank.get(laneId)).rank as number;
-                const row = requiredRow(insertTicket.get(name, notes));
+                const row = requiredRow(insertTicket.get('manual', 'human', name, notes));
                 const id = row.id as number;
                 insertPlacement.run(id, laneId, rank, priority);
                 if (sprint_id !== undefined && sprint_id !== null) sprints.assign(id, sprint_id);
@@ -549,6 +596,26 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 insertEvent(id, 'created', []);
                 bumpRevision.run();
                 return { key: `CPK:${id}`, row_version: row.row_version as number };
+            });
+        },
+        deleteTicket(key: string, expectedRowVersion: unknown) {
+            const id = ticketId(key);
+            return write(() => {
+                const previous = requireTask(id);
+                if (!Number.isSafeInteger(expectedRowVersion)) {
+                    throw new TaskBoardError('A ticket revision is required.');
+                }
+                if (expectedRowVersion !== previous.row_version) {
+                    throw new TaskBoardError(
+                        'This ticket changed since it was opened. Check the latest version.',
+                        409,
+                    );
+                }
+                softDeletePlacement.run(id);
+                bumpLinkedPeers.run(id, id, id);
+                insertEvent(id, 'edited', ['deleted']);
+                bumpRevision.run();
+                return { key: `CPK:${id}`, deleted: true };
             });
         },
         getTicket(key: string): TaskTicket {
@@ -599,7 +666,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
             key: string,
             author: string,
             input: Record<string, unknown>,
-            board: CommentBoard = 'task',
+            board?: CommentBoard,
         ) {
             const id = ticketId(key);
             return write(() => {
@@ -609,9 +676,11 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                         409,
                     );
                 }
-                const prior = commentTicket(id, board);
+                const targetBoard: CommentBoard =
+                    board ?? (readTicket.get(id) ? 'task' : 'on_call');
+                const prior = commentTicket(id, targetBoard);
                 const result = comments.draft(id, author, input);
-                if (result.changed) noteCommentChange(id, prior, board);
+                if (result.changed) noteCommentChange(id, prior, targetBoard);
                 return result.comment;
             });
         },

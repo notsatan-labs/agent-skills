@@ -206,6 +206,13 @@ export function createBoardServer(
                         directory ? reportingFile(directory) : undefined,
                     ),
                 );
+            } else if (request.method === 'POST' && path === '/agent/tickets') {
+                const caller = reportingSession(request);
+                respond(
+                    response,
+                    201,
+                    publishedTicket(board.createAgentTicket(await readTicket(request), caller)),
+                );
             } else if (request.method === 'POST' && path === '/agent/reports') {
                 const caller = reportingSession(request);
                 respond(
@@ -226,7 +233,6 @@ export function createBoardServer(
                     decodeURIComponent(agentComments[1]),
                     caller,
                     await readTicket(request),
-                    'on_call',
                 );
                 respond(response, 200, {
                     comment_id: comment.id,
@@ -347,6 +353,13 @@ export function createBoardServer(
                     response,
                     200,
                     board.updateTicket(decodeURIComponent(ticket[1]), await readTicket(request)),
+                );
+            } else if (request.method === 'DELETE' && ticket) {
+                const { expected_row_version } = await readTicket(request);
+                respond(
+                    response,
+                    200,
+                    board.deleteTicket(decodeURIComponent(ticket[1]), expected_row_version),
                 );
             } else if (request.method === 'PATCH' && lane) {
                 const { name } = await readTicket(request);

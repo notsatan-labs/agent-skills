@@ -33,7 +33,7 @@ export function prepareTagStore(database: DatabaseSync) {
         FROM ticket_tags AS link
         JOIN tags ON tags.id = link.tag_id
         JOIN ticket_placements AS placement ON placement.ticket_id = link.ticket_id
-        WHERE placement.board = 'task'
+        WHERE placement.board = 'task' AND placement.deleted_at IS NULL
         ORDER BY tags.normalized_name, tags.id
     `);
     const readLabel = database.prepare('SELECT id FROM tags WHERE normalized_name = ?');

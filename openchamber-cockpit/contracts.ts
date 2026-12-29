@@ -124,6 +124,7 @@ export interface TicketActivity {
 }
 
 export interface TaskTicket extends TaskCard, TicketComments {
+    origin: string;
     body_md: string;
     row_version: number;
     archived: boolean;
@@ -145,6 +146,7 @@ export type ReportStatus = 'fyi' | 'action_required';
 export interface OnCallCard {
     key: string;
     title: string;
+    origin: string;
     bucket: ReportBucket;
     report_status: ReportStatus;
     priority_rank: PriorityRank | null;

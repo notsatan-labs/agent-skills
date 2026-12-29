@@ -28,12 +28,18 @@ export function prepareTicketLinks(database: DatabaseSync) {
         FROM ticket_links AS link
         JOIN tickets AS peer ON peer.id = CASE
             WHEN link.from_ticket = ? THEN link.to_ticket ELSE link.from_ticket END
-        WHERE link.from_ticket = ? OR link.to_ticket = ?
+        JOIN ticket_placements AS peer_place ON peer_place.ticket_id = peer.id
+        WHERE (link.from_ticket = ? OR link.to_ticket = ?) AND peer_place.deleted_at IS NULL
         ORDER BY peer.id, link.kind, link.from_ticket
     `);
-    const findTicket = database.prepare('SELECT id FROM tickets WHERE id = ?');
+    const findTicket = database.prepare(`
+        SELECT ticket_id AS id FROM ticket_placements WHERE ticket_id = ? AND deleted_at IS NULL
+    `);
     const countLinks = database.prepare(`
-        SELECT count(*) AS total FROM ticket_links WHERE from_ticket = ? OR to_ticket = ?
+        SELECT count(*) AS total FROM ticket_links AS link
+        JOIN ticket_placements AS peer ON peer.ticket_id = CASE
+            WHEN link.from_ticket = ? THEN link.to_ticket ELSE link.from_ticket END
+        WHERE (link.from_ticket = ? OR link.to_ticket = ?) AND peer.deleted_at IS NULL
     `);
     const insert = database.prepare(`
         INSERT INTO ticket_links(from_ticket, to_ticket, kind) VALUES (?, ?, ?)
@@ -102,7 +108,7 @@ export function prepareTicketLinks(database: DatabaseSync) {
             for (const link of next.values()) {
                 insert.run(link.from_ticket, link.to_ticket, link.kind);
                 const other = otherEnd(link, id);
-                if ((countLinks.get(other, other)?.total as number) > MAX_TICKET_LINKS) {
+                if ((countLinks.get(other, other, other)?.total as number) > MAX_TICKET_LINKS) {
                     throw new TaskBoardError(
                         `CPK:${other} already has ${MAX_TICKET_LINKS} relationships.`,
                     );

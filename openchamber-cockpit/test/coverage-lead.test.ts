@@ -120,6 +120,7 @@ test('Lead registration stops Spawner, schedules wind-down, handles next-shift h
         /SHIFT_ENDED/,
     );
     const finalReport = await runTool('cpk_create_ticket', 'ses_worker-1', {
+        origin: 'on_call',
         title: 'Final finding',
         body_md: 'Saved during wind-down.',
         report_status: 'fyi',
@@ -133,6 +134,7 @@ test('Lead registration stops Spawner, schedules wind-down, handles next-shift h
     await assert.rejects(runTool('cpk_complete_wind_down', 'ses_lead-1'), /SHIFT_ENDED/);
     await assert.rejects(
         runTool('cpk_create_ticket', 'ses_worker-1', {
+            origin: 'on_call',
             title: 'Too late',
             body_md: 'After completion.',
             report_status: 'fyi',
@@ -141,6 +143,7 @@ test('Lead registration stops Spawner, schedules wind-down, handles next-shift h
     );
     await assert.rejects(
         runTool('cpk_create_ticket', 'ses_lead-1', {
+            origin: 'on_call',
             title: 'Too late lead',
             body_md: 'After completion.',
             report_status: 'fyi',

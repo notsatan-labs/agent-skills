@@ -742,5 +742,8 @@ export function prepareCoverageStore(
             const row = callerCompletedShift.get({ caller });
             return row?.has_completed === 1 && row?.has_open === 0;
         },
+        isKnownOnCallSession(sessionId: string): boolean {
+            return Boolean(otherLeadShift.get(sessionId, sessionId));
+        },
     };
 }

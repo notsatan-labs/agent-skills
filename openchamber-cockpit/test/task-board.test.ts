@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openTaskBoard } from '../service/task-board.ts';
-import { defer, tempCockpit } from './helpers.ts';
+import { defer, startBoardHttp, tempCockpit } from './helpers.ts';
 
 test('a Task ticket and its creation event survive reopening the database', (t) => {
     const { dbPath } = tempCockpit(t, 'task-board-');
@@ -204,4 +204,64 @@ test('linked work normalizes known URLs and rejects unsafe URLs atomically', (t)
         );
     }
     assert.equal(board.getTicket(key).title, 'Review rollout');
+});
+
+test('soft-deleting a ticket retains the SQLite row while hiding it from board, links, blockers, and tags', async (t) => {
+    const { dbPath } = tempCockpit(t, 'task-delete-');
+    const board = openTaskBoard(dbPath);
+    defer(t, () => board.close());
+    const { origin } = await startBoardHttp(t, board);
+    const blocker = board.createTicket({ title: 'Blocker', tags: ['OnlyOnBlocker'] });
+    const target = board.createTicket({ title: 'Dependent' });
+    board.updateTicket(target.key, {
+        expected_row_version: target.row_version,
+        links: [{ kind: 'blocked_by', key: blocker.key }],
+    });
+    const revBefore = board.snapshot().revision;
+    assert.equal(
+        board.snapshot().tickets.find((c) => c.key === target.key)?.blocked_by,
+        blocker.key,
+    );
+    assert.equal(board.snapshot().tags.length, 1);
+
+    const latestBlocker = board.getTicket(blocker.key);
+    assert.equal(
+        (
+            await fetch(`${origin}/tickets/${blocker.key}`, {
+                method: 'DELETE',
+                headers: {
+                    authorization: 'Bearer dashboard-fixture',
+                    'content-type': 'application/json',
+                },
+                body: JSON.stringify({ expected_row_version: blocker.row_version }),
+            })
+        ).status,
+        409,
+    );
+    const delRes = await fetch(`${origin}/tickets/${blocker.key}`, {
+        method: 'DELETE',
+        headers: {
+            authorization: 'Bearer dashboard-fixture',
+            'content-type': 'application/json',
+        },
+        body: JSON.stringify({ expected_row_version: latestBlocker.row_version }),
+    });
+    assert.equal(delRes.status, 200);
+    assert.deepEqual(await delRes.json(), { key: blocker.key, deleted: true });
+    assert.throws(() => board.getTicket(blocker.key), { status: 404 });
+    const snap = board.snapshot();
+    assert.ok(snap.revision > revBefore);
+    assert.deepEqual(
+        snap.tickets.map((c) => c.key),
+        [target.key],
+    );
+    assert.deepEqual(snap.archived, []);
+    assert.deepEqual(snap.tags, []);
+    assert.equal(snap.tickets[0].blocked_by, null);
+    assert.deepEqual(board.getTicket(target.key).links, []);
+    // Row is retained in SQLite with deleted_at set
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    defer(t, () => db.close());
+    const row = db.prepare('SELECT deleted_at FROM ticket_placements WHERE ticket_id = 1').get();
+    assert.equal(typeof row?.deleted_at, 'number');
 });
