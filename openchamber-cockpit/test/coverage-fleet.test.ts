@@ -4,7 +4,7 @@ import { reportTools } from '../agent/tools.ts';
 import type { FleetSnapshot } from '../contracts.ts';
 import { publishReportingAddress, reportingFile } from '../service/reporting-address.ts';
 import { openTaskBoard } from '../service/task-board.ts';
-import { seedConfirmedCoverage, startBoardHttp, tempCockpit } from './helpers.ts';
+import { seedConfirmedCoverage, startBoardHttp, startFakeDesktop, tempCockpit } from './helpers.ts';
 
 function fleetFixture(t: TestContext) {
     let clock = Date.parse('2027-01-01T08:00Z');
@@ -260,4 +260,100 @@ test('worker schedule_id is stored in SQLite, scoped in cpk_get_workers, omitted
     board.completeWindDown('ses_lead-one');
     await assert.rejects(act('cpk_get_workers', 'ses_lead-one'), /SHIFT_ENDED/);
     await assert.rejects(act('cpk_get_workers', 'ses_worker-2'), /SHIFT_ENDED/);
+});
+
+test('cpk_remove_worker_card immediately deletes worker schedules, force-stops chat, and blocks all writes', async (t) => {
+    const { board } = fleetFixture(t);
+    const { root, directory } = tempCockpit(t, 'coverage-remove-stop-');
+    const token = 'd'.repeat(64);
+    const stopped: string[] = [];
+    const deletedSchedules: string[] = [];
+    await startFakeDesktop(t, root, async (req, res) => {
+        let text = '';
+        for await (const chunk of req) text += chunk;
+        const payload = JSON.parse(text);
+        if (payload.action === 'schedule.list') {
+            res.end(
+                JSON.stringify({
+                    tasks: [
+                        {
+                            id: 'sched-worker-enabled',
+                            enabled: true,
+                            targetSessionId: 'ses_worker-kill',
+                        },
+                        {
+                            id: 'sched-worker-disabled',
+                            enabled: false,
+                            targetSessionId: 'ses_worker-kill',
+                        },
+                        {
+                            id: 'sched-unrelated',
+                            enabled: true,
+                            targetSessionId: 'ses_someone-else',
+                        },
+                    ],
+                }),
+            );
+        } else if (payload.action === 'schedule.delete') {
+            deletedSchedules.push(payload.input.taskId);
+            res.end(JSON.stringify({ deleted: true, tasks: [] }));
+        }
+    });
+    const { port } = await startBoardHttp(t, board, {
+        directory,
+        reportingToken: token,
+        sessionControl: {
+            async stop(sessionId) {
+                stopped.push(sessionId);
+            },
+        },
+    });
+    const file = reportingFile(directory);
+    publishReportingAddress(file, port, token);
+    const tools = reportTools(file);
+    const act = async (name: string, sessionID: string, input: Record<string, unknown> = {}) => {
+        const tool = tools.find((entry) => entry.name === name);
+        assert.ok(tool);
+        return JSON.parse(
+            (await tool.execute(input, { sessionID, signal: AbortSignal.timeout(5000) })).content,
+        );
+    };
+
+    await act('cpk_reset_cards', 'ses_lead-one');
+    // Lead cannot register its own chat as a worker
+    await assert.rejects(
+        act('cpk_register_worker', 'ses_lead-one', {
+            worker_session_id: 'ses_lead-one',
+            title: 'Self',
+        }),
+        /Lead chat cannot register itself/,
+    );
+    const { worker_id } = await act('cpk_register_worker', 'ses_lead-one', {
+        worker_session_id: 'ses_worker-kill',
+        title: 'Runaway worker',
+        schedule_id: 'sched-unrelated',
+    });
+
+    const removed = await act('cpk_remove_worker_card', 'ses_lead-one', { worker_id });
+    assert.deepEqual(removed, { worker_id, stopped: true });
+    assert.deepEqual(stopped, ['ses_worker-kill']);
+    // Deletes enabled + disabled schedules owned by the worker, NEVER an unrelated schedule
+    assert.deepEqual(deletedSchedules.sort(), ['sched-worker-disabled', 'sched-worker-enabled']);
+
+    // Worker disappears from dashboard and cpk_get_workers, and is blocked from reports + cards
+    assert.equal(board.fleetSnapshot().workers.length, 0);
+    assert.equal((await act('cpk_get_workers', 'ses_lead-one')).workers.length, 0);
+    await assert.rejects(
+        act('cpk_update_card', 'ses_worker-kill', { worker_id, summary: 'Still here' }),
+        /cannot reopen/,
+    );
+    await assert.rejects(
+        act('cpk_create_ticket', 'ses_worker-kill', {
+            origin: 'on_call',
+            title: 'Zombie finding',
+            body_md: 'Should be blocked.',
+            report_status: 'fyi',
+        }),
+        /SHIFT_ENDED/,
+    );
 });

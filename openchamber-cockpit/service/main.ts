@@ -12,6 +12,7 @@ import {
     editCoverage,
     endCoverageShift,
     registerLead,
+    removeWorkerAndStop,
     type SessionControl,
     sweepDueForceStops,
     WIND_DOWN_GRACE_MS,
@@ -202,6 +203,14 @@ export function createBoardServer(
                           ? Number(rawShift)
                           : rawShift;
                 respond(response, 200, board.listFleetWorkers(caller, shiftId));
+            } else if (request.method === 'POST' && path === '/agent/fleet/remove-worker') {
+                const caller = reportingSession(request);
+                const { worker_id } = await readTicket(request);
+                respond(
+                    response,
+                    200,
+                    await removeWorkerAndStop(board, directory, sessionControl, caller, worker_id),
+                );
             } else if (request.method === 'POST' && path.startsWith('/agent/fleet/')) {
                 const caller = reportingSession(request);
                 const input = await readTicket(request);

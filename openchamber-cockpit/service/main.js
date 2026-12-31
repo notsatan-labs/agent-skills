@@ -444,7 +444,7 @@ async function disableSessionSchedules(directory, projectId, sessionIds) {
     const listing = await desktopControl(directory, "schedule.list", { projectId });
     if (!Array.isArray(listing.tasks)) return;
     for (const entry of listing.tasks.map(record)) {
-      if (entry && entry.enabled === true && typeof entry.id === "string" && typeof entry.targetSessionId === "string" && sessionIds.has(entry.targetSessionId)) {
+      if (entry && typeof entry.id === "string" && typeof entry.targetSessionId === "string" && sessionIds.has(entry.targetSessionId)) {
         await deleteCoverageLauncher(directory, projectId, entry.id).catch(() => {
         });
       }
@@ -674,13 +674,13 @@ function prepareCoverageStore(db, write, now) {
             SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NOT NULL
             UNION ALL
             SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
-            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NOT NULL
+            WHERE f.worker_session_id = $caller AND (s.wind_down_completed_at IS NOT NULL OR f.hidden_at IS NOT NULL)
         ) AS has_completed,
         EXISTS (
             SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NULL
             UNION ALL
             SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
-            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NULL
+            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NULL AND f.hidden_at IS NULL
         ) AS has_open
     `);
   function getCoverage(id) {
@@ -1097,14 +1097,19 @@ function prepareCoverageFleet(db, write, now) {
     "INSERT INTO fleet_runs (shift_id, worker_session_id, title, schedule_id) VALUES (?, ?, ?, ?) RETURNING id"
   );
   const getWorker = db.prepare(`
-        SELECT worker.*, shift.lead_session_id FROM fleet_runs AS worker
-        JOIN coverage_shifts AS shift ON shift.id = worker.shift_id WHERE worker.id = ?
+        SELECT worker.*, shift.lead_session_id, window.project_id
+        FROM fleet_runs AS worker
+        JOIN coverage_shifts AS shift ON shift.id = worker.shift_id
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE worker.id = ?
     `);
   const update = db.prepare(
     "UPDATE fleet_runs SET title = ?, summary = ?, status = ?, schedule_id = ?, reported_at = ? WHERE id = ?"
   );
   const updateScheduleId = db.prepare("UPDATE fleet_runs SET schedule_id = ? WHERE id = ?");
-  const hide = db.prepare("UPDATE fleet_runs SET hidden_at = ? WHERE id = ?");
+  const hide = db.prepare(
+    "UPDATE fleet_runs SET hidden_at = ?, status = 'finished', schedule_id = NULL WHERE id = ?"
+  );
   const bump = db.prepare(
     "UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?"
   );
@@ -1251,6 +1256,8 @@ function prepareCoverageFleet(db, write, now) {
     },
     registerFleetWorker(caller, session, name, shiftId, scheduleId) {
       if (!isSessionId(session)) throw new TaskBoardError("A known worker chat is required.");
+      if (session === caller)
+        throw new TaskBoardError("The Lead chat cannot register itself as a worker.");
       const title = workerText(name, 1, 120);
       const schedule = scheduleId === void 0 ? void 0 : scheduleIdValue(scheduleId, false);
       return write(() => {
@@ -1325,7 +1332,12 @@ function prepareCoverageFleet(db, write, now) {
           hide.run(now(), id);
           bump.run(saved.shift_id);
         }
-        return id;
+        return {
+          worker_id: id,
+          worker_session_id: saved.worker_session_id,
+          schedule_id: saved.schedule_id,
+          project_id: saved.project_id
+        };
       });
     },
     registerFleetAutomation(caller, worker, automation, label) {
@@ -1434,7 +1446,7 @@ function applyFleetAction(fleet, action, caller, input, reportingFilePath) {
         })
       };
     case "remove-worker":
-      return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
+      return { worker_id: fleet.removeFleetWorker(caller, worker_id).worker_id };
     case "register-automation": {
       const registered = fleet.registerFleetAutomation(
         caller,
@@ -1992,6 +2004,20 @@ async function completeLeadWindDown(board, directory, caller) {
     completed_at: completed.completed_at,
     message: "Wind-down recorded. End your turn now."
   };
+}
+async function removeWorkerAndStop(board, directory, sessionControl, caller, workerId) {
+  const removed = board.removeFleetWorker(caller, workerId);
+  const [stopped] = await Promise.all([
+    sessionControl ? sessionControl.stop(removed.worker_session_id).then(
+      (result) => !(result && typeof result === "object" && "stopped" in result && result.stopped === false)
+    ).catch(() => false) : Promise.resolve(false),
+    directory ? disableSessionSchedules(
+      directory,
+      removed.project_id,
+      /* @__PURE__ */ new Set([removed.worker_session_id])
+    ) : Promise.resolve()
+  ]);
+  return { worker_id: removed.worker_id, stopped };
 }
 async function sweepDueForceStops(board, directory, sessionControl, now = Date.now(), graceMs = WIND_DOWN_GRACE_MS, settleMs = COMPLETE_SETTLE_MS) {
   const pending = board.pendingForceStops(graceMs, settleMs);
@@ -3561,6 +3587,14 @@ function createBoardServer(board, token, directory, reportingToken, {
         const rawShift = url.searchParams.get("shift_id");
         const shiftId = rawShift === null ? void 0 : /^\d+$/.test(rawShift) ? Number(rawShift) : rawShift;
         respond(response, 200, board.listFleetWorkers(caller, shiftId));
+      } else if (request.method === "POST" && path === "/agent/fleet/remove-worker") {
+        const caller = reportingSession(request);
+        const { worker_id } = await readTicket(request);
+        respond(
+          response,
+          200,
+          await removeWorkerAndStop(board, directory, sessionControl, caller, worker_id)
+        );
       } else if (request.method === "POST" && path.startsWith("/agent/fleet/")) {
         const caller = reportingSession(request);
         const input = await readTicket(request);

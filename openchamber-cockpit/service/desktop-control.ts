@@ -302,7 +302,6 @@ export async function disableSessionSchedules(
         for (const entry of listing.tasks.map(record)) {
             if (
                 entry &&
-                entry.enabled === true &&
                 typeof entry.id === 'string' &&
                 typeof entry.targetSessionId === 'string' &&
                 sessionIds.has(entry.targetSessionId)

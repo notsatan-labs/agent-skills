@@ -304,13 +304,13 @@ export function prepareCoverageStore(
             SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NOT NULL
             UNION ALL
             SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
-            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NOT NULL
+            WHERE f.worker_session_id = $caller AND (s.wind_down_completed_at IS NOT NULL OR f.hidden_at IS NOT NULL)
         ) AS has_completed,
         EXISTS (
             SELECT 1 FROM coverage_shifts WHERE lead_session_id = $caller AND wind_down_completed_at IS NULL
             UNION ALL
             SELECT 1 FROM fleet_runs AS f JOIN coverage_shifts AS s ON s.id = f.shift_id
-            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NULL
+            WHERE f.worker_session_id = $caller AND s.wind_down_completed_at IS NULL AND f.hidden_at IS NULL
         ) AS has_open
     `);
 

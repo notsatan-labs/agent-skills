@@ -7,6 +7,7 @@ import { isSessionId, TaskBoardError } from './task-board-error.ts';
 interface WorkerRecord extends Omit<WorkerCard, 'automations'> {
     shift_id: number;
     lead_session_id: string;
+    project_id: string;
     schedule_id: string | null;
     hidden_at: number | null;
 }
@@ -114,14 +115,19 @@ export function prepareCoverageFleet(
         'INSERT INTO fleet_runs (shift_id, worker_session_id, title, schedule_id) VALUES (?, ?, ?, ?) RETURNING id',
     );
     const getWorker = db.prepare(`
-        SELECT worker.*, shift.lead_session_id FROM fleet_runs AS worker
-        JOIN coverage_shifts AS shift ON shift.id = worker.shift_id WHERE worker.id = ?
+        SELECT worker.*, shift.lead_session_id, window.project_id
+        FROM fleet_runs AS worker
+        JOIN coverage_shifts AS shift ON shift.id = worker.shift_id
+        JOIN coverage_windows AS window ON window.id = shift.window_id
+        WHERE worker.id = ?
     `);
     const update = db.prepare(
         'UPDATE fleet_runs SET title = ?, summary = ?, status = ?, schedule_id = ?, reported_at = ? WHERE id = ?',
     );
     const updateScheduleId = db.prepare('UPDATE fleet_runs SET schedule_id = ? WHERE id = ?');
-    const hide = db.prepare('UPDATE fleet_runs SET hidden_at = ? WHERE id = ?');
+    const hide = db.prepare(
+        "UPDATE fleet_runs SET hidden_at = ?, status = 'finished', schedule_id = NULL WHERE id = ?",
+    );
     const bump = db.prepare(
         'UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?',
     );
@@ -306,6 +312,8 @@ export function prepareCoverageFleet(
             scheduleId?: unknown,
         ) {
             if (!isSessionId(session)) throw new TaskBoardError('A known worker chat is required.');
+            if (session === caller)
+                throw new TaskBoardError('The Lead chat cannot register itself as a worker.');
             const title = workerText(name, 1, 120);
             const schedule =
                 scheduleId === undefined ? undefined : scheduleIdValue(scheduleId, false);
@@ -398,7 +406,12 @@ export function prepareCoverageFleet(
                     hide.run(now(), id);
                     bump.run(saved.shift_id);
                 }
-                return id;
+                return {
+                    worker_id: id,
+                    worker_session_id: saved.worker_session_id,
+                    schedule_id: saved.schedule_id,
+                    project_id: saved.project_id,
+                };
             });
         },
         registerFleetAutomation(
@@ -532,7 +545,7 @@ export function applyFleetAction(
                 }),
             };
         case 'remove-worker':
-            return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
+            return { worker_id: fleet.removeFleetWorker(caller, worker_id).worker_id };
         case 'register-automation': {
             const registered = fleet.registerFleetAutomation(
                 caller,

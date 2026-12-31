@@ -353,6 +353,40 @@ export async function completeLeadWindDown(board: Board, directory: string, call
     };
 }
 
+export async function removeWorkerAndStop(
+    board: Board,
+    directory: string | undefined,
+    sessionControl: SessionControl | undefined,
+    caller: string,
+    workerId: unknown,
+) {
+    const removed = board.removeFleetWorker(caller, workerId);
+    const [stopped] = await Promise.all([
+        sessionControl
+            ? sessionControl
+                  .stop(removed.worker_session_id)
+                  .then(
+                      (result) =>
+                          !(
+                              result &&
+                              typeof result === 'object' &&
+                              'stopped' in result &&
+                              result.stopped === false
+                          ),
+                  )
+                  .catch(() => false)
+            : Promise.resolve(false),
+        directory
+            ? disableSessionSchedules(
+                  directory,
+                  removed.project_id,
+                  new Set([removed.worker_session_id]),
+              )
+            : Promise.resolve(),
+    ]);
+    return { worker_id: removed.worker_id, stopped };
+}
+
 export async function sweepDueForceStops(
     board: Board,
     directory: string,

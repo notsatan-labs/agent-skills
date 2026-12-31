@@ -227,7 +227,7 @@ function reportTools(endpoint) {
     ),
     post(
       "cpk_remove_worker_card",
-      "Hide this worker card without stopping its chat.",
+      "Remove this worker card, delete its schedules, and immediately force-stop its chat.",
       "/agent/fleet/remove-worker",
       { worker_id: ID },
       ["worker_id"]
