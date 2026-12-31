@@ -254,7 +254,6 @@ function renderCard(ticket: BoardCard, sprint: Sprint | undefined): HTMLElement 
     };
     if (ticket.chat_availability) appendMetadata(chatLabels[ticket.chat_availability]);
     else if (!ticket.blocked_by) appendMetadata('No chat');
-    if (ticket.approval_needed) appendMetadata('Approval needed', 'ticket-approval');
     if (ticket.resolved) appendMetadata('Resolved');
     button.append(header, title, metadata);
 

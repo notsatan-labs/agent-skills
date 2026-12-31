@@ -1,13 +1,17 @@
 import type { TicketComment, TicketComments } from '../contracts.ts';
-import { errorMessage, getElement, showError } from './dom.ts';
+import { errorMessage, getElement, h, showError } from './dom.ts';
 
-type CommentDraft =
-    | { action: 'edit'; comment_id: number; expected_body_md: string | null }
-    | { action: 'rewrite'; comment_id: number; pending_token: string };
+type CommentEditDraft = { action: 'edit'; comment_id: number; expected_body_md: string };
 
 const commentTime = new Intl.DateTimeFormat(undefined, {
     hour: '2-digit',
     minute: '2-digit',
+    hourCycle: 'h23',
+});
+const commentUpdatedTime = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
     hourCycle: 'h23',
 });
 const earlierCommentTime = new Intl.DateTimeFormat(undefined, {
@@ -18,16 +22,35 @@ const earlierCommentTime = new Intl.DateTimeFormat(undefined, {
     minute: '2-digit',
     hourCycle: 'h23',
 });
+const earlierUpdatedTime = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+});
 
 function commentTimestamp(timestamp: number) {
     const date = new Date(timestamp);
-    const time = document.createElement('time');
-    time.dateTime = date.toISOString();
-    time.title = date.toLocaleString();
-    const format =
-        date.toDateString() === new Date().toDateString() ? commentTime : earlierCommentTime;
-    time.textContent = format.format(date);
-    return time;
+    const sameDay = date.toDateString() === new Date().toDateString();
+    return h(
+        'time',
+        { attrs: { datetime: date.toISOString(), title: date.toLocaleString() } },
+        (sameDay ? commentTime : earlierCommentTime).format(date),
+    );
+}
+
+function updatedBadge(timestamp: number) {
+    const date = new Date(timestamp);
+    const sameDay = date.toDateString() === new Date().toDateString();
+    const formatted = (sameDay ? commentUpdatedTime : earlierUpdatedTime).format(date);
+    return h(
+        'span',
+        { className: 'comment-updated', attrs: { title: `Updated at ${formatted}` } },
+        'updated',
+    );
 }
 
 export function connectCommentEditor(
@@ -46,10 +69,9 @@ export function connectCommentEditor(
     const cancel = getElement(`${prefix}cancel-comment`, HTMLButtonElement);
     const refresh = getElement(`${prefix}refresh-comments`, HTMLButtonElement);
     const error = getElement(`${prefix}comment-error`, HTMLElement);
-    const jump = getElement(`${prefix}jump-to-approval`, HTMLButtonElement);
     let key: string | undefined;
     let generation = 0;
-    let draft: CommentDraft | undefined;
+    let draft: CommentEditDraft | undefined;
 
     function setBusy(busy: boolean) {
         section.disabled = busy;
@@ -66,7 +88,7 @@ export function connectCommentEditor(
         cancel.hidden = true;
     }
 
-    function editComposer(action: CommentDraft, text: string, title: string, submit: string) {
+    function editComposer(action: CommentEditDraft, text: string) {
         if (body.value.trim()) {
             showError(error, 'Post or clear the current comment draft before editing another.');
             return;
@@ -74,118 +96,59 @@ export function connectCommentEditor(
         draft = action;
         body.value = text;
         body.rows = 3;
-        label.textContent = title;
+        label.textContent = 'Edit comment';
         label.classList.remove('visually-hidden');
-        save.textContent = submit;
+        save.textContent = 'Save comment';
         cancel.hidden = false;
         showError(error);
         body.focus();
     }
 
-    function button(text: string, action: () => void) {
-        const control = document.createElement('button');
-        control.type = 'button';
-        control.textContent = text;
-        control.addEventListener('click', action);
-        return control;
-    }
-
     function preserveStaleDraft(comments: TicketComment[]) {
         if (!draft) return;
         const current = comments.find(({ id }) => id === draft?.comment_id);
-        const stillCurrent =
-            draft.action === 'edit'
-                ? current?.body_md === draft.expected_body_md
-                : current?.pending_token === draft.pending_token;
-        if (stillCurrent) return;
+        if (current?.body_md === draft.expected_body_md) return;
         draft = undefined;
         label.textContent = 'Comment';
         save.textContent = 'Post comment';
-        showError(
-            error,
-            'The original comment or draft changed. Your text is kept as a separate comment.',
-        );
+        showError(error, 'The original comment changed. Your text is kept as a separate comment.');
     }
 
     function render(comments: TicketComment[]) {
-        const pendingComments: HTMLElement[] = [];
-        const postedComments: HTMLElement[] = [];
-        for (const comment of comments) {
-            const article = document.createElement('article');
-            article.className = 'ticket-comment';
-            const metadata = document.createElement('p');
-            metadata.className = 'comment-meta';
-            const author = document.createElement('strong');
-            author.textContent =
-                comment.author === 'human' ? 'You' : `Agent (${comment.author.slice(0, 14)})`;
-            author.title = comment.author;
-            metadata.append(author, ' · ', commentTimestamp(comment.created_at));
-            if (comment.approved_by) metadata.append(' · comment approved by you');
-            if (comment.updated_at !== null)
-                metadata.append(' · edited ', commentTimestamp(comment.updated_at));
-            if (comment.body_md !== null) {
-                const posted = document.createElement('p');
-                posted.className = 'comment-text';
-                posted.textContent = comment.body_md;
-                article.append(metadata, posted);
-                if (comment.author === 'human') {
-                    article.append(
-                        button('Edit comment', () => {
-                            editComposer(
-                                {
-                                    action: 'edit',
-                                    comment_id: comment.id,
-                                    expected_body_md: comment.body_md,
-                                },
-                                posted.textContent ?? '',
-                                'Edit comment',
-                                'Save comment',
-                            );
-                        }),
+        list.replaceChildren(
+            ...comments.map((comment) => {
+                const author = h(
+                    'strong',
+                    { attrs: { title: comment.author } },
+                    comment.author === 'human' ? 'You' : `Agent (${comment.author.slice(0, 14)})`,
+                );
+                const metadata = h(
+                    'p',
+                    { className: 'comment-meta' },
+                    author,
+                    ' · ',
+                    commentTimestamp(comment.created_at),
+                    comment.updated_at !== comment.created_at && ' · ',
+                    comment.updated_at !== comment.created_at && updatedBadge(comment.updated_at),
+                );
+                const posted = h('p', { className: 'comment-text' }, comment.body_md);
+                const editButton =
+                    comment.author === 'human'
+                        ? h('button', { attrs: { type: 'button' } }, 'Edit comment')
+                        : null;
+                editButton?.addEventListener('click', () => {
+                    editComposer(
+                        {
+                            action: 'edit',
+                            comment_id: comment.id,
+                            expected_body_md: comment.body_md,
+                        },
+                        comment.body_md,
                     );
-                }
-                postedComments.push(article);
-            }
-            if (comment.pending_token && comment.pending_body_md !== null) {
-                const pending = document.createElement('section');
-                pending.className = 'pending-comment';
-                const heading = document.createElement('h4');
-                heading.textContent = `Pending agent ${comment.body_md === null ? 'comment' : 'edit'} · ${key}`;
-                const pendingMeta = document.createElement('p');
-                pendingMeta.className = 'comment-meta';
-                pendingMeta.append(author.cloneNode(true), ' · ');
-                if (comment.body_md === null)
-                    pendingMeta.append(commentTimestamp(comment.created_at), ' · ');
-                pendingMeta.append('not posted');
-                const text = document.createElement('p');
-                text.className = 'comment-text';
-                text.textContent = comment.pending_body_md;
-                const controls = document.createElement('div');
-                controls.className = 'actions';
-                const target = { comment_id: comment.id, pending_token: comment.pending_token };
-                const approve = button(
-                    'Approve',
-                    () => void submit({ ...target, action: 'approve' }),
-                );
-                approve.className = 'primary';
-                controls.append(
-                    button('Edit draft', () => {
-                        editComposer(
-                            { ...target, action: 'rewrite' },
-                            text.textContent ?? '',
-                            'Rewrite as your comment',
-                            'Post your comment',
-                        );
-                    }),
-                    button('Decline', () => void submit({ ...target, action: 'decline' })),
-                    approve,
-                );
-                pending.append(heading, pendingMeta, text, controls);
-                pendingComments.push(pending);
-            }
-        }
-        jump.hidden = pendingComments.length === 0;
-        list.replaceChildren(...pendingComments, ...postedComments);
+                });
+                return h('article', { className: 'ticket-comment' }, metadata, posted, editButton);
+            }),
+        );
     }
 
     async function submit(input?: Record<string, unknown>, clearComposer = false) {
@@ -225,9 +188,6 @@ export function connectCommentEditor(
     });
     cancel.addEventListener('click', resetComposer);
     refresh.addEventListener('click', () => void submit());
-    jump.addEventListener('click', () =>
-        list.querySelector<HTMLButtonElement>('.pending-comment .primary')?.focus(),
-    );
 
     return {
         setBusy,

@@ -33,7 +33,6 @@ test('a Task ticket and its creation event survive reopening the database', (t) 
             sprint_ids: [],
             tags: [],
             priority_rank: null,
-            approval_needed: false,
             origin: 'manual',
             comment_count: 0,
             chat_availability: null,
@@ -61,18 +60,14 @@ test('board cards summarize ticket metadata without exposing private details', (
     board.attachAgentChat(ticket.key, 'ses_linked');
     assert.equal(board.attachAgentChat(ticket.key, 'ses_linked').attached, false);
     board.commentAction(ticket.key, { action: 'post', body_md: 'Published text' });
-    board.draftComment(ticket.key, 'ses_author', { body_md: 'Private draft' });
+    board.postAgentComment(ticket.key, 'ses_author', { body_md: 'Agent note' });
 
     const card = board.snapshot().tickets[0];
     assert.equal(card.origin, 'manual');
     assert.equal(card.blocked_by, blocker.key);
     assert.equal(card.chat_availability, 'available');
-    assert.equal(card.comment_count, 1);
-    assert.equal(card.approval_needed, true);
-    assert.doesNotMatch(
-        JSON.stringify(card),
-        /ses_linked|Published text|Private draft|pending_token/,
-    );
+    assert.equal(card.comment_count, 2);
+    assert.doesNotMatch(JSON.stringify(card), /ses_linked|Published text|Agent note/);
 });
 
 test('ticket edits reject stale writes and retain the same CPK across archive and restore', (t) => {

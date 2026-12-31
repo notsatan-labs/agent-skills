@@ -79,14 +79,7 @@ function priorityRank(value: unknown): PriorityRank | null {
 }
 
 function taskCard(
-    {
-        key,
-        title,
-        lane_id,
-        resolved,
-        priority_rank,
-        approval_needed,
-    }: Record<string, SQLOutputValue>,
+    { key, title, lane_id, resolved, priority_rank }: Record<string, SQLOutputValue>,
     tags: Tag[],
 ): TaskCard {
     return {
@@ -96,7 +89,6 @@ function taskCard(
         resolved: resolved === 1,
         tags,
         priority_rank: priority_rank as PriorityRank | null,
-        approval_needed: approval_needed === 1,
     };
 }
 
@@ -141,16 +133,13 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     const nowMilliseconds = () => now().getTime();
     const coverage = prepareCoverageStore(database, write, nowMilliseconds);
     const coverageFleet = prepareCoverageFleet(database, write, nowMilliseconds);
-    const awaitingApproval = `EXISTS (
-        SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL
-    ) AS approval_needed`;
-    const publishedComments = `(
-        SELECT count(*) FROM ticket_comments WHERE ticket_id = tickets.id AND body_md IS NOT NULL
+    const commentCount = `(
+        SELECT count(*) FROM ticket_comments WHERE ticket_id = tickets.id
     ) AS comment_count`;
     const cardColumns = `
         tickets.id, 'CPK:' || tickets.id AS key, tickets.title, tickets.origin, placement.lane_id,
         placement.priority_rank, tickets.resolved_at IS NOT NULL AS resolved,
-        ${awaitingApproval}, ${publishedComments},
+        ${commentCount},
         CASE WHEN EXISTS (SELECT 1 FROM ticket_sessions WHERE ticket_id = tickets.id)
             THEN 'available' END AS chat_availability,
         (
@@ -182,7 +171,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
         SELECT 'CPK:' || tickets.id AS key, tickets.title, tickets.origin, placement.lane_id, placement.sort_rank, placement.priority_rank,
             tickets.body_md, tickets.row_version, tickets.detail_revision,
             tickets.resolved_at IS NOT NULL AS resolved,
-            placement.archived_at IS NOT NULL AS archived, ${awaitingApproval}, ${publishedComments}
+            placement.archived_at IS NOT NULL AS archived, ${commentCount}
         FROM ticket_placements AS placement
         JOIN tickets ON tickets.id = placement.ticket_id
         WHERE placement.board = 'task' AND placement.deleted_at IS NULL AND placement.ticket_id = ?
@@ -296,10 +285,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
     ) {
         bumpDetail.run(id);
         const current = commentTicket(id, board);
-        const approvalChanged = current.approval_needed !== prior.approval_needed;
-        if (board === 'task' && (approvalChanged || current.comment_count !== prior.comment_count))
-            bumpRevision.run();
-        if (board === 'on_call' && approvalChanged) reports.bumpRevision();
+        if (board === 'task' && current.comment_count !== prior.comment_count) bumpRevision.run();
         return current;
     }
 
@@ -663,7 +649,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 return commentSnapshot(id, changed ? noteCommentChange(id, prior, board) : prior);
             });
         },
-        draftComment(
+        postAgentComment(
             key: string,
             author: string,
             input: Record<string, unknown>,
@@ -680,7 +666,7 @@ export function openTaskBoard(path: string, { now = () => new Date() }: { now?: 
                 const targetBoard: CommentBoard =
                     board ?? (readTicket.get(id) ? 'task' : 'on_call');
                 const prior = commentTicket(id, targetBoard);
-                const result = comments.draft(id, author, input);
+                const result = comments.postAgent(id, author, input);
                 if (result.changed) noteCommentChange(id, prior, targetBoard);
                 return result.comment;
             });

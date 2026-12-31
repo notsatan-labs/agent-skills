@@ -2,7 +2,6 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { createServiceHost } from '@openchamber/sdk';
-import type { OnCallReport, TaskTicket } from '../contracts.ts';
 import { applyFleetAction } from './coverage-fleet-store.ts';
 import {
     COMPLETE_SETTLE_MS,
@@ -27,7 +26,6 @@ import {
 } from './reporting-address.ts';
 import { openTaskBoard } from './task-board.ts';
 import { isSessionId, TaskBoardError } from './task-board-error.ts';
-import { publishedComments } from './ticket-comments.ts';
 
 const MAX_BODY_BYTES = 128_000; // Fits a full ticket with JSON-escaped notes and source metadata.
 
@@ -42,13 +40,6 @@ function reportingSession(request: IncomingMessage) {
         throw new TaskBoardError('A known agent chat is required.', 403);
     }
     return caller;
-}
-
-function publishedTicket(ticket: TaskTicket | OnCallReport) {
-    return {
-        ...ticket,
-        comments: publishedComments(ticket.comments),
-    };
 }
 
 function permittedReportChanges(changes: unknown) {
@@ -227,35 +218,28 @@ export function createBoardServer(
                 );
             } else if (request.method === 'POST' && path === '/agent/tickets') {
                 const caller = reportingSession(request);
-                respond(
-                    response,
-                    201,
-                    publishedTicket(board.createAgentTicket(await readTicket(request), caller)),
-                );
+                respond(response, 201, board.createAgentTicket(await readTicket(request), caller));
             } else if (request.method === 'POST' && path === '/agent/reports') {
                 const caller = reportingSession(request);
-                respond(
-                    response,
-                    201,
-                    publishedTicket(board.createReport(await readTicket(request), caller)),
-                );
+                respond(response, 201, board.createReport(await readTicket(request), caller));
             } else if (request.method === 'GET' && agentTicket) {
                 reportingSession(request);
                 respond(
                     response,
                     200,
-                    publishedTicket(board.getReportingTicket(decodeURIComponent(agentTicket[1]))),
+                    board.getReportingTicket(decodeURIComponent(agentTicket[1])),
                 );
             } else if (request.method === 'POST' && agentComments) {
                 const caller = reportingSession(request);
-                const comment = board.draftComment(
+                const comment = board.postAgentComment(
                     decodeURIComponent(agentComments[1]),
                     caller,
                     await readTicket(request),
                 );
                 respond(response, 200, {
                     comment_id: comment.id,
-                    pending: comment.pending_token !== null,
+                    created_at: comment.created_at,
+                    updated_at: comment.updated_at,
                 });
             } else if (request.method === 'PATCH' && agentReport) {
                 const caller = reportingSession(request);
@@ -268,7 +252,7 @@ export function createBoardServer(
                     },
                     caller,
                 );
-                respond(response, 200, publishedTicket(updated));
+                respond(response, 200, updated);
             } else if (request.method === 'GET' && path === '/health') {
                 respond(response, 200, { ok: true, instance_id: instanceId });
             } else if (request.method === 'GET' && path === '/on-call/workers') {

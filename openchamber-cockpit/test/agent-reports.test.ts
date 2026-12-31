@@ -3,7 +3,7 @@ import test from 'node:test';
 import { openTaskBoard } from '../service/task-board.ts';
 import { seedConfirmedCoverage, startBoardHttp } from './helpers.ts';
 
-test('reporting credentials scope chat links, reports, and dashboard-only draft approval', async (t) => {
+test('reporting credentials scope chat links, reports, and direct agent comments', async (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
     const { origin } = await startBoardHttp(t, board);
@@ -25,7 +25,6 @@ test('reporting credentials scope chat links, reports, and dashboard-only draft 
         });
 
     const personal = board.createTicket({ title: 'Personal follow-up', body_md: 'Saved' });
-    const privateDraft = board.draftComment(personal.key, 'ses_other', { body_md: 'Private' });
     board.commentAction(personal.key, { action: 'post', body_md: 'Published' });
 
     // Token isolation + chat attachment
@@ -51,13 +50,10 @@ test('reporting credentials scope chat links, reports, and dashboard-only draft 
         { key: personal.key, attached: false },
     );
 
-    // Private drafts excluded from agent reads; agent cannot edit personal tasks
     const details = JSON.stringify(
         await (await call('GET', `/agent/tickets/${personal.key}`, 'reporting-fixture')).json(),
     );
     assert.match(details, /Published/);
-    assert.doesNotMatch(details, /Private|pending_token/);
-    assert.ok(privateDraft.pending_token && !details.includes(privateDraft.pending_token));
 
     const created = await call('POST', '/agent/reports', 'reporting-fixture', {
         title: 'Timed check recovered',
@@ -88,31 +84,34 @@ test('reporting credentials scope chat links, reports, and dashboard-only draft 
         409,
     );
 
-    // Agent drafts comment; only dashboard can approve current token
+    // Agent posts & edits its own comment directly; other agents get 403
     const agentPath = `/agent/reports/${report.key}/comments`;
-    const reviewPath = `/on-call/reports/${report.key}/comments`;
-    const drafted = await (
+    const posted = await (
         await call('POST', agentPath, 'reporting-fixture', { body_md: 'First finding.' })
     ).json();
-    assert.deepEqual(drafted, { comment_id: 3, pending: true });
+    assert.equal(posted.comment_id, 2);
+    assert.equal(posted.created_at, posted.updated_at);
     assert.equal(
         (
             await call(
                 'POST',
                 agentPath,
                 'reporting-fixture',
-                { comment_id: drafted.comment_id, body_md: 'Hijack' },
+                { comment_id: posted.comment_id, body_md: 'Hijack' },
                 'ses_other',
             )
         ).status,
         403,
     );
-    const token = board.getReport(report.key).comments[0].pending_token;
-    const approve = { action: 'approve', comment_id: drafted.comment_id, pending_token: token };
-    assert.equal((await call('POST', reviewPath, 'reporting-fixture', approve)).status, 403);
-    const approved = await call('POST', reviewPath, 'dashboard-fixture', approve);
-    assert.equal(approved.status, 200);
-    assert.equal((await approved.json()).comments[0].approved_by, 'human');
+    const edited = await (
+        await call('POST', agentPath, 'reporting-fixture', {
+            comment_id: posted.comment_id,
+            body_md: 'Confirmed finding.',
+        })
+    ).json();
+    assert.equal(edited.comment_id, posted.comment_id);
+    assert.ok(edited.updated_at > edited.created_at);
+    assert.equal(board.getReport(report.key).comments[0].body_md, 'Confirmed finding.');
 });
 
 test('POST /agent/tickets requires origin and refuses known On-Call sessions from creating Task Board tickets', async (t) => {
@@ -150,17 +149,18 @@ test('POST /agent/tickets requires origin and refuses known On-Call sessions fro
     assert.equal(normal.origin, 'agent');
     assert.equal(board.snapshot().tickets[0].origin, 'agent');
 
-    // Regular agent can draft a comment for human approval on its Task Board ticket
-    const draftRes = await fetch(`${origin}/agent/reports/${normal.key}/comments`, {
+    // Regular agent can post a comment directly on its Task Board ticket
+    const commentRes = await fetch(`${origin}/agent/reports/${normal.key}/comments`, {
         method: 'POST',
         headers: {
             authorization: 'Bearer reporting-fixture',
             'content-type': 'application/json',
             'x-reporting-session': 'ses_normal',
         },
-        body: JSON.stringify({ body_md: 'Draft update on parser.' }),
+        body: JSON.stringify({ body_md: 'Direct update on parser.' }),
     });
-    assert.equal(draftRes.status, 200);
+    assert.equal(commentRes.status, 200);
+    assert.equal(board.getTicket(normal.key).comments[0].body_md, 'Direct update on parser.');
 
     // Known On-Call Lead and Worker are refused from creating origin 'agent' tickets
     for (const session of ['ses_oncall_lead', 'ses_oncall_worker']) {

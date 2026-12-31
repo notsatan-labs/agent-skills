@@ -137,8 +137,6 @@ export function connectOnCallView(
                 ]
                     .filter(Boolean)
                     .join(' · '),
-                ticket.approval_needed &&
-                    h('span', { className: 'ticket-approval' }, ' · Approval needed'),
             ),
             ticket.priority_rank !== null &&
                 h(

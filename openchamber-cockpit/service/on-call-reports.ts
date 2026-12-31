@@ -62,7 +62,6 @@ export function reportCard(row: Record<string, SQLOutputValue>): OnCallCard {
         report_status: row.report_status as ReportStatus,
         priority_rank: row.priority_rank as PriorityRank | null,
         resolved: row.resolved === 1,
-        approval_needed: row.approval_needed === 1,
         activity_at: row.activity_at as number,
     };
 }
@@ -90,8 +89,7 @@ export function prepareOnCallReports(database: DatabaseSync) {
     const columns = `
         tickets.id, tickets.title, tickets.origin, place.on_call_bucket AS bucket, place.report_status, place.priority_rank,
         place.sort_rank, tickets.resolved_at IS NOT NULL AS resolved,
-        coalesce(tickets.observed_at, tickets.created_at) AS activity_at,
-        EXISTS (SELECT 1 FROM ticket_comments WHERE ticket_id = tickets.id AND pending_token IS NOT NULL) AS approval_needed
+        coalesce(tickets.observed_at, tickets.created_at) AS activity_at
     `;
     const read = database.prepare(`
         SELECT ${columns}, tickets.body_md, tickets.row_version, tickets.detail_revision,

@@ -368,8 +368,8 @@ export function reportTools(endpoint: string): ReportingTool[] {
             }),
         ),
         tool(
-            'cpk_draft_ticket_comment',
-            'Draft a comment or an edit to your own comment on a ticket for human approval.',
+            'cpk_ticket_comment',
+            'Post a terse, factual comment on a ticket, or edit your own comment via comment_id.',
             { cpk: TICKET_KEY, body_md: { ...NOTES, minLength: 1 }, comment_id: ID },
             ['cpk', 'body_md'],
             async ({ cpk, body_md, comment_id }, context) => ({

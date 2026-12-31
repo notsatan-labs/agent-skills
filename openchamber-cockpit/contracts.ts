@@ -52,12 +52,9 @@ export interface TicketSession {
 export interface TicketComment {
     id: number;
     author: string;
-    body_md: string | null;
-    pending_body_md: string | null;
-    pending_token: string | null;
-    approved_by: string | null;
+    body_md: string;
     created_at: number;
-    updated_at: number | null;
+    updated_at: number;
 }
 
 export interface TicketComments {
@@ -72,7 +69,6 @@ export interface TaskCard {
     resolved: boolean;
     tags: Tag[];
     priority_rank: PriorityRank | null;
-    approval_needed: boolean;
 }
 
 export interface Sprint {
@@ -151,7 +147,6 @@ export interface OnCallCard {
     report_status: ReportStatus;
     priority_rank: PriorityRank | null;
     resolved: boolean;
-    approval_needed: boolean;
     activity_at: number;
 }
 
