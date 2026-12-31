@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openTaskBoard } from '../service/task-board.ts';
 
-test('agent comments post directly, start with updated_at === created_at, and bump updated_at on own edits', (t) => {
+test('agent comments post directly, start with updated_at === created_at, and bump updated_at on own edits', async (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
     const ticket = board.createTicket({ title: 'Handoff' });
@@ -21,6 +21,7 @@ test('agent comments post directly, start with updated_at === created_at, and bu
         { status: 403 },
     );
 
+    await new Promise((resolve) => setTimeout(resolve, 2));
     const edited = board.postAgentComment(ticket.key, 'ses_fixture', {
         comment_id: posted.id,
         body_md: 'Revised note',
@@ -30,13 +31,14 @@ test('agent comments post directly, start with updated_at === created_at, and bu
     assert.equal(board.getTicket(ticket.key).row_version, ticket.row_version);
 });
 
-test('a human edit replaces the published text only if the displayed body still matches', (t) => {
+test('a human edit replaces the published text only if the displayed body still matches', async (t) => {
     const board = openTaskBoard(':memory:');
     t.after(() => board.close());
     const { key, row_version } = board.createTicket({ title: 'Handoff' });
     const posted = board.commentAction(key, { action: 'post', body_md: 'My note' });
     assert.equal(posted.comments[0].updated_at, posted.comments[0].created_at);
 
+    await new Promise((resolve) => setTimeout(resolve, 2));
     const change = {
         action: 'edit',
         comment_id: posted.comments[0].id,

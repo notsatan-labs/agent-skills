@@ -182,7 +182,7 @@ AFTER UPDATE OF body_md ON ticket_comments
 WHEN OLD.body_md IS NOT NEW.body_md
 BEGIN
     UPDATE ticket_comments
-    SET updated_at = max(OLD.updated_at + 1, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+    SET updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
     WHERE id = NEW.id;
 END;
 

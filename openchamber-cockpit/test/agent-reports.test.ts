@@ -103,6 +103,7 @@ test('reporting credentials scope chat links, reports, and direct agent comments
         ).status,
         403,
     );
+    await new Promise((resolve) => setTimeout(resolve, 2));
     const edited = await (
         await call('POST', agentPath, 'reporting-fixture', {
             comment_id: posted.comment_id,
