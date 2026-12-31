@@ -192,6 +192,16 @@ export function createBoardServer(
                 const caller = reportingSession(request);
                 const { cpk } = await readTicket(request);
                 respond(response, 200, board.attachAgentChat(cpk, caller));
+            } else if (request.method === 'GET' && path === '/agent/fleet/workers') {
+                const caller = reportingSession(request);
+                const rawShift = url.searchParams.get('shift_id');
+                const shiftId =
+                    rawShift === null
+                        ? undefined
+                        : /^\d+$/.test(rawShift)
+                          ? Number(rawShift)
+                          : rawShift;
+                respond(response, 200, board.listFleetWorkers(caller, shiftId));
             } else if (request.method === 'POST' && path.startsWith('/agent/fleet/')) {
                 const caller = reportingSession(request);
                 const input = await readTicket(request);

@@ -1041,6 +1041,12 @@ function automationKey(value) {
     throw new TaskBoardError("A valid automation ID is required.");
   return value;
 }
+function scheduleIdValue(value, allowNull) {
+  if (allowNull && value === null) return null;
+  if (typeof value !== "string" || !/^[!-~]{1,120}$/.test(value))
+    throw new TaskBoardError("A valid schedule ID is required.");
+  return value;
+}
 function prepareCoverageFleet(db, write, now) {
   const stack = db.prepare(`
         SELECT cards_shift_id, fleet_revision, shift.starts_at, shift.timezone
@@ -1056,8 +1062,20 @@ function prepareCoverageFleet(db, write, now) {
         ORDER BY shift.starts_at DESC LIMIT 1
     `);
   const shift = db.prepare(
-    "SELECT lead_session_id, cards_reset_at FROM coverage_shifts WHERE id = ?"
+    "SELECT lead_session_id, cards_reset_at, wind_down_completed_at FROM coverage_shifts WHERE id = ?"
   );
+  const callerLatestShift = db.prepare(`
+        SELECT id FROM (
+            SELECT id, wind_down_completed_at, starts_at FROM coverage_shifts WHERE lead_session_id = $caller
+            UNION ALL
+            SELECT shift.id, shift.wind_down_completed_at, shift.starts_at
+            FROM fleet_runs AS worker
+            JOIN coverage_shifts AS shift ON shift.id = worker.shift_id
+            WHERE worker.worker_session_id = $caller AND worker.hidden_at IS NULL
+        )
+        ORDER BY (wind_down_completed_at IS NULL) DESC, starts_at DESC, id DESC
+        LIMIT 1
+    `);
   const markReset = db.prepare(
     "UPDATE coverage_shifts SET cards_reset_at = ? WHERE id = ? AND cards_reset_at IS NULL"
   );
@@ -1068,19 +1086,24 @@ function prepareCoverageFleet(db, write, now) {
         SELECT id, worker_session_id, title, summary, status, reported_at
         FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
     `);
+  const currentAgentWorkers = db.prepare(`
+        SELECT id AS worker_id, worker_session_id, title, summary, status, schedule_id, reported_at
+        FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
+    `);
   const findWorker = db.prepare(
-    "SELECT id, hidden_at FROM fleet_runs WHERE shift_id = ? AND worker_session_id = ?"
+    "SELECT id, hidden_at, schedule_id FROM fleet_runs WHERE shift_id = ? AND worker_session_id = ?"
   );
   const insertWorker = db.prepare(
-    "INSERT INTO fleet_runs (shift_id, worker_session_id, title) VALUES (?, ?, ?) RETURNING id"
+    "INSERT INTO fleet_runs (shift_id, worker_session_id, title, schedule_id) VALUES (?, ?, ?, ?) RETURNING id"
   );
   const getWorker = db.prepare(`
         SELECT worker.*, shift.lead_session_id FROM fleet_runs AS worker
         JOIN coverage_shifts AS shift ON shift.id = worker.shift_id WHERE worker.id = ?
     `);
   const update = db.prepare(
-    "UPDATE fleet_runs SET title = ?, summary = ?, status = ?, reported_at = ? WHERE id = ?"
+    "UPDATE fleet_runs SET title = ?, summary = ?, status = ?, schedule_id = ?, reported_at = ? WHERE id = ?"
   );
+  const updateScheduleId = db.prepare("UPDATE fleet_runs SET schedule_id = ? WHERE id = ?");
   const hide = db.prepare("UPDATE fleet_runs SET hidden_at = ? WHERE id = ?");
   const bump = db.prepare(
     "UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?"
@@ -1175,6 +1198,42 @@ function prepareCoverageFleet(db, write, now) {
         workers
       };
     },
+    listFleetWorkers(caller, shiftId) {
+      const id = shiftId !== void 0 ? fleetId(shiftId) : callerLatestShift.get({ caller })?.id;
+      if (id === void 0) {
+        throw new TaskBoardError(
+          "Only a registered Lead or Worker can read shift workers.",
+          403
+        );
+      }
+      const found = shift.get(id);
+      const isLead = found?.lead_session_id === caller;
+      const self = found && !isLead ? findWorker.get(id, caller) : void 0;
+      if (!found || !isLead && (!self || self.hidden_at !== null)) {
+        throw new TaskBoardError(
+          "Only a registered Lead or Worker can read shift workers.",
+          403
+        );
+      }
+      if (found.wind_down_completed_at !== null)
+        throw new TaskBoardError(SHIFT_ENDED_ERROR, 409);
+      const byWorker = /* @__PURE__ */ new Map();
+      const automations = currentAutomations.all(id);
+      for (const { worker_id, ...automation } of automations) {
+        const list = byWorker.get(worker_id);
+        if (list) list.push(automation);
+        else byWorker.set(worker_id, [automation]);
+      }
+      const cards = currentAgentWorkers.all(id);
+      const visible = isLead ? cards : cards.filter((card) => card.worker_session_id === caller);
+      return {
+        shift_id: id,
+        workers: visible.map((card) => ({
+          ...card,
+          automations: byWorker.get(card.worker_id) ?? []
+        }))
+      };
+    },
     resetFleetCards(caller, shiftId) {
       return write(() => {
         const stamp = now();
@@ -1190,9 +1249,10 @@ function prepareCoverageFleet(db, write, now) {
         return id;
       });
     },
-    registerFleetWorker(caller, session, name, shiftId) {
+    registerFleetWorker(caller, session, name, shiftId, scheduleId) {
       if (!isSessionId(session)) throw new TaskBoardError("A known worker chat is required.");
       const title = workerText(name, 1, 120);
+      const schedule = scheduleId === void 0 ? void 0 : scheduleIdValue(scheduleId, false);
       return write(() => {
         const stamp = now();
         const displayed = stack.get()?.cards_shift_id;
@@ -1208,6 +1268,9 @@ function prepareCoverageFleet(db, write, now) {
         if (existing) {
           if (existing.hidden_at !== null)
             throw new TaskBoardError("This worker card was removed.", 409);
+          if (schedule !== void 0 && existing.schedule_id !== schedule) {
+            updateScheduleId.run(schedule, existing.id);
+          }
           return existing.id;
         }
         if (id !== displayed)
@@ -1215,14 +1278,14 @@ function prepareCoverageFleet(db, write, now) {
             "Display the active shift before registering a worker.",
             409
           );
-        const created = insertWorker.get(id, session, title)?.id;
+        const created = insertWorker.get(id, session, title, schedule ?? null)?.id;
         bump.run(id);
         return created;
       });
     },
     updateFleetWorker(caller, worker, changes) {
       const id = fleetId(worker);
-      if (changes.title === void 0 && changes.summary === void 0 && changes.status === void 0)
+      if (changes.title === void 0 && changes.summary === void 0 && changes.status === void 0 && changes.schedule_id === void 0)
         throw new TaskBoardError("Choose a worker card field to update.");
       return write(() => {
         const saved = readWorker(id);
@@ -1232,13 +1295,22 @@ function prepareCoverageFleet(db, write, now) {
         const title = changes.title === void 0 ? saved.title : workerText(changes.title, 1, 120);
         const summary = changes.summary === void 0 ? saved.summary : workerText(changes.summary, 0, 600);
         const status = changes.status === void 0 ? saved.status : changes.status;
+        const schedule = changes.schedule_id === void 0 ? saved.schedule_id : scheduleIdValue(changes.schedule_id, true);
         if (status !== "running" && status !== "sleeping" && status !== "finished")
           throw new TaskBoardError("Choose running, sleeping, or finished.", 400);
         if (saved.hidden_at !== null || saved.status === "finished" && status !== "finished")
           throw new TaskBoardError("This worker card cannot reopen.", 409);
-        if (status !== saved.status || title !== saved.title || summary !== saved.summary) {
-          update.run(title, summary, status, now(), id);
-          bump.run(saved.shift_id);
+        const visibleChanged = status !== saved.status || title !== saved.title || summary !== saved.summary;
+        if (visibleChanged || schedule !== saved.schedule_id) {
+          update.run(
+            title,
+            summary,
+            status,
+            schedule,
+            visibleChanged ? now() : saved.reported_at,
+            id
+          );
+          if (visibleChanged) bump.run(saved.shift_id);
         }
         return id;
       });
@@ -1334,6 +1406,7 @@ function applyFleetAction(fleet, action, caller, input, reportingFilePath) {
     title,
     summary,
     status,
+    schedule_id,
     automation_id,
     label,
     detail
@@ -1343,11 +1416,22 @@ function applyFleetAction(fleet, action, caller, input, reportingFilePath) {
       return { shift_id: fleet.resetFleetCards(caller, shift_id) };
     case "register-worker":
       return {
-        worker_id: fleet.registerFleetWorker(caller, worker_session_id, title, shift_id)
+        worker_id: fleet.registerFleetWorker(
+          caller,
+          worker_session_id,
+          title,
+          shift_id,
+          schedule_id
+        )
       };
     case "update-worker":
       return {
-        worker_id: fleet.updateFleetWorker(caller, worker_id, { title, summary, status })
+        worker_id: fleet.updateFleetWorker(caller, worker_id, {
+          title,
+          summary,
+          status,
+          schedule_id
+        })
       };
     case "remove-worker":
       return { worker_id: fleet.removeFleetWorker(caller, worker_id) };
@@ -3472,6 +3556,11 @@ function createBoardServer(board, token, directory, reportingToken, {
         const caller = reportingSession(request);
         const { cpk } = await readTicket(request);
         respond(response, 200, board.attachAgentChat(cpk, caller));
+      } else if (request.method === "GET" && path === "/agent/fleet/workers") {
+        const caller = reportingSession(request);
+        const rawShift = url.searchParams.get("shift_id");
+        const shiftId = rawShift === null ? void 0 : /^\d+$/.test(rawShift) ? Number(rawShift) : rawShift;
+        respond(response, 200, board.listFleetWorkers(caller, shiftId));
       } else if (request.method === "POST" && path.startsWith("/agent/fleet/")) {
         const caller = reportingSession(request);
         const input = await readTicket(request);

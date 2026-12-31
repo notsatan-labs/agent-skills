@@ -247,6 +247,7 @@ CREATE TABLE fleet_runs (
     title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
     summary TEXT NOT NULL DEFAULT '' CHECK (length(summary) <= 600),
     status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'sleeping', 'finished')),
+    schedule_id TEXT CHECK (schedule_id IS NULL OR length(schedule_id) BETWEEN 1 AND 120),
     reported_at INTEGER,
     hidden_at INTEGER,
     UNIQUE (shift_id, worker_session_id)

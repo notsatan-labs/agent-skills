@@ -170,3 +170,94 @@ test('standalone automation tokens report directly, stay redacted from panel JSO
     assert.equal(stale.status, 409);
     assert.match(await stale.text(), /SHIFT_ENDED/);
 });
+
+test('worker schedule_id is stored in SQLite, scoped in cpk_get_workers, omitted from panel JSON, and readable during wind-down', async (t) => {
+    const { board, first, advanceTo } = fleetFixture(t);
+    const { directory } = tempCockpit(t, 'coverage-schedule-id-');
+    const token = 'c'.repeat(64);
+    const { port, origin } = await startBoardHttp(t, board, { directory, reportingToken: token });
+    const file = reportingFile(directory);
+    publishReportingAddress(file, port, token);
+    const tools = reportTools(file);
+    const act = async (name: string, sessionID: string, input: Record<string, unknown> = {}) => {
+        const tool = tools.find((entry) => entry.name === name);
+        assert.ok(tool);
+        return JSON.parse(
+            (await tool.execute(input, { sessionID, signal: AbortSignal.timeout(5000) })).content,
+        );
+    };
+
+    await act('cpk_reset_cards', 'ses_lead-one');
+    const w1 = await act('cpk_register_worker', 'ses_lead-one', {
+        worker_session_id: 'ses_worker-1',
+        title: 'Alerts',
+        schedule_id: 'sched-alerts-1',
+    });
+    const w2 = await act('cpk_register_worker', 'ses_lead-one', {
+        worker_session_id: 'ses_worker-2',
+        title: 'Pull Requests',
+    });
+    // Worker can store/update its own schedule_id via cpk_update_card without changing reported_at
+    const before = (await act('cpk_get_workers', 'ses_lead-one')).workers.find(
+        (w: { worker_id: number }) => w.worker_id === w2.worker_id,
+    );
+    assert.equal(before.reported_at, null);
+    await act('cpk_update_card', 'ses_worker-2', {
+        worker_id: w2.worker_id,
+        schedule_id: 'sched-prs-1',
+    });
+    await act('cpk_register_automation', 'ses_worker-1', {
+        worker_id: w1.worker_id,
+        automation_id: 'alerts-poll',
+        label: 'Alerts poll',
+    });
+
+    // Lead sees all workers + schedule_ids + automations (never report_token)
+    const leadView = await act('cpk_get_workers', 'ses_lead-one');
+    assert.equal(leadView.shift_id, first.id);
+    assert.deepEqual(
+        leadView.workers.map((w: { title: string; schedule_id: string | null }) => [
+            w.title,
+            w.schedule_id,
+        ]),
+        [
+            ['Alerts', 'sched-alerts-1'],
+            ['Pull Requests', 'sched-prs-1'],
+        ],
+    );
+    assert.equal(leadView.workers[1].reported_at, null);
+    assert.equal('report_token' in leadView.workers[0].automations[0], false);
+
+    // Worker sees ONLY its own card + schedule_id; outsider gets 403
+    const workerView = await act('cpk_get_workers', 'ses_worker-2');
+    assert.equal(workerView.workers.length, 1);
+    assert.equal(workerView.workers[0].worker_id, w2.worker_id);
+    assert.equal(workerView.workers[0].schedule_id, 'sched-prs-1');
+    await assert.rejects(act('cpk_get_workers', 'ses_outsider'), /registered Lead or Worker/);
+
+    // Panel /on-call/workers omits schedule_id
+    const panelRes = await fetch(`${origin}/on-call/workers`, {
+        headers: { authorization: 'Bearer dashboard-fixture' },
+    });
+    const panelText = await panelRes.text();
+    assert.equal(panelText.includes('sched-alerts-1'), false);
+    assert.equal(panelText.includes('sched-prs-1'), false);
+
+    // Clearing schedule_id to null works
+    await act('cpk_update_card', 'ses_lead-one', {
+        worker_id: w1.worker_id,
+        schedule_id: null,
+    });
+    assert.equal((await act('cpk_get_workers', 'ses_worker-1')).workers[0].schedule_id, null);
+
+    // Readable during wind-down (after ends_at), blocked with SHIFT_ENDED after wind-down completes
+    advanceTo(first.ends_at + 1000);
+    assert.equal((await act('cpk_get_workers', 'ses_lead-one')).workers.length, 2);
+    assert.equal(
+        (await act('cpk_get_workers', 'ses_worker-2')).workers[0].schedule_id,
+        'sched-prs-1',
+    );
+    board.completeWindDown('ses_lead-one');
+    await assert.rejects(act('cpk_get_workers', 'ses_lead-one'), /SHIFT_ENDED/);
+    await assert.rejects(act('cpk_get_workers', 'ses_worker-2'), /SHIFT_ENDED/);
+});

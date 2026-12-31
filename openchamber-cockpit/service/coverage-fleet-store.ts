@@ -7,7 +7,19 @@ import { isSessionId, TaskBoardError } from './task-board-error.ts';
 interface WorkerRecord extends Omit<WorkerCard, 'automations'> {
     shift_id: number;
     lead_session_id: string;
+    schedule_id: string | null;
     hidden_at: number | null;
+}
+
+export interface AgentWorkerCard {
+    worker_id: number;
+    worker_session_id: string;
+    title: string;
+    summary: string;
+    status: WorkerCard['status'];
+    schedule_id: string | null;
+    reported_at: number | null;
+    automations: WorkerAutomation[];
 }
 
 interface FleetState {
@@ -41,6 +53,13 @@ function automationKey(value: unknown) {
     return value;
 }
 
+function scheduleIdValue(value: unknown, allowNull: boolean): string | null {
+    if (allowNull && value === null) return null;
+    if (typeof value !== 'string' || !/^[!-~]{1,120}$/.test(value))
+        throw new TaskBoardError('A valid schedule ID is required.');
+    return value;
+}
+
 export function prepareCoverageFleet(
     db: DatabaseSync,
     write: <T>(operation: () => T) => T,
@@ -60,8 +79,20 @@ export function prepareCoverageFleet(
         ORDER BY shift.starts_at DESC LIMIT 1
     `);
     const shift = db.prepare(
-        'SELECT lead_session_id, cards_reset_at FROM coverage_shifts WHERE id = ?',
+        'SELECT lead_session_id, cards_reset_at, wind_down_completed_at FROM coverage_shifts WHERE id = ?',
     );
+    const callerLatestShift = db.prepare(`
+        SELECT id FROM (
+            SELECT id, wind_down_completed_at, starts_at FROM coverage_shifts WHERE lead_session_id = $caller
+            UNION ALL
+            SELECT shift.id, shift.wind_down_completed_at, shift.starts_at
+            FROM fleet_runs AS worker
+            JOIN coverage_shifts AS shift ON shift.id = worker.shift_id
+            WHERE worker.worker_session_id = $caller AND worker.hidden_at IS NULL
+        )
+        ORDER BY (wind_down_completed_at IS NULL) DESC, starts_at DESC, id DESC
+        LIMIT 1
+    `);
     const markReset = db.prepare(
         'UPDATE coverage_shifts SET cards_reset_at = ? WHERE id = ? AND cards_reset_at IS NULL',
     );
@@ -72,19 +103,24 @@ export function prepareCoverageFleet(
         SELECT id, worker_session_id, title, summary, status, reported_at
         FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
     `);
+    const currentAgentWorkers = db.prepare(`
+        SELECT id AS worker_id, worker_session_id, title, summary, status, schedule_id, reported_at
+        FROM fleet_runs WHERE shift_id = ? AND hidden_at IS NULL ORDER BY id
+    `);
     const findWorker = db.prepare(
-        'SELECT id, hidden_at FROM fleet_runs WHERE shift_id = ? AND worker_session_id = ?',
+        'SELECT id, hidden_at, schedule_id FROM fleet_runs WHERE shift_id = ? AND worker_session_id = ?',
     );
     const insertWorker = db.prepare(
-        'INSERT INTO fleet_runs (shift_id, worker_session_id, title) VALUES (?, ?, ?) RETURNING id',
+        'INSERT INTO fleet_runs (shift_id, worker_session_id, title, schedule_id) VALUES (?, ?, ?, ?) RETURNING id',
     );
     const getWorker = db.prepare(`
         SELECT worker.*, shift.lead_session_id FROM fleet_runs AS worker
         JOIN coverage_shifts AS shift ON shift.id = worker.shift_id WHERE worker.id = ?
     `);
     const update = db.prepare(
-        'UPDATE fleet_runs SET title = ?, summary = ?, status = ?, reported_at = ? WHERE id = ?',
+        'UPDATE fleet_runs SET title = ?, summary = ?, status = ?, schedule_id = ?, reported_at = ? WHERE id = ?',
     );
+    const updateScheduleId = db.prepare('UPDATE fleet_runs SET schedule_id = ? WHERE id = ?');
     const hide = db.prepare('UPDATE fleet_runs SET hidden_at = ? WHERE id = ?');
     const bump = db.prepare(
         'UPDATE app_state SET fleet_revision = fleet_revision + 1 WHERE id = 1 AND cards_shift_id = ?',
@@ -191,6 +227,62 @@ export function prepareCoverageFleet(
                 workers,
             };
         },
+        listFleetWorkers(
+            caller: string,
+            shiftId?: unknown,
+        ): { shift_id: number; workers: AgentWorkerCard[] } {
+            const id =
+                shiftId !== undefined
+                    ? fleetId(shiftId)
+                    : (callerLatestShift.get({ caller })?.id as number | undefined);
+            if (id === undefined) {
+                throw new TaskBoardError(
+                    'Only a registered Lead or Worker can read shift workers.',
+                    403,
+                );
+            }
+            const found = shift.get(id) as
+                | {
+                      lead_session_id: string | null;
+                      cards_reset_at: number | null;
+                      wind_down_completed_at: number | null;
+                  }
+                | undefined;
+            const isLead = found?.lead_session_id === caller;
+            const self = found && !isLead ? findWorker.get(id, caller) : undefined;
+            if (!found || (!isLead && (!self || self.hidden_at !== null))) {
+                throw new TaskBoardError(
+                    'Only a registered Lead or Worker can read shift workers.',
+                    403,
+                );
+            }
+            if (found.wind_down_completed_at !== null)
+                throw new TaskBoardError(SHIFT_ENDED_ERROR, 409);
+
+            const byWorker = new Map<number, WorkerAutomation[]>();
+            const automations = currentAutomations.all(id) as unknown as Array<
+                WorkerAutomation & { worker_id: number }
+            >;
+            for (const { worker_id, ...automation } of automations) {
+                const list = byWorker.get(worker_id);
+                if (list) list.push(automation);
+                else byWorker.set(worker_id, [automation]);
+            }
+            const cards = currentAgentWorkers.all(id) as unknown as Omit<
+                AgentWorkerCard,
+                'automations'
+            >[];
+            const visible = isLead
+                ? cards
+                : cards.filter((card) => card.worker_session_id === caller);
+            return {
+                shift_id: id,
+                workers: visible.map((card) => ({
+                    ...card,
+                    automations: byWorker.get(card.worker_id) ?? [],
+                })),
+            };
+        },
         resetFleetCards(caller: string, shiftId?: unknown) {
             return write(() => {
                 const stamp = now();
@@ -206,9 +298,17 @@ export function prepareCoverageFleet(
                 return id;
             });
         },
-        registerFleetWorker(caller: string, session: unknown, name: unknown, shiftId?: unknown) {
+        registerFleetWorker(
+            caller: string,
+            session: unknown,
+            name: unknown,
+            shiftId?: unknown,
+            scheduleId?: unknown,
+        ) {
             if (!isSessionId(session)) throw new TaskBoardError('A known worker chat is required.');
             const title = workerText(name, 1, 120);
+            const schedule =
+                scheduleId === undefined ? undefined : scheduleIdValue(scheduleId, false);
             return write(() => {
                 const stamp = now();
                 const displayed = stack.get()?.cards_shift_id;
@@ -224,6 +324,9 @@ export function prepareCoverageFleet(
                 if (existing) {
                     if (existing.hidden_at !== null)
                         throw new TaskBoardError('This worker card was removed.', 409);
+                    if (schedule !== undefined && existing.schedule_id !== schedule) {
+                        updateScheduleId.run(schedule, existing.id as number);
+                    }
                     return existing.id as number;
                 }
                 if (id !== displayed)
@@ -231,7 +334,8 @@ export function prepareCoverageFleet(
                         'Display the active shift before registering a worker.',
                         409,
                     );
-                const created = insertWorker.get(id, session, title)?.id as number;
+                const created = insertWorker.get(id, session, title, schedule ?? null)
+                    ?.id as number;
                 bump.run(id);
                 return created;
             });
@@ -241,7 +345,8 @@ export function prepareCoverageFleet(
             if (
                 changes.title === undefined &&
                 changes.summary === undefined &&
-                changes.status === undefined
+                changes.status === undefined &&
+                changes.schedule_id === undefined
             )
                 throw new TaskBoardError('Choose a worker card field to update.');
             return write(() => {
@@ -256,6 +361,10 @@ export function prepareCoverageFleet(
                         ? saved.summary
                         : workerText(changes.summary, 0, 600);
                 const status = changes.status === undefined ? saved.status : changes.status;
+                const schedule =
+                    changes.schedule_id === undefined
+                        ? saved.schedule_id
+                        : scheduleIdValue(changes.schedule_id, true);
                 if (status !== 'running' && status !== 'sleeping' && status !== 'finished')
                     throw new TaskBoardError('Choose running, sleeping, or finished.', 400);
                 if (
@@ -263,9 +372,18 @@ export function prepareCoverageFleet(
                     (saved.status === 'finished' && status !== 'finished')
                 )
                     throw new TaskBoardError('This worker card cannot reopen.', 409);
-                if (status !== saved.status || title !== saved.title || summary !== saved.summary) {
-                    update.run(title, summary, status, now(), id);
-                    bump.run(saved.shift_id);
+                const visibleChanged =
+                    status !== saved.status || title !== saved.title || summary !== saved.summary;
+                if (visibleChanged || schedule !== saved.schedule_id) {
+                    update.run(
+                        title,
+                        summary,
+                        status,
+                        schedule,
+                        visibleChanged ? now() : saved.reported_at,
+                        id,
+                    );
+                    if (visibleChanged) bump.run(saved.shift_id);
                 }
                 return id;
             });
@@ -386,6 +504,7 @@ export function applyFleetAction(
         title,
         summary,
         status,
+        schedule_id,
         automation_id,
         label,
         detail,
@@ -395,11 +514,22 @@ export function applyFleetAction(
             return { shift_id: fleet.resetFleetCards(caller, shift_id) };
         case 'register-worker':
             return {
-                worker_id: fleet.registerFleetWorker(caller, worker_session_id, title, shift_id),
+                worker_id: fleet.registerFleetWorker(
+                    caller,
+                    worker_session_id,
+                    title,
+                    shift_id,
+                    schedule_id,
+                ),
             };
         case 'update-worker':
             return {
-                worker_id: fleet.updateFleetWorker(caller, worker_id, { title, summary, status }),
+                worker_id: fleet.updateFleetWorker(caller, worker_id, {
+                    title,
+                    summary,
+                    status,
+                    schedule_id,
+                }),
             };
         case 'remove-worker':
             return { worker_id: fleet.removeFleetWorker(caller, worker_id) };

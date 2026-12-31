@@ -181,21 +181,49 @@ function reportTools(endpoint) {
       {
         worker_session_id: { type: "string", pattern: "^ses_[a-zA-Z0-9_-]{1,120}$" },
         title: WORKER_TITLE,
-        shift_id: ID
+        shift_id: ID,
+        schedule_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 120,
+          description: "Optional recurring schedule task ID targeting this worker."
+        }
       },
       ["worker_session_id", "title"]
     ),
     post(
       "cpk_update_card",
-      "Update a worker card\u2019s title, latest summary, or status.",
+      "Update a worker card\u2019s title, latest summary, status, or stored schedule_id.",
       "/agent/fleet/update-worker",
       {
         worker_id: ID,
         title: WORKER_TITLE,
         summary: { type: "string", maxLength: 600 },
-        status: { type: "string", enum: ["running", "sleeping", "finished"] }
+        status: { type: "string", enum: ["running", "sleeping", "finished"] },
+        schedule_id: {
+          type: ["string", "null"],
+          minLength: 1,
+          maxLength: 120,
+          description: "Store, update, or clear (null) the worker\u2019s schedule task ID."
+        }
       },
       ["worker_id"]
+    ),
+    tool(
+      "cpk_get_workers",
+      "Read worker cards, status, last update time, automations, and stored schedule IDs for your shift.",
+      { shift_id: ID },
+      [],
+      async ({ shift_id }, context) => ({
+        content: JSON.stringify(
+          await reportRequest(
+            endpoint,
+            context,
+            "GET",
+            shift_id === void 0 ? "/agent/fleet/workers" : `/agent/fleet/workers?shift_id=${encodeURIComponent(String(shift_id))}`
+          )
+        )
+      })
     ),
     post(
       "cpk_remove_worker_card",
