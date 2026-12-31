@@ -235,8 +235,8 @@ export function reportTools(endpoint: string): ReportingTool[] {
             }),
         ),
         post(
-            'cpk_remove_worker_card',
-            'Remove this worker card, delete its schedules, and immediately force-stop its chat.',
+            'cpk_remove_worker',
+            'Stop and remove a worker: delete its schedules, force-stop its chat, and remove its card.',
             '/agent/fleet/remove-worker',
             { worker_id: ID },
             ['worker_id'],

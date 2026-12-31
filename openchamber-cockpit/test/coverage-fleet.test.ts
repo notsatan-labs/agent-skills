@@ -262,7 +262,7 @@ test('worker schedule_id is stored in SQLite, scoped in cpk_get_workers, omitted
     await assert.rejects(act('cpk_get_workers', 'ses_worker-2'), /SHIFT_ENDED/);
 });
 
-test('cpk_remove_worker_card immediately deletes worker schedules, force-stops chat, and blocks all writes', async (t) => {
+test('cpk_remove_worker immediately deletes worker schedules, force-stops chat, and blocks all writes', async (t) => {
     const { board } = fleetFixture(t);
     const { root, directory } = tempCockpit(t, 'coverage-remove-stop-');
     const token = 'd'.repeat(64);
@@ -334,7 +334,7 @@ test('cpk_remove_worker_card immediately deletes worker schedules, force-stops c
         schedule_id: 'sched-unrelated',
     });
 
-    const removed = await act('cpk_remove_worker_card', 'ses_lead-one', { worker_id });
+    const removed = await act('cpk_remove_worker', 'ses_lead-one', { worker_id });
     assert.deepEqual(removed, { worker_id, stopped: true });
     assert.deepEqual(stopped, ['ses_worker-kill']);
     // Deletes enabled + disabled schedules owned by the worker, NEVER an unrelated schedule
