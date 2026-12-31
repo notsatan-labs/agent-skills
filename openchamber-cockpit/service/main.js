@@ -1,7 +1,7 @@
 // service/main.ts
 import { randomBytes as randomBytes2, randomUUID as randomUUID3, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute, join as join5 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join5 } from "node:path";
 
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
@@ -1627,7 +1627,8 @@ import {
   rmSync,
   writeFileSync
 } from "node:fs";
-import { join as join2 } from "node:path";
+import { isAbsolute, join as join2 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 var maxFileBytes = 64 * 1024;
 var templateName = /^(?:architecture|prompt-[a-z0-9-]{1,80})\.md$/;
@@ -1663,8 +1664,23 @@ function removeOldFiles(directory, keep) {
       rmSync(join2(directory, file.name), { force: true });
   }
 }
-function renderPrompts(directory) {
-  const source = join2(directory, "prompts");
+function configuredSource(directory) {
+  try {
+    const raw = JSON.parse(readFileSync(join2(directory, "coverage-launcher.json"), "utf8"));
+    const dir = raw && typeof raw === "object" ? raw.promptsDir : void 0;
+    return typeof dir === "string" && isAbsolute(dir) ? dir : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function resolvePromptSource(directory) {
+  const configured = configuredSource(directory);
+  if (configured) return configured;
+  const repoPrompts = fileURLToPath(new URL("../../prompts", import.meta.url));
+  if (lstatSync(repoPrompts, { throwIfNoEntry: false })?.isDirectory()) return repoPrompts;
+  return join2(directory, "prompts");
+}
+function renderPrompts(directory, source = resolvePromptSource(directory)) {
   const output = join2(directory, "rendered-prompts");
   let staging;
   try {
@@ -3427,7 +3443,7 @@ function createBoardServer(board, token, directory, reportingToken, {
   const reporting = reportingToken ? Buffer.from(`Bearer ${reportingToken}`) : void 0;
   const instanceId = randomUUID3();
   const requireDesktopDir = (message = "Coverage is available in Desktop.") => {
-    if (!directory || !isAbsolute(directory)) throw new TaskBoardError(message, 503);
+    if (!directory || !isAbsolute2(directory)) throw new TaskBoardError(message, 503);
     return directory;
   };
   return createServer({ requestTimeout: 15e3 }, async (request, response) => {
@@ -3780,7 +3796,7 @@ if (import.meta.main) {
   const port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
   const directory = process.env.OPENCHAMBER_SERVICE_DATA_DIR;
   const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
-  if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute(directory) || !token) {
+  if (!process.versions.electron || !Number.isInteger(port) || port < 1 || port > 65535 || !directory || !isAbsolute2(directory) || !token) {
     throw new Error("Start this extension from OpenChamber Desktop.");
   }
   process.umask(63);

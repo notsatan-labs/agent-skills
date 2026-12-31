@@ -30,7 +30,7 @@ test('renderPrompts substitutes dotenv placeholders without mutating env and wip
     write('prompt-worker-alerts.md', 'Read {{ALERT_SOURCE}}.\n');
     write('.env', 'ALERT_SOURCE="$& $HOME {{OTHER}}"\n');
 
-    const prepared = renderPrompts(directory);
+    const prepared = renderPrompts(directory, source);
     assert.deepEqual(prepared, { prompts_dir: output, files: ['prompt-worker-alerts.md'] });
     assert.equal(
         readFileSync(join(output, 'prompt-worker-alerts.md'), 'utf8'),
@@ -41,24 +41,26 @@ test('renderPrompts substitutes dotenv placeholders without mutating env and wip
 
     write('.env', 'UNRELATED="DO_NOT_ECHO_VALUE"\n');
     assert.throws(
-        () => renderPrompts(directory),
+        () => renderPrompts(directory, source),
         (error: Error) =>
             /ALERT_SOURCE/.test(error.message) && !/DO_NOT_ECHO_VALUE/.test(error.message),
     );
     assert.throws(() => readFileSync(join(output, 'prompt-worker-alerts.md')), { code: 'ENOENT' });
 });
 
-test('the built service bundle starts cleanly and only the active registered Lead can render prompts', async (t) => {
-    const { directory } = tempCockpit(t, 'cockpit-prompts-lead-');
-    const source = join(directory, 'prompts');
-    mkdirSync(source);
-    writeFileSync(join(source, 'prompt-lead.md'), 'Lead watches {{SOURCE}}.');
-    writeFileSync(join(source, '.env'), 'SOURCE="Lead feed"\n');
+test('the built service bundle defaults to the repo prompts directory and restricts cpk_render_prompts to the Lead', async (t) => {
+    const { root, directory } = tempCockpit(t, 'cockpit-prompts-lead-');
+    const repoPrompts = join(root, 'prompts');
+    const serviceDir = join(root, 'openchamber-cockpit', 'service');
+    mkdirSync(repoPrompts, { recursive: true });
+    mkdirSync(serviceDir, { recursive: true });
+    writeFileSync(join(repoPrompts, 'prompt-lead.md'), 'Lead watches {{SOURCE}}.');
+    writeFileSync(join(repoPrompts, '.env'), 'SOURCE="Lead feed"\n');
 
-    // Smoke-check the built service/main.js bundle startup + prompt refresh
-    const bundle = join(directory, 'service.mjs');
+    // Smoke-check the built service/main.js bundle startup reading <repo>/prompts -> <dataDir>/rendered-prompts
+    const bundle = join(serviceDir, 'main.mjs');
     copyFileSync(new URL('../service/main.js', import.meta.url), bundle);
-    copyFileSync(new URL('../service/schema.sql', import.meta.url), join(directory, 'schema.sql'));
+    copyFileSync(new URL('../service/schema.sql', import.meta.url), join(serviceDir, 'schema.sql'));
     const { startBoardService }: Pick<typeof import('../service/main.ts'), 'startBoardService'> =
         await import(pathToFileURL(bundle).href);
     const booted = startBoardService(directory, 0, 'dashboard');
@@ -70,7 +72,11 @@ test('the built service bundle starts cleanly and only the active registered Lea
         'Lead watches Lead feed.\n',
     );
 
-    // Lead-only cpk_render_prompts authorization
+    // Lead-only cpk_render_prompts authorization (pointing coverage-launcher.json promptsDir at repoPrompts)
+    writeFileSync(
+        join(directory, 'coverage-launcher.json'),
+        JSON.stringify({ promptsDir: repoPrompts }),
+    );
     let now = new Date('2027-01-01T08:00Z');
     const board = openTaskBoard(':memory:', { now: () => now });
     t.after(() => board.close());

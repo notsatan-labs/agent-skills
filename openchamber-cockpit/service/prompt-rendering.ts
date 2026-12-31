@@ -13,7 +13,8 @@ import {
     rmSync,
     writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { TaskBoardError } from './task-board-error.ts';
 
@@ -55,8 +56,25 @@ function removeOldFiles(directory: string, keep: ReadonlySet<string>) {
     }
 }
 
-export function renderPrompts(directory: string) {
-    const source = join(directory, 'prompts');
+function configuredSource(directory: string): string | undefined {
+    try {
+        const raw = JSON.parse(readFileSync(join(directory, 'coverage-launcher.json'), 'utf8'));
+        const dir = raw && typeof raw === 'object' ? raw.promptsDir : undefined;
+        return typeof dir === 'string' && isAbsolute(dir) ? dir : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+export function resolvePromptSource(directory: string): string {
+    const configured = configuredSource(directory);
+    if (configured) return configured;
+    const repoPrompts = fileURLToPath(new URL('../../prompts', import.meta.url));
+    if (lstatSync(repoPrompts, { throwIfNoEntry: false })?.isDirectory()) return repoPrompts;
+    return join(directory, 'prompts');
+}
+
+export function renderPrompts(directory: string, source = resolvePromptSource(directory)) {
     const output = join(directory, 'rendered-prompts');
     let staging: string | undefined;
     try {
